@@ -70,7 +70,7 @@ jobs:
         run: |
           mkdir -p models
           base=https://huggingface.co/d0d0d9/prisjam-models/resolve/main
-          for f in htdemucs_6s.onnx htdemucs_6s.json beat_this.onnx beat_this.json chords_lvc.onnx chords_lvc.json; do
+          for f in htdemucs_6s.onnx htdemucs_6s.json beat_this.onnx beat_this.json chords_lvc.onnx chords_lvc.json basic_pitch.onnx basic_pitch.json; do
             curl -fsSL --retry 3 -o "models/$f" "$base/$f"
           done
           ls -l models
@@ -83,6 +83,7 @@ jobs:
           ./target/release/prisjam separate song.wav --device cpu --out smoke/stems 2>&1 | tee smoke/separate.log
           ./target/release/prisjam analyze song.wav --dump smoke/beats 2>&1 | tee smoke/analyze.log
           ./target/release/prisjam chords song.wav smoke/chords.lab 2>&1 | tee smoke/chords.log
+          ./target/release/prisjam notes song.wav smoke/notes.json 2>&1 | tee smoke/notes.log
           cat smoke/chords.lab
           python3 tools/ci/compare_smoke.py smoke
 

@@ -4,7 +4,8 @@ Standard library only.
 
     python compare_smoke.py A_DIR [B_DIR] [--min-snr DB]
 
-Each directory holds what the CI smoke step writes: stems/*.wav, beats/beats.json, chords.lab.
+Each directory holds what the CI smoke step writes: stems/*.wav, beats/beats.json, chords.lab,
+and notes.json (checked when present).
 With one directory only the ground-truth checks run. Exits 1 if any check fails.
 """
 
@@ -17,6 +18,7 @@ from pathlib import Path
 BEAT = 0.5  # seconds, 120 BPM
 BAR = 4 * BEAT
 CHORDS = ["C", "G", "A:min", "F"]  # one per bar, repeating
+BASS = [36, 43, 45, 41]  # the bass plays the root on every beat
 
 failures = []
 
@@ -98,6 +100,14 @@ def truth(d):
     check(bars > 1 and hits >= 0.8 * (bars - 1), f"{hits}/{bars - 1} bars have the written chord")
     stems = sorted((d / "stems").glob("*.wav"))
     check(len(stems) >= 4, f"{len(stems)} stems written")
+    if (d / "notes.json").exists():
+        notes = json.loads((d / "notes.json").read_text())
+        # beats after the first bar whose bass root has a note starting within 60 ms of it
+        beats = [k * BEAT for k in range(4, int(end / BEAT))]
+        hit = sum(
+            any(n["pitch"] == BASS[int(t // BAR) % 4] and abs(n["start"] - t) < 0.06 for n in notes) for t in beats
+        )
+        check(beats and hit >= 0.7 * len(beats), f"{hit}/{len(beats)} beats have the bass root as a note")
 
 
 def compare(a, b, min_snr):
@@ -129,6 +139,14 @@ def compare(a, b, min_snr):
         else:
             worst = max((abs(p - q) for p, q in zip(x, y)), default=0)
             check(worst <= 0.021, f"{kind}: {len(x)}, largest difference {worst * 1000:.0f} ms")
+
+    if (a / "notes.json").exists() and (b / "notes.json").exists():
+        na = json.loads((a / "notes.json").read_text())
+        nb = json.loads((b / "notes.json").read_text())
+        key = lambda n: (round(n["start"], 2), n["pitch"])
+        sa, sb = {key(n) for n in na}, {key(n) for n in nb}
+        same = len(sa & sb) / max(len(sa | sb), 1)
+        check(same >= 0.95, f"notes: {len(na)} vs {len(nb)}, {same:.1%} the same (start to 10 ms, pitch)")
 
     la, lb = read_lab(a / "chords.lab"), read_lab(b / "chords.lab")
     end = max((e for _, e, _ in la), default=0)
