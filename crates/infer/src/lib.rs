@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 
 pub use ort;
 
+pub mod torch_ckpt;
+
 /// Where a model runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]

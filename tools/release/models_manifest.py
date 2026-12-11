@@ -3,7 +3,10 @@ files in models/ (run after exporting or re-exporting any of them).
 
     python3 tools/release/models_manifest.py [--base-url https://huggingface.co/OWNER/REPO/resolve/main]
 
---base-url is where the shareable files are uploaded (as they are named in models/). Leave it out
+--base-url is where the shareable files are uploaded (as they are named in models/). A model
+exported with export_roformer.py --graph-only (its .json has "weights") gets a built .weights
+file and an "upstream" entry: the author's checkpoint the app builds the weights from; then
+the .onnx and .json are uploaded even when the weights are not shareable. Leave it out
 to keep the one already in models.json. Licence notes were checked on 2026-12-10; recheck them
 before a release.
 """
@@ -68,7 +71,7 @@ def main():
     base = a.base_url if a.base_url is not None else old.get("base_url", "")
     out = {"base_url": base, "models": []}
     for m in MODELS:
-        files = []
+        files, upstream = [], None
         for name in (f"{m['id']}.onnx", f"{m['id']}.json"):
             p = pathlib.Path(a.models) / name
             if p.exists():
@@ -76,9 +79,17 @@ def main():
             else:
                 print(f"warning: {p} missing, size and checksum left empty")
                 files.append({"name": name, "size": 0, "sha256": ""})
-        out["models"].append({**{k: m[k] for k in ("id", "title", "purpose", "author", "source", "license")},
-                              "licenseUrl": m["license_url"], "shareable": m["shareable"],
-                              "required": m["required"], "files": files})
+        meta = pathlib.Path(a.models) / f"{m['id']}.json"
+        w = json.loads(meta.read_text()).get("weights") if meta.exists() else None
+        if w:
+            files.append({"name": w["file"], "size": w["file_size"], "sha256": w["file_sha256"], "built": True})
+            upstream = {"url": w["url"], "size": w["size"], "sha256": w["sha256"]}
+        entry = {**{k: m[k] for k in ("id", "title", "purpose", "author", "source", "license")},
+                 "licenseUrl": m["license_url"], "shareable": m["shareable"],
+                 "required": m["required"], "files": files}
+        if upstream:
+            entry["upstream"] = upstream
+        out["models"].append(entry)
     OUT.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n")
     print(f"wrote {OUT}: {len(out['models'])} models, base_url={base or '(none)'}")
 

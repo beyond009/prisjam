@@ -65,7 +65,7 @@ export function installDevMock() {
   let current = tracks[0];
 
   const file = (name: string, size: number) => ({ name, size, sha256: "x" });
-  const model = (id: string, title: string, mb: number, o: { shareable?: boolean; required?: boolean; installed?: boolean; purpose: string; author: string; license: string }) => ({
+  const model = (id: string, title: string, mb: number, o: { shareable?: boolean; upstream?: boolean; required?: boolean; installed?: boolean; purpose: string; author: string; license: string }) => ({
     id,
     title,
     purpose: o.purpose,
@@ -74,16 +74,17 @@ export function installDevMock() {
     license: o.license,
     licenseUrl: null,
     shareable: o.shareable ?? true,
+    upstream: o.upstream ? { url: "https://huggingface.co/author/" + id, size: mb * 1e6, sha256: "x" } : null,
     required: o.required ?? false,
     files: [file(id + ".onnx", mb * 1e6), file(id + ".json", 200)],
     installed: o.installed ?? false,
-    canDownload: o.shareable ?? true,
+    canDownload: (o.shareable ?? true) || !!o.upstream,
     size: mb * 1e6,
   });
   const models = [
     model("htdemucs_6s", "Stem splitter", 115, { required: true, purpose: "Splits a song into vocals, drums, bass, guitar, piano and everything else.", author: "Alexandre Défossez / Meta AI (Hybrid Transformer Demucs)", license: "MIT (the Demucs licence; no separate terms for the weights)" }),
     model("htdemucs_ft_bass", "Better bass", 174, { installed: true, purpose: "Redoes the bass with a model trained only on bass: less bleed from other instruments.", author: "Alexandre Défossez / Meta AI (htdemucs_ft)", license: "MIT (the Demucs licence; no separate terms for the weights)" }),
-    model("guitar_becruily", "Better guitar", 95, { shareable: false, purpose: "Redoes the guitar with a model trained only on guitar: cleaner, fuller guitar.", author: "becruily (Mel-Band RoFormer)", license: "Free for non-commercial use (the author's comment); no licence file" }),
+    model("guitar_becruily", "Better guitar", 51, { shareable: false, upstream: true, purpose: "Redoes the guitar with a model trained only on guitar: cleaner, fuller guitar.", author: "becruily (Mel-Band RoFormer)", license: "Free for non-commercial use (the author's comment); no licence file" }),
     model("guitar_lead", "Lead and rhythm guitar", 339, { shareable: false, purpose: "Splits the guitar into lead and rhythm parts.", author: "listra92 (Mel-Band RoFormer)", license: "No licence stated" }),
     model("chords_lvc", "Chords", 9, { installed: true, purpose: "Works out the chords, including sevenths, suspended chords and inversions.", author: "Jiang, Chen, Li, Xia / Music X Lab (Large-Vocabulary Chord Recognition)", license: "MIT (code and the weights published in the repository)" }),
     model("beat_this", "Beats and key", 88, { installed: true, purpose: "Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.", author: "Foscarin, Schlüter, Widmer / JKU Linz (Beat This!)", license: "MIT (code and published weights)" }),

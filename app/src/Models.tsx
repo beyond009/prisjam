@@ -168,7 +168,8 @@ export function ModelsGroup({ models }: { models: Models }) {
               <p className="model-purpose">{t(m.purpose)}</p>
               <p className="model-credit">
                 {t("By {author}. Licence: {license}.", { author: m.author, license: m.license })}
-                {!m.installed && !m.shareable && t(" Prisjam can't offer it for download without the author's permission, so add your own converted copy.")}
+                {!m.installed && !m.shareable && !m.upstream && t(" Prisjam can't offer it for download without the author's permission, so add your own converted copy.")}
+                {!m.installed && m.upstream && t(" Downloaded from the author's own page and set up on this computer.")}
                 {!m.installed && m.shareable && !m.canDownload && t(" Not available for download in this build yet.")}
               </p>
               <p className="model-source">{m.source}</p>

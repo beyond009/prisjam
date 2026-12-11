@@ -109,8 +109,6 @@ jobs:
       # only shows when the installed app starts, as exit code 0xC0000135.
       - name: Install and launch (Windows)
         if: runner.os == 'Windows'
-        # Until DirectML.dll is bundled (tauri.windows.conf.json, in progress): then make it required.
-        continue-on-error: true
         shell: pwsh
         run: |
           $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1

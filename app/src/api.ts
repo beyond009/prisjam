@@ -53,6 +53,8 @@ export type ModelStatus = {
   licenseUrl: string | null;
   /** its licence lets us offer it for download */
   shareable: boolean;
+  /** not shareable, but the app fetches the weights from the author's own page */
+  upstream: { url: string; size: number; sha256: string } | null;
   required: boolean;
   files: ModelFile[];
   installed: boolean;

@@ -4,6 +4,10 @@ are done in Rust (crates/separate/src/roformer.rs), as for HTDemucs.
     uv run export_roformer.py [--ckpt ../../models/lead_rhythm_listra92.ckpt] [--name guitar_lead]
     uv run export_roformer.py --msst CONFIG.yaml --ckpt MODEL.ckpt --name NAME --stems guitar
         (an MSST-format community model: architecture, window and overlap come from its yaml)
+    uv run export_roformer.py --msst ... --graph-only https://huggingface.co/AUTHOR/REPO/resolve/REV/FILE.ckpt
+        (for weights we may not redistribute: writes <name>.onnx without them. Its initializers
+        point into <name>.weights, which the app builds from the author's own checkpoint, read
+        without unpickling (crates/infer/src/torch_ckpt.rs); <name>.json says where each tensor goes)
 
 ONNX graph:   spec (1, F*2, T, 2) float32   ->   mask (1, K, 2) per stem: (1, S, K, T, 2)
   spec: torch.stft(chunk, n_fft, hop, win, center=True, window=hann, onesided), stereo
@@ -118,6 +122,8 @@ def main():
     ap.add_argument("--overlap", type=int, default=2, help="windows covering each sample")
     ap.add_argument("--msst", help="MSST config.yaml (replaces --config, --chunk, --overlap)")
     ap.add_argument("--opset", type=int, default=17)
+    ap.add_argument("--out-dir", default=str(ROOT / "models"))
+    ap.add_argument("--graph-only", metavar="CKPT_URL", help="leave the weights out; the app fetches them from CKPT_URL")
     a = ap.parse_args()
 
     torch.backends.mha.set_fastpath_enabled(False)
@@ -172,7 +178,7 @@ def main():
     assert err < 1e-4, "post-processing does not match the model"
 
     # 2. export
-    out = ROOT / "models" / f"{a.name}.onnx"
+    out = Path(a.out_dir) / f"{a.name}.onnx"
     with torch.inference_mode():
         torch.onnx.export(core, (spec,), str(out), input_names=["spec"], output_names=["mask"],
                           opset_version=a.opset, dynamo=False, do_constant_folding=True)
@@ -197,6 +203,66 @@ def main():
     om = sess.run(None, {"spec": spec.numpy()})[0]
     d = np.abs(om - masks).max()
     print(f"onnxruntime vs torch mask: max abs diff {d:.2e}")
+    assert d < 1e-3
+
+    if a.graph_only:
+        graph_only(a, core, spec, masks, state.get("state_dict", state), out, meta)
+
+
+ALIGN = 4096  # each tensor on its own page, so ONNX Runtime can map the file
+
+
+def graph_only(a, core, spec, masks, state, out, meta):
+    """Re-exports without constant folding, so every weight stays a named initializer equal to a
+    checkpoint tensor, then moves those into <name>.weights (float32, little-endian, ALIGN-ed)."""
+    import hashlib
+    import onnx
+    import onnxruntime as ort
+
+    with torch.inference_mode():
+        torch.onnx.export(core, (spec,), str(out), input_names=["spec"], output_names=["mask"],
+                          opset_version=a.opset, dynamo=False, do_constant_folding=False)
+    m = onnx.load(str(out))
+    weights_name = out.with_suffix(".weights").name
+    layout, blob = [], bytearray()
+    for init in m.graph.initializer:
+        key = init.name.removeprefix("m.")
+        if key not in state:
+            continue  # a constant of the graph (rotary tables, indices): ours, stays inside
+        value = onnx.numpy_helper.to_array(init)
+        ref = state[key].float().numpy()
+        assert value.shape == ref.shape and np.array_equal(value, ref), f"{key} is not the checkpoint tensor"
+        blob.extend(b"\0" * (-len(blob) % ALIGN))
+        offset = len(blob)
+        blob.extend(ref.astype("<f4").tobytes())
+        layout.append({"key": key, "offset": offset, "shape": list(ref.shape)})
+        init.ClearField("raw_data")
+        init.ClearField("float_data")
+        init.data_location = onnx.TensorProto.EXTERNAL
+        del init.external_data[:]
+        for k, v in (("location", weights_name), ("offset", str(offset)), ("length", str(ref.size * 4))):
+            init.external_data.add(key=k, value=v)
+    onnx.save(m, str(out))
+    weights = out.with_suffix(".weights")
+    weights.write_bytes(bytes(blob))
+    ckpt = Path(a.ckpt).read_bytes()
+    meta["weights"] = {
+        "url": a.graph_only,
+        "size": len(ckpt),
+        "sha256": hashlib.sha256(ckpt).hexdigest(),
+        "file": weights_name,
+        "file_size": len(blob),
+        "file_sha256": hashlib.sha256(blob).hexdigest(),
+        "tensors": layout,
+    }
+    out.with_suffix(".json").write_text(json.dumps(meta))
+    print(f"graph only: {out} ({out.stat().st_size / 1e6:.1f} MB), {len(layout)} tensors "
+          f"({len(blob) / 1e6:.0f} MB) to come from {a.graph_only}")
+
+    sess = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
+    om = sess.run(None, {"spec": spec.numpy()})[0]
+    d = np.abs(om - masks).max()
+    print(f"graph + rebuilt weights vs torch mask: max abs diff {d:.2e}")
     assert d < 1e-3
 
 

@@ -10,6 +10,8 @@
 //!                                      (beats, tempo, meter, key; with --drums the key is read from
 //!                                      INPUT minus drums, as the app does; a 22.05 kHz mono INPUT goes
 //!                                      to the beat model unresampled, as in compare_beats.py)
+//!   prisjam weights CKPT MODEL.json OUT.weights   (a model's .weights from its author's checkpoint,
+//!                                      as the app builds it; see export_roformer.py --graph-only)
 //!   prisjam play-check INPUT            (opens the audio output and plays INPUT at gain 0: silent)
 
 use anyhow::{bail, Context, Result};
@@ -58,6 +60,17 @@ fn main() -> Result<()> {
                 audio_io::write_wav(&out.join(format!("{}.wav", s.name)), &s.channels, separate::SAMPLE_RATE)?;
             }
             eprintln!("wrote {} stems to {}", stems.len(), out.display());
+        }
+        "weights" => {
+            let [ckpt, meta, out] = pos.as_slice() else { bail!("weights CKPT MODEL.json OUT.weights") };
+            #[derive(serde::Deserialize)]
+            struct Meta {
+                weights: infer::torch_ckpt::WeightsSource,
+            }
+            let m: Meta = serde_json::from_str(&std::fs::read_to_string(meta)?)?;
+            let t = Instant::now();
+            infer::torch_ckpt::build_weights(ckpt.as_ref(), &m.weights, out.as_ref())?;
+            eprintln!("{} tensors in {:.2}s -> {out}", m.weights.tensors.len(), t.elapsed().as_secs_f32());
         }
         "decode" => {
             let (input, output) = match pos.as_slice() {

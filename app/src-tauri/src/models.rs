@@ -2,8 +2,11 @@
 //! and downloading, importing and removing them. The list is `models.json` next to Cargo.toml,
 //! filled in by tools/release/models_manifest.py.
 //!
-//! A model is shared for download only when its licence allows it (`shareable`). Others can be
-//! added from a file the user converted themselves (tools/model-lab/export_*.py).
+//! A model is shared for download only when its licence allows it (`shareable`). For some others
+//! (`upstream`) we share only the ONNX graph, which is ours, and the app fetches the weights from
+//! the author's own page: it checks the author's checkpoint against a pinned SHA-256, reads its
+//! tensors without unpickling (infer::torch_ckpt) and writes them where the graph expects them.
+//! Any model can also be added from a file the user converted themselves (tools/model-lab/export_*.py).
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -38,11 +41,25 @@ pub struct Entry {
     /// The app can't split songs without it.
     pub required: bool,
     pub files: Vec<FileEntry>,
+    /// The author's checkpoint the weights are built from, when we may not share them.
+    #[serde(default)]
+    pub upstream: Option<Upstream>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct FileEntry {
     pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    /// Built here from `upstream` rather than downloaded.
+    #[serde(default)]
+    pub built: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Upstream {
+    /// At a fixed revision, so the checksum holds.
+    pub url: String,
     pub size: u64,
     pub sha256: String,
 }
@@ -54,7 +71,7 @@ pub struct ModelStatus {
     pub entry: Entry,
     pub installed: bool,
     pub can_download: bool,
-    /// All files together, in bytes.
+    /// What a download fetches, in bytes.
     pub size: u64,
 }
 
@@ -121,9 +138,22 @@ fn bases(source: &Source) -> Result<Vec<String>> {
 }
 
 /// Installed: every file is there. Sizes are not checked: a model converted by the user may differ
-/// by a few bytes from ours and still be fine.
+/// by a few bytes from ours and still be fine. A built weights file is not needed when the model
+/// was imported whole (its .json then says nothing about separate weights).
 pub fn installed(dir: &Path, id: &str) -> bool {
-    entry(id).is_ok_and(|e| e.files.iter().all(|f| dir.join(&f.name).is_file()))
+    let Ok(e) = entry(id) else { return false };
+    let whole = || {
+        std::fs::read(dir.join(format!("{id}.json")))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .is_some_and(|m| m.get("weights").is_none())
+    };
+    e.files.iter().filter(|f| !f.built).all(|f| dir.join(&f.name).is_file())
+        && (e.files.iter().filter(|f| f.built).all(|f| dir.join(&f.name).is_file()) || whole())
+}
+
+fn downloadable(e: &Entry) -> bool {
+    e.shareable || e.upstream.as_ref().is_some_and(|u| !u.sha256.is_empty())
 }
 
 pub fn status(dir: &Path) -> Vec<ModelStatus> {
@@ -133,15 +163,18 @@ pub fn status(dir: &Path) -> Vec<ModelStatus> {
         .iter()
         .map(|e| ModelStatus {
             installed: installed(dir, &e.id),
-            can_download: base && e.shareable && e.files.iter().all(|f| !f.sha256.is_empty()),
-            size: e.files.iter().map(|f| f.size).sum(),
+            can_download: base && downloadable(e) && e.files.iter().all(|f| !f.sha256.is_empty()),
+            // what is downloaded: built files come from the (smaller) upstream checkpoint
+            size: e.files.iter().filter(|f| !f.built).map(|f| f.size).sum::<u64>()
+                + e.upstream.as_ref().map_or(0, |u| u.size),
             entry: e.clone(),
         })
         .collect()
 }
 
 /// Downloads every file of a model, checking each against its SHA-256 before it takes its place.
-/// `progress(done, total)` in bytes.
+/// For a model with `upstream` weights, also fetches the author's checkpoint, checks it, builds the
+/// weights file from it, checks that too, and deletes the checkpoint. `progress(done, total)` in bytes.
 pub fn download(
     dir: &Path,
     id: &str,
@@ -151,7 +184,7 @@ pub fn download(
 ) -> Result<()> {
     let e = entry(id)?;
     ensure!(
-        e.shareable,
+        downloadable(e),
         "{} can't be downloaded: its licence doesn't allow sharing it. Add it from a file instead.",
         e.title
     );
@@ -171,64 +204,122 @@ pub fn download(
             .timeout_recv_body(None)
             .build(),
     );
-    let total: u64 = e.files.iter().map(|f| f.size).sum();
+    let fetched = e.files.iter().filter(|f| !f.built);
+    let total: u64 = fetched.clone().map(|f| f.size).sum::<u64>() + e.upstream.as_ref().map_or(0, |u| u.size);
     let mut done = 0u64;
     progress(0, total);
-    for f in &e.files {
+    for f in fetched {
         let dest = dir.join(&f.name);
-        if dest.is_file() && sha256_file(&dest)? == f.sha256 {
-            done += f.size;
-            progress(done, total);
-            continue;
+        if !(dest.is_file() && sha256_file(&dest)? == f.sha256) {
+            let urls: Vec<String> = bases.iter().map(|b| format!("{b}/{}", f.name)).collect();
+            fetch(&agent, &urls, &f.name, f.size, &f.sha256, &dest, |got| progress(done + got, total), cancel)?;
         }
-        let mut tried = Vec::new();
-        let resp = loop {
-            let Some(base) = bases.get(tried.len()) else {
-                bail!(
-                    "could not download {}: {}. Try another download source in Settings \u{2192} Models",
-                    f.name,
-                    tried.join("; ")
-                );
-            };
-            let url = format!("{base}/{}", f.name);
-            match agent.get(&url).call() {
-                Ok(r) => break r,
-                Err(e) => tried.push(format!("{url}: {e}")),
-            }
-        };
-        let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
-        let part = dir.join(format!("{}.part", f.name));
-        let res = (|| -> Result<()> {
-            let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
-            let mut hash = Sha256::new();
-            let mut buf = vec![0u8; 1 << 16];
-            let mut got = 0u64;
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    bail!("cancelled");
-                }
-                let n = body.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buf[..n]);
-                out.write_all(&buf[..n])?;
-                got += n as u64;
-                progress(done + got.min(f.size), total);
-            }
-            out.flush()?;
-            ensure!(got == f.size, "{} arrived incomplete ({got} of {} bytes)", f.name, f.size);
-            ensure!(hex(&hash.finalize()) == f.sha256, "{} arrived damaged (checksum mismatch)", f.name);
-            Ok(())
-        })();
-        if let Err(err) = res {
-            let _ = std::fs::remove_file(&part);
-            return Err(err);
-        }
-        std::fs::rename(&part, &dest)?;
         done += f.size;
         progress(done, total);
     }
+    let built: Vec<&FileEntry> = e.files.iter().filter(|f| f.built).collect();
+    let Some(up) = &e.upstream else { return Ok(()) };
+    if built.iter().all(|f| dir.join(&f.name).is_file() && sha256_file(&dir.join(&f.name)).is_ok_and(|h| h == f.sha256))
+    {
+        progress(total, total);
+        return Ok(());
+    }
+    // the author's file: from Hugging Face, or its mirror, as the download source says
+    let urls = match source {
+        Source::Mirror => vec![mirror_of(&up.url)],
+        Source::HuggingFace => vec![up.url.clone()],
+        _ if mirror_of(&up.url) != up.url => vec![up.url.clone(), mirror_of(&up.url)],
+        _ => vec![up.url.clone()],
+    };
+    let ckpt = dir.join(format!("{id}.upstream.ckpt"));
+    let name = up.url.rsplit('/').next().unwrap_or("checkpoint");
+    fetch(&agent, &urls, name, up.size, &up.sha256, &ckpt, |got| progress(done + got, total), cancel)?;
+    let res = (|| -> Result<()> {
+        #[derive(Deserialize)]
+        struct Meta {
+            weights: infer::torch_ckpt::WeightsSource,
+        }
+        let meta: Meta = serde_json::from_slice(&std::fs::read(dir.join(format!("{id}.json")))?)
+            .with_context(|| format!("{id}.json does not say how to build the weights"))?;
+        for f in &built {
+            ensure!(meta.weights.file == f.name, "{id}.json builds {}, not {}", meta.weights.file, f.name);
+            let part = dir.join(format!("{}.part", f.name));
+            let r = infer::torch_ckpt::build_weights(&ckpt, &meta.weights, &part)
+                .and_then(|()| sha256_file(&part))
+                .and_then(|h| {
+                    ensure!(h == f.sha256, "the weights built from {name} are not the expected ones");
+                    Ok(())
+                });
+            if let Err(err) = r {
+                let _ = std::fs::remove_file(&part);
+                return Err(err);
+            }
+            std::fs::rename(&part, dir.join(&f.name))?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&ckpt);
+    res?;
+    progress(total, total);
+    Ok(())
+}
+
+/// Fetches `urls` in turn until one answers, into `dest` through a `.part` file, checking the
+/// size and SHA-256. `progress(bytes so far)`.
+#[allow(clippy::too_many_arguments)]
+fn fetch(
+    agent: &ureq::Agent,
+    urls: &[String],
+    name: &str,
+    size: u64,
+    sha256: &str,
+    dest: &Path,
+    mut progress: impl FnMut(u64),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut tried = Vec::new();
+    let resp = loop {
+        let Some(url) = urls.get(tried.len()) else {
+            bail!(
+                "could not download {name}: {}. Try another download source in Settings \u{2192} Models",
+                tried.join("; ")
+            );
+        };
+        match agent.get(url).call() {
+            Ok(r) => break r,
+            Err(e) => tried.push(format!("{url}: {e}")),
+        }
+    };
+    let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
+    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let res = (|| -> Result<()> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        let mut got = 0u64;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            let n = body.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            out.write_all(&buf[..n])?;
+            got += n as u64;
+            progress(got.min(size));
+        }
+        out.flush()?;
+        ensure!(got == size, "{name} arrived incomplete ({got} of {size} bytes)");
+        ensure!(hex(&hash.finalize()) == sha256, "{name} arrived damaged (checksum mismatch)");
+        Ok(())
+    })();
+    if let Err(err) = res {
+        let _ = std::fs::remove_file(&part);
+        return Err(err);
+    }
+    std::fs::rename(&part, dest)?;
     Ok(())
 }
 
@@ -243,7 +334,7 @@ pub fn import(dir: &Path, id: &str, onnx: &Path) -> Result<()> {
         serde_json::from_slice(&std::fs::read(&meta)?).context("the .json next to the model is not valid")?;
     ensure!(m.get("sample_rate").is_some(), "{} doesn't look like a Prisjam model description", meta.display());
     std::fs::create_dir_all(dir)?;
-    for f in &e.files {
+    for f in e.files.iter().filter(|f| !f.built) {
         let src = if f.name.ends_with(".onnx") { onnx } else { &meta };
         let part = dir.join(format!("{}.part", f.name));
         std::fs::copy(src, &part).with_context(|| format!("could not copy {}", src.display()))?;
@@ -265,7 +356,7 @@ pub fn remove(dir: &Path, coreml_cache: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn sha256_file(p: &PathBuf) -> Result<String> {
+pub fn sha256_file(p: &Path) -> Result<String> {
     let mut f = std::fs::File::open(p)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -329,6 +420,35 @@ mod tests {
         std::fs::remove_file(dir.join("beat_this.onnx")).unwrap();
         let e = download(&dir, "beat_this", &Source::Auto, |_, _| {}, &AtomicBool::new(true)).unwrap_err();
         assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// guitar_becruily: the graph from $PRISJAM_MODEL_URL (e.g. `python3 -m http.server` in models/),
+    /// the weights built from the author's checkpoint, fetched from Hugging Face or its mirror.
+    #[test]
+    #[ignore = "needs a local server and the network"]
+    fn builds_weights_from_the_authors_checkpoint() {
+        let dir = std::env::temp_dir().join(format!("pj-upstream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let custom = Source::Custom { url: std::env::var("PRISJAM_MODEL_URL").expect("PRISJAM_MODEL_URL") };
+        assert!(status(&dir).iter().any(|m| m.entry.id == "guitar_becruily" && m.can_download));
+        let t = std::time::Instant::now();
+        let mut last = (0, 0);
+        download(&dir, "guitar_becruily", &custom, |d, t| last = (d, t), &AtomicBool::new(false)).unwrap();
+        eprintln!("fetched and built in {:.1}s", t.elapsed().as_secs_f32());
+        assert_eq!(last.0, last.1);
+        assert!(installed(&dir, "guitar_becruily"));
+        assert!(!dir.join("guitar_becruily.upstream.ckpt").exists(), "the checkpoint is deleted once used");
+        let weights = dir.join("guitar_becruily.weights");
+        let want = &entry("guitar_becruily").unwrap().files.iter().find(|f| f.built).unwrap().sha256;
+        assert_eq!(&sha256_file(&weights).unwrap(), want);
+
+        // without its weights the model is not installed; imported whole (no "weights" in its
+        // .json) it is
+        std::fs::remove_file(&weights).unwrap();
+        assert!(!installed(&dir, "guitar_becruily"));
+        std::fs::write(dir.join("guitar_becruily.json"), r#"{"sample_rate": 44100}"#).unwrap();
+        assert!(installed(&dir, "guitar_becruily"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

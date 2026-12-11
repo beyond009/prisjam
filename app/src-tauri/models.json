@@ -60,15 +60,26 @@
       "files": [
         {
           "name": "guitar_becruily.onnx",
-          "size": 95006163,
-          "sha256": "3764a700d32f9c27f5a521076eb1cd54f3f3d0c32db41b7c746e45262e21cc06"
+          "size": 5562579,
+          "sha256": "01cea7b2d537d751a64acba7c99512d8b81da010e9711d2c4cc8da5043a84f3d"
         },
         {
           "name": "guitar_becruily.json",
-          "size": 24813,
-          "sha256": "a38e9cc3408db861e05e5b7b22a323b47a08e4dedac98fa9427dd630765f1cc0"
+          "size": 80022,
+          "sha256": "9a65ecaab331feec37401c85b94bee7c07770188c7af4cac6aa92c600e76aec5"
+        },
+        {
+          "name": "guitar_becruily.weights",
+          "size": 90820672,
+          "sha256": "e0125836c4e9b5cd1c2d3757876d731217d3ad7a0fa2ae03f169229ead6ba1e6",
+          "built": true
         }
-      ]
+      ],
+      "upstream": {
+        "url": "https://huggingface.co/becruily/mel-band-roformer-guitar/resolve/e9624f565871f933ac48b7b2af3fbadf763bf438/becruily_guitar.ckpt",
+        "size": 45142183,
+        "sha256": "83472bbf125774af5282d2e0b86df89eaf2dd45e8a4ec8d68e820ebf3e42a83c"
+      }
     },
     {
       "id": "guitar_lead",

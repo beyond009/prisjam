@@ -338,6 +338,7 @@ const ZH: Record<string, string> = {
 
   // added when wiring the components
   "Match the system follows your computer's language.": "跟随系统时与电脑的语言一致。",
+  " Downloaded from the author's own page and set up on this computer.": "从作者自己的页面下载，在这台电脑上完成安装。",
   "Prisjam does its listening with these models, on this computer. Only the stem splitter is needed; the rest make particular parts better.":
     "Prisjam 用这些模型在本机分析音频。只有分轨模型是必需的，其他模型能让某些部分效果更好。",
   "Download from": "下载来源",
