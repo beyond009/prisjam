@@ -139,6 +139,29 @@
       ]
     },
     {
+      "id": "basic_pitch",
+      "title": "Note finder",
+      "purpose": "Writes out the notes of the guitar, bass and piano stems: shown as a piano roll, saved as MIDI.",
+      "author": "Bittner, Bosch, Rubinstein, Meseguer-Brocal, Ewert / Spotify (Basic Pitch)",
+      "source": "https://github.com/spotify/basic-pitch",
+      "license": "Apache-2.0 (code and the model published in the repository)",
+      "licenseUrl": "https://github.com/spotify/basic-pitch/blob/main/LICENSE",
+      "shareable": true,
+      "required": false,
+      "files": [
+        {
+          "name": "basic_pitch.onnx",
+          "size": 230268,
+          "sha256": "13eccc87e1197b274b15ca3c4a9b45618bcc00e62d4b7c675dff16ad9f5431e7"
+        },
+        {
+          "name": "basic_pitch.json",
+          "size": 236,
+          "sha256": "9b2aa3661f1743baec901b8cea12bb4040f9a69239089da7cee0ffa9f3add242"
+        }
+      ]
+    },
+    {
       "id": "beat_this",
       "title": "Beats and key",
       "purpose": "Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.",
