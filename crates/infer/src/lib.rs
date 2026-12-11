@@ -63,11 +63,18 @@ fn environment() -> Result<&'static ort::environment::Environment> {
     Ok(ENV.get_or_init(|| env))
 }
 
+/// The CPU provider without ONNX Runtime's memory arena. With the arena, memory a run used is
+/// kept by the session until it is dropped: the guitar RoFormer's ~10 GB peak would stay with
+/// the app. Without it, each run's buffers go back to the system when the run ends.
+fn cpu_ep() -> ep::ExecutionProviderDispatch {
+    ep::CPU::default().with_arena_allocator(false).build()
+}
+
 /// Opens `model` on `device`. CoreML compiles the model on first use (~30 s for HTDemucs)
 /// and caches the result in `cache_dir`; later loads take a few seconds.
 pub fn session(model: &Path, device: Device, cache_dir: Option<&Path>) -> Result<Session> {
     let dispatch = match device.resolve() {
-        Device::Cpu => ep::CPU::default().build(),
+        Device::Cpu => cpu_ep(),
         #[cfg(target_os = "macos")]
         d @ (Device::CoremlGpu | Device::CoremlAne) => {
             use ep::coreml::{ComputeUnits, ModelFormat};
@@ -92,17 +99,22 @@ pub fn session(model: &Path, device: Device, cache_dir: Option<&Path>) -> Result
         }
         Device::Auto => unreachable!("resolved above"),
     };
-    let mut builder = Session::builder(environment()?)?;
+    // CPU after an accelerator: it runs whatever the accelerator does not
+    let mut providers = vec![dispatch.error_on_failure()];
+    if device.resolve() != Device::Cpu {
+        providers.push(cpu_ep());
+    }
+    // No preplanned memory pattern either: it allocates the run's whole plan in one block, which
+    // measured larger (becruily on CPU: 11 GB with it, 6.3 GB without; the same speed).
+    let mut builder = Session::builder(environment()?)?.with_memory_pattern(false).map_err(ort::Error::<()>::from)?;
     if device.resolve() == Device::DirectMl {
-        // DirectML supports neither memory patterns nor parallel execution (ONNX Runtime docs)
+        // DirectML supports neither memory patterns (off above) nor parallel execution (ONNX Runtime docs)
         builder = builder
-            .with_memory_pattern(false)
-            .map_err(ort::Error::<()>::from)?
             .with_parallel_execution(false)
             .map_err(ort::Error::<()>::from)?;
     }
     let session = builder
-        .with_execution_providers([dispatch.error_on_failure()])
+        .with_execution_providers(providers)
         .map_err(ort::Error::<()>::from)?
         .commit_from_file(model)?;
     Ok(session)

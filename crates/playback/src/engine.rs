@@ -5,7 +5,7 @@
 //! the listener will hear; with stretching on, input is read ahead of it by the stretcher's
 //! latency.
 
-use crate::Tracks;
+use crate::{Tracks, SAMPLE_SCALE};
 use signalsmith_stretch::Stretch;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -387,11 +387,11 @@ impl Engine {
         }
         for (stem, &g) in tracks.stems.iter().zip(gains) {
             if g != 0.0 && p < stem[0].len() {
-                l += stem[0][p] * g;
-                r += stem[1][p] * g;
+                l += stem[0][p] as f32 * g;
+                r += stem[1][p] as f32 * g;
             }
         }
-        (l, r)
+        (l / SAMPLE_SCALE, r / SAMPLE_SCALE)
     }
 }
 
@@ -417,7 +417,7 @@ mod tests {
         let shared = Arc::new(Shared::new());
         *shared.tracks.lock().unwrap() = Some(Arc::new(Tracks {
             frames: n,
-            stems: vec![[src.clone(), src.clone()]],
+            stems: vec![[crate::to_i16(&src), crate::to_i16(&src)]],
             controls: vec![Control::default()],
         }));
         (Engine::new(shared.clone(), RATE), shared, src)

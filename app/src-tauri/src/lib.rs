@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use library::{Library, Prefs, Track};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 
@@ -68,7 +68,8 @@ struct AppState {
     library: Library,
     models_dir: PathBuf,
     cache_dir: PathBuf,
-    /// Kept loaded between jobs: CoreML model loading takes seconds.
+    /// Kept loaded between jobs (CoreML model loading takes seconds), until the app has been
+    /// idle for IDLE_RELEASE; see release_idle_models. The same goes for every model below.
     separator: Mutex<Option<WarmSeparator>>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     player: Mutex<Option<playback::Player>>,
@@ -83,6 +84,72 @@ struct AppState {
     analyzer: Mutex<Option<analyze::Analyzer>>,
     /// True while the startup preload holds `separator`.
     preloading: AtomicBool,
+    /// Jobs using a model right now, and when the last one ended (ms since `started`).
+    model_jobs: AtomicUsize,
+    model_last_use: AtomicU64,
+    started: std::time::Instant,
+}
+
+/// Loaded models are freed once no job has used one for this long. The guitar RoFormer alone
+/// holds gigabytes; reloading costs a few seconds (CoreML reads its compiled cache).
+const IDLE_RELEASE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Marks a job as using models for as long as it lives (see release_idle_models).
+struct ModelUse<'a>(&'a AppState);
+
+impl AppState {
+    fn model_use(&self) -> ModelUse<'_> {
+        self.model_jobs.fetch_add(1, Ordering::SeqCst);
+        ModelUse(self)
+    }
+}
+
+impl Drop for ModelUse<'_> {
+    fn drop(&mut self) {
+        let s = self.0;
+        s.model_last_use.store(s.started.elapsed().as_millis() as u64, Ordering::SeqCst);
+        s.model_jobs.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Every 15 s: if no job is running and none has used a model for IDLE_RELEASE, drops every
+/// loaded model. A model whose lock is taken is in use and is left alone.
+fn release_idle_models(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        let state = app.state::<AppState>();
+        let idle = state.started.elapsed().as_millis() as u64 - state.model_last_use.load(Ordering::SeqCst);
+        if state.model_jobs.load(Ordering::SeqCst) > 0 || idle < IDLE_RELEASE.as_millis() as u64 {
+            continue;
+        }
+        let mut freed = Vec::new();
+        if let Ok(mut g) = state.separator.try_lock() {
+            if g.take().is_some() {
+                freed.push(DEFAULT_MODEL.to_string());
+            }
+        }
+        if let Ok(mut g) = state.specialists.try_lock() {
+            freed.extend(g.drain().map(|(name, _)| name));
+        }
+        if let Ok(mut g) = state.lead_splitter.try_lock() {
+            if g.take().is_some() {
+                freed.push(GUITAR_LEAD_MODEL.to_string());
+            }
+        }
+        if let Ok(mut g) = state.chords.try_lock() {
+            if g.take().is_some() {
+                freed.push(CHORD_MODEL.to_string());
+            }
+        }
+        if let Ok(mut g) = state.analyzer.try_lock() {
+            if g.take().is_some() {
+                freed.push(BEAT_MODEL.to_string());
+            }
+        }
+        if !freed.is_empty() {
+            eprintln!("idle: released {}", freed.join(", "));
+        }
+    });
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -174,6 +241,7 @@ async fn separate_track(app: tauri::AppHandle, id: String, device: Option<String
 
 fn run_separation(app: &tauri::AppHandle, id: &str, device: Option<&str>, cancel: &AtomicBool) -> Result<Track> {
     let state = app.state::<AppState>();
+    let _use = state.model_use();
     let device = infer::Device::parse(device.unwrap_or("auto"))?;
     let model = state.models_dir.join(format!("{DEFAULT_MODEL}.onnx"));
     anyhow::ensure!(model.exists(), "{}", missing(DEFAULT_MODEL));
@@ -239,6 +307,7 @@ async fn split_guitar(app: tauri::AppHandle, id: String, device: Option<String>)
 
 fn run_guitar_split(app: &tauri::AppHandle, id: &str, device: Option<&str>, cancel: &AtomicBool) -> Result<Track> {
     let state = app.state::<AppState>();
+    let _use = state.model_use();
     let device = infer::Device::parse(device.unwrap_or("auto"))?;
     let model = state.models_dir.join(format!("{GUITAR_LEAD_MODEL}.onnx"));
     anyhow::ensure!(model.exists(), "{}", missing(GUITAR_LEAD_MODEL));
@@ -290,6 +359,7 @@ fn chords_get(state: State<'_, AppState>, id: String) -> CmdResult<Option<librar
 async fn analyze_chords(app: tauri::AppHandle, id: String) -> CmdResult<library::SongChords> {
     tauri::async_runtime::spawn_blocking(move || -> Result<library::SongChords> {
         let state = app.state::<AppState>();
+        let _use = state.model_use();
         let model = state.models_dir.join(format!("{CHORD_MODEL}.onnx"));
         anyhow::ensure!(model.exists(), "{}", missing(CHORD_MODEL));
         let mix = state.library.read_mix(&id)?;
@@ -353,6 +423,7 @@ async fn analyze_track(app: tauri::AppHandle, id: String) -> CmdResult<analyze::
 
 fn run_analysis(app: &tauri::AppHandle, id: &str) -> Result<analyze::Analysis> {
     let state = app.state::<AppState>();
+    let _use = state.model_use();
     let model = state.models_dir.join(format!("{BEAT_MODEL}.onnx"));
     anyhow::ensure!(model.exists(), "{}", missing(BEAT_MODEL));
     let mix = state.library.read_mix(id)?;
@@ -370,7 +441,7 @@ fn run_analysis(app: &tauri::AppHandle, id: &str) -> Result<analyze::Analysis> {
     Ok(a)
 }
 
-/// One stem from its specialist model (loaded on first use, then kept).
+/// One stem from its specialist model (loaded on first use, kept until idle).
 fn run_specialist(
     app: &tauri::AppHandle,
     stem: &str,
@@ -381,6 +452,7 @@ fn run_specialist(
     progress: impl FnMut(usize, usize),
 ) -> Result<[Vec<f32>; 2]> {
     let state = app.state::<AppState>();
+    let _use = state.model_use();
     let path = state.models_dir.join(format!("{model}.onnx"));
     anyhow::ensure!(path.exists(), "{}", missing(model));
     let mut all = state.specialists.lock().unwrap();
@@ -671,6 +743,7 @@ fn models_dir(app_data: &std::path::Path) -> PathBuf {
 
 /// Loads the default model on the default device in the background at startup, so the first
 /// separation starts at once (CoreML takes ~5 s from its cache, ~30 s the very first time).
+/// Like any model it is released if the app stays idle (release_idle_models).
 fn preload_separator(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
@@ -696,40 +769,9 @@ fn preload_separator(app: tauri::AppHandle) {
         }
         state.preloading.store(false, Ordering::Relaxed);
         drop(guard);
-
-        for (_, model) in specialists(&state) {
-            let mut all = state.specialists.lock().unwrap();
-            if all.contains_key(model) {
-                continue;
-            }
-            let t = std::time::Instant::now();
-            let path = state.models_dir.join(format!("{model}.onnx"));
-            match Specialist::open(model, &path, device, &state.cache_dir.join("coreml").join(model)) {
-                Ok(sp) => {
-                    eprintln!("preloaded {model} in {:.1}s", t.elapsed().as_secs_f32());
-                    all.insert(model.to_string(), (device, sp));
-                }
-                Err(e) => eprintln!("{model} preload failed: {e:#}"),
-            }
-        }
-
-        // then the lead-guitar model (about 20 s on the GPU, even from its cache), so that
-        // "Split guitar" starts at once; it waits behind the main model so that one is ready first
-        let lead = state.models_dir.join(format!("{GUITAR_LEAD_MODEL}.onnx"));
-        if lead.exists() {
-            let mut g = state.lead_splitter.lock().unwrap();
-            if g.is_none() {
-                let t = std::time::Instant::now();
-                let cache = state.cache_dir.join("coreml").join(GUITAR_LEAD_MODEL);
-                match separate::Roformer::open(&lead, device, Some(&cache)) {
-                    Ok(r) => {
-                        eprintln!("preloaded {GUITAR_LEAD_MODEL} in {:.1}s", t.elapsed().as_secs_f32());
-                        *g = Some((device, r));
-                    }
-                    Err(e) => eprintln!("lead guitar preload failed: {e:#}"),
-                }
-            }
-        }
+        // The specialists and the lead-guitar model load when first needed: kept loaded from
+        // startup they held gigabytes the whole time.
+        state.model_last_use.store(state.started.elapsed().as_millis() as u64, Ordering::SeqCst);
     });
 }
 
@@ -754,8 +796,12 @@ pub fn run() {
                 specialists: Mutex::new(HashMap::new()),
                 chords: Mutex::new(None),
                 analyzer: Mutex::new(None),
+                model_jobs: AtomicUsize::new(0),
+                model_last_use: AtomicU64::new(0),
+                started: std::time::Instant::now(),
             });
             preload_separator(app.handle().clone());
+            release_idle_models(app.handle().clone());
             let lib = app.state::<AppState>().library.clone();
             std::thread::spawn(move || match lib.migrate_storage() {
                 Ok(0) => {}

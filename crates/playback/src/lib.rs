@@ -33,9 +33,12 @@ impl Default for Control {
     }
 }
 
+/// Stems are held as 16-bit samples scaled by SAMPLE_SCALE: half the memory of f32 (a 4-minute
+/// song with 8 stems at 48 kHz is ~0.4 GB instead of ~0.8 GB). The stems are 16-bit FLAC on disk
+/// anyway; the step after resampling is far below hearing.
 struct Tracks {
     frames: usize,
-    stems: Vec<[Vec<f32>; 2]>,
+    stems: Vec<[Vec<i16>; 2]>,
     controls: Vec<Control>,
 }
 
@@ -49,6 +52,13 @@ pub struct Status {
     pub counting: u32,
     /// Times the loop has come round since it was set or playback was moved.
     pub passes: u32,
+}
+
+/// ±2.0 fits (-6 dB headroom, as the stems are stored): louder samples are clipped.
+const SAMPLE_SCALE: f32 = 16384.0;
+
+fn to_i16(x: &[f32]) -> Vec<i16> {
+    x.iter().map(|&v| (v * SAMPLE_SCALE).round().clamp(-32768.0, 32767.0) as i16).collect()
 }
 
 pub struct Player {
@@ -91,8 +101,7 @@ impl Player {
             let [l, r] = s.channels;
             let a = audio_io::Audio { sample_rate: s.sample_rate, channels: vec![l, r] };
             let a = audio_io::resample(&a, self.rate).with_context(|| format!("resample stem {}", s.name))?;
-            let [l, r] = a.into_stereo()?;
-            bufs.push([l, r]);
+            bufs.push(a.into_stereo()?.map(|ch| to_i16(&ch)));
         }
         let frames = bufs.iter().map(|b| b[0].len()).max().unwrap_or(0);
         let controls = bufs.iter().map(|_| Control::default()).collect();
