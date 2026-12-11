@@ -1,6 +1,8 @@
 //! Guitar Pro 5 files (version 5.00) from `tab::Tab`s: one track per tab, bars and time signatures
-//! from the beat grid, tempo from its median beat. The layout follows PyGuitarPro's GP5 writer
-//! (`guitarpro/gp5.py`), which the tests in tools/ci/check_gp5.py read the result back with.
+//! from the beat grid, the tempo following it bar by bar (so playback keeps pace with the
+//! recording), section markers on bars and chord names over the first track. The layout follows
+//! PyGuitarPro's GP5 writer (`guitarpro/gp5.py`), which tools/ci/check_gp5.py reads the result
+//! back with.
 
 use crate::tab::{Event, Fretted, Grid, Instrument, Tab, TICKS_PER_BEAT};
 use anyhow::Result;
@@ -18,6 +20,58 @@ pub struct Song<'a> {
     pub artist: &'a str,
     pub grid: &'a Grid,
     pub tracks: Vec<Track<'a>>,
+    /// Section names from their start (seconds), placed on the nearest bar.
+    pub sections: Vec<(f64, String)>,
+    /// Chord names from their start (seconds), placed on the nearest beat.
+    pub chords: Vec<(f64, String)>,
+}
+
+/// How far (seconds) Guitar Pro's playback may drift from the recording before a new tempo is
+/// written: small enough to stay in step, large enough that jitter in the beats doesn't put a
+/// tempo mark on every bar.
+const MAX_DRIFT: f64 = 0.06;
+
+/// The tempo at the start and where it changes (per bar): kept until playback at it would be
+/// more than `MAX_DRIFT` off the recording, then set so the bar ends where it was played.
+fn tempo_marks(grid: &Grid) -> (i32, Vec<Option<i32>>) {
+    let bar = |m: usize| {
+        let r = grid.bar(m);
+        (r.len() as f64, grid.beats[r.end] - grid.beats[r.start])
+    };
+    let to_bpm = |beats: f64, secs: f64| (60.0 * beats / secs.max(0.05)).round().clamp(30.0, 300.0) as i32;
+    let first = if grid.bars.is_empty() { grid.bpm().round() as i32 } else { to_bpm(bar(0).0, bar(0).1) };
+    let mut current = first;
+    // playback minus recording at the start of the bar, seconds
+    let mut drift = 0.0;
+    let marks = (0..grid.bars.len())
+        .map(|m| {
+            let (beats, secs) = bar(m);
+            let mut mark = None;
+            if m > 0 && (drift + 60.0 * beats / current as f64 - secs).abs() > MAX_DRIFT {
+                let t = to_bpm(beats, secs - drift);
+                if t != current {
+                    current = t;
+                    mark = Some(t);
+                }
+            }
+            drift += 60.0 * beats / current as f64 - secs;
+            mark
+        })
+        .collect();
+    (first, marks)
+}
+
+/// The bar starting nearest `t`.
+fn nearest_bar(grid: &Grid, t: f64) -> usize {
+    (0..grid.bars.len())
+        .min_by(|&a, &b| (grid.beats[grid.bars[a]] - t).abs().total_cmp(&(grid.beats[grid.bars[b]] - t).abs()))
+        .unwrap_or(0)
+}
+
+/// The tick of the beat starting nearest `t`.
+fn nearest_beat(grid: &Grid, t: f64) -> u64 {
+    let (k, f) = grid.locate(t);
+    (k as u64 + (f >= 0.5) as u64) * TICKS_PER_BEAT
 }
 
 pub fn write(path: &Path, song: &Song) -> Result<()> {
@@ -96,34 +150,67 @@ fn split(mut t: u64, end: u64, bar_start: u64, subs: &[u8]) -> Vec<Dur> {
 
 /// A written beat: a rest, or notes (tied over from the previous beat when `tie`).
 struct Beat {
+    tick: u64,
     dur: Dur,
     notes: Vec<Fretted>,
     tie: bool,
 }
 
-fn bar_beats(tab: &Tab, grid: &Grid, bar: usize) -> Vec<Beat> {
+/// The beats of one bar, also split at `cuts` (ticks where a chord name goes) so that a beat
+/// starts there.
+fn bar_beats(tab: &Tab, grid: &Grid, bar: usize, cuts: &[u64]) -> Vec<Beat> {
     let beats = grid.bar(bar);
     let (t0, t1) = (beats.start as u64 * TICKS_PER_BEAT, beats.end as u64 * TICKS_PER_BEAT);
-    let mut out = Vec::new();
-    let rest = |out: &mut Vec<Beat>, a: u64, b: u64| {
-        out.extend(split(a, b, t0, &tab.subs).into_iter().map(|dur| Beat { dur, notes: Vec::new(), tie: false }))
-    };
+    // (from, to, notes, tied over at `from`)
+    let mut spans: Vec<(u64, u64, &[Fretted], bool)> = Vec::new();
     let mut t = t0;
     let first = tab.events.partition_point(|e: &Event| e.tick + e.len <= t0);
     for e in tab.events[first..].iter().take_while(|e| e.tick < t1) {
         let (a, b) = (e.tick.max(t0), (e.tick + e.len).min(t1));
         if a > t {
-            rest(&mut out, t, a);
+            spans.push((t, a, &[], false));
         }
-        for (i, dur) in split(a, b, t0, &tab.subs).into_iter().enumerate() {
-            out.push(Beat { dur, notes: e.notes.clone(), tie: i > 0 || e.tick < t0 });
-        }
+        spans.push((a, b, &e.notes, e.tick < t0));
         t = b;
     }
     if t < t1 {
-        rest(&mut out, t, t1);
+        spans.push((t, t1, &[], false));
+    }
+    let mut out = Vec::new();
+    for (a, b, notes, tied) in spans {
+        let mut at = a;
+        for end in cuts.iter().copied().filter(|&c| c > a && c < b).chain([b]) {
+            let mut tick = at;
+            for (i, dur) in split(at, end, t0, &tab.subs).into_iter().enumerate() {
+                out.push(Beat {
+                    tick,
+                    dur,
+                    notes: notes.to_vec(),
+                    tie: !notes.is_empty() && (tied || at > a || i > 0),
+                });
+                tick += dur_ticks(dur);
+            }
+            at = end;
+        }
     }
     out
+}
+
+fn dur_ticks(d: Dur) -> u64 {
+    let base = match d.value {
+        -2 => 48,
+        -1 => 24,
+        0 => 12,
+        1 => 6,
+        _ => 3,
+    };
+    if d.dotted {
+        base * 3 / 2
+    } else if d.triplet {
+        base * 2 / 3
+    } else {
+        base
+    }
 }
 
 struct W(Vec<u8>);
@@ -163,6 +250,14 @@ impl W {
 /// Text as Guitar Pro 5 stores it (one byte per character). Anything outside Latin-1, such as a
 /// Chinese title, would come out garbled, so it is left out.
 fn latin1(s: &str, max: usize) -> Vec<u8> {
+    let s: String = s
+        .chars()
+        .map(|c| match c {
+            '♯' => '#',
+            '♭' => 'b',
+            c => c,
+        })
+        .collect();
     if s.chars().any(|c| c as u32 > 0xff) {
         return Vec::new();
     }
@@ -215,8 +310,9 @@ pub fn encode(song: &Song) -> Vec<u8> {
     ] {
         w.int_byte_size_string(s);
     }
+    let (tempo, tempo_marks) = tempo_marks(grid);
     w.int_byte_size_string("Moderate");
-    w.i32(grid.bpm().round().clamp(30.0, 300.0) as i32);
+    w.i32(tempo);
     w.i8(0); // key
     w.i32(0); // octave
 
@@ -242,9 +338,15 @@ pub fn encode(song: &Song) -> Vec<u8> {
     w.i32(grid.bars.len() as i32);
     w.i32(song.tracks.len() as i32);
 
-    // bar headers: time signature when it changes (always with beam groups), key on the first
+    // bar headers: time signature when it changes (always with beam groups), key on the first,
+    // section markers
+    let mut markers: Vec<Option<String>> = vec![None; grid.bars.len()];
+    for (i, (t, name)) in song.sections.iter().enumerate() {
+        let name = if latin1(name, 255).is_empty() { format!("Section {}", i + 1) } else { name.clone() };
+        markers[nearest_bar(grid, *t)] = Some(name);
+    }
     let mut previous = 0;
-    for m in 0..grid.bars.len() {
+    for (m, marker) in markers.iter().enumerate() {
         let beats = grid.bar(m).len();
         if m > 0 {
             w.zeros(1);
@@ -256,12 +358,19 @@ pub fn encode(song: &Song) -> Vec<u8> {
         if m == 0 {
             flags |= 0x02 | 0x40;
         }
+        if marker.is_some() {
+            flags |= 0x20;
+        }
         w.u8(flags);
         if flags & 0x01 != 0 {
             w.i8(beats as i8);
         }
         if flags & 0x02 != 0 {
             w.i8(4);
+        }
+        if let Some(name) = marker {
+            w.int_byte_size_string(name);
+            w.0.extend([200, 40, 40, 0]);
         }
         if flags & 0x40 != 0 {
             w.i8(0);
@@ -315,14 +424,40 @@ pub fn encode(song: &Song) -> Vec<u8> {
     }
     w.zeros(2);
 
-    for m in 0..grid.bars.len() {
-        for t in &song.tracks {
-            let beats = bar_beats(t.tab, grid, m);
+    // chord names over the first track, each on the beat nearest its start
+    let mut chords: Vec<(u64, &str)> = Vec::new();
+    for (t, name) in &song.chords {
+        let tick = nearest_beat(grid, *t);
+        match chords.last().copied() {
+            // two on one beat: the later one
+            Some((at, _)) if at == tick => chords.last_mut().unwrap().1 = name,
+            Some((_, same)) if same == name => {}
+            _ => chords.push((tick, name)),
+        }
+    }
+    chords.retain(|c| !latin1(c.1, 255).is_empty());
+    let cuts: Vec<u64> = chords.iter().map(|c| c.0).collect();
+
+    for (m, &tempo_mark) in tempo_marks.iter().enumerate() {
+        for (ti, t) in song.tracks.iter().enumerate() {
+            let beats = bar_beats(t.tab, grid, m, if ti == 0 { &cuts } else { &[] });
             w.i32(beats.len() as i32);
-            for b in &beats {
+            for (bi, b) in beats.iter().enumerate() {
+                let text = if ti == 0 {
+                    chords.binary_search_by_key(&b.tick, |c| c.0).ok().map(|i| chords[i].1)
+                } else {
+                    None
+                };
+                let tempo = if ti == 0 && bi == 0 { tempo_mark } else { None };
                 let mut flags = 0u8;
                 if b.dur.dotted {
                     flags |= 0x01;
+                }
+                if text.is_some() {
+                    flags |= 0x04;
+                }
+                if tempo.is_some() {
+                    flags |= 0x10;
                 }
                 if b.dur.triplet {
                     flags |= 0x20;
@@ -337,6 +472,27 @@ pub fn encode(song: &Song) -> Vec<u8> {
                 w.i8(b.dur.value);
                 if b.dur.triplet {
                     w.i32(3);
+                }
+                if let Some(text) = text {
+                    w.int_byte_size_string(text);
+                }
+                if let Some(bpm) = tempo {
+                    // mix table: only the tempo changes (instrument, RSE instrument, volume ... tremolo unset)
+                    w.i8(-1);
+                    w.i32(-1);
+                    w.i32(-1);
+                    w.i32(-1);
+                    w.i16(-1);
+                    w.zeros(1);
+                    w.zeros(1);
+                    for _ in 0..6 {
+                        w.i8(-1);
+                    }
+                    w.int_byte_size_string("");
+                    w.i32(bpm);
+                    w.i8(0); // at once
+                    w.u8(0); // applies to this track's channel settings: none
+                    w.i8(-1); // wah: none
                 }
                 w.u8(b.notes.iter().fold(0, |m, n| m | 1 << (7 - n.string)));
                 for n in &b.notes {
@@ -386,6 +542,30 @@ mod tests {
     }
 
     #[test]
+    fn tempo_follows_the_recording() {
+        // steady with a little jitter: no changes
+        let b: Vec<f64> = (0..65).map(|i| i as f64 * 0.5 + if i % 2 == 1 { 0.004 } else { 0.0 }).collect();
+        let d: Vec<f64> = b.iter().step_by(4).copied().collect();
+        let (first, marks) = tempo_marks(&Grid::new(&b, &d, Some(4), 0.0));
+        assert_eq!(first, 120);
+        assert!(marks.iter().all(|m| m.is_none()), "{marks:?}");
+        // half way, the beats get 10% faster: a change there, and playback ends in step
+        let b: Vec<f64> =
+            (0..65).map(|i| if i <= 32 { i as f64 * 0.5 } else { 16.0 + (i - 32) as f64 * 0.45 }).collect();
+        let d: Vec<f64> = b.iter().step_by(4).copied().collect();
+        let grid = Grid::new(&b, &d, Some(4), 0.0);
+        let (first, marks) = tempo_marks(&grid);
+        assert_eq!(marks.iter().flatten().copied().collect::<Vec<_>>(), vec![133]);
+        let mut t = 0.0;
+        let mut bpm = first as f64;
+        for (m, mark) in marks.iter().enumerate() {
+            bpm = mark.map_or(bpm, |x| x as f64);
+            t += 60.0 * grid.bar(m).len() as f64 / bpm;
+        }
+        assert!((t - grid.beats[*grid.bars.last().unwrap() + 4]).abs() < MAX_DRIFT, "{t}");
+    }
+
+    #[test]
     fn ties_over_the_bar() {
         let b: Vec<f64> = (0..8).map(|i| i as f64 * 0.5).collect();
         let grid = Grid::new(&b, &[0.0, 2.0], Some(4), 0.0);
@@ -396,18 +576,23 @@ mod tests {
             events: vec![Event { tick: 36, len: 24, notes: vec![Fretted { string: 1, fret: 3 }] }],
             dropped: 0,
         };
-        let one = bar_beats(&tab, &grid, 0);
+        let one = bar_beats(&tab, &grid, 0, &[]);
         assert_eq!(one.len(), 2); // dotted half rest, quarter
         assert!(one[0].notes.is_empty() && one[0].dur == dur(-1, true, false));
         assert!(!one[1].tie && one[1].dur == Q);
-        let two = bar_beats(&tab, &grid, 1);
+        let two = bar_beats(&tab, &grid, 1, &[]);
         assert!(two[0].tie && two[0].dur == Q);
         assert!(two[1].notes.is_empty());
+        // a chord name half way through the held note splits it
+        let cut = bar_beats(&tab, &grid, 0, &[42]);
+        assert_eq!(cut.iter().map(|b| (b.tick, b.tie)).collect::<Vec<_>>(), vec![(0, false), (36, false), (42, true)]);
         let bytes = encode(&Song {
             title: "t",
             artist: "",
             grid: &grid,
             tracks: vec![Track { name: "Guitar", tab: &tab, program: 27 }],
+            sections: vec![(2.0, "Chorus".into())],
+            chords: vec![(1.5, "C".into())],
         });
         assert_eq!(&bytes[1..25], b"FICHIER GUITAR PRO v5.00");
     }

@@ -12,13 +12,14 @@ import {
   type MidiInput,
   type Prefs,
   type Progress,
+  type Mark,
   type SongNotes,
   type StemTab,
   type Track,
 } from "./api";
 import { hasNotes, loadShown, saveShown } from "./Notes";
 import { hasTab, loadTabShown, saveTabShown } from "./Tab";
-import type { ChordSpan, SongChords } from "./chordSymbols";
+import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
 import { Logo } from "./Logo";
 import { Overview } from "./Overview";
@@ -355,16 +356,15 @@ export default function App() {
       setError(t("Could not save the MIDI file: {msg}", { msg: errorText(e) }));
     }
   }, []);
-  const exportGp5 = useCallback(async (id: string, title: string, stem: string) => {
-    const label = stemInfo(stem).label;
+  const exportGp5 = useCallback(async (id: string, title: string, stem: string, sections: Mark[], chords: Mark[]) => {
     const path = await save({
-      defaultPath: `${title} - ${label}.gp5`.replace(/[\\/:*?"<>|]/g, "_"),
+      defaultPath: `${title}.gp5`.replace(/[\\/:*?"<>|]/g, "_"),
       filters: [{ name: "Guitar Pro", extensions: ["gp5"] }],
     });
     if (!path) return;
     try {
-      await api.exportGp5(id, stem, path);
-      setToast(t("Saved the {label} tablature as a Guitar Pro file.", { label }));
+      await api.exportGp5(id, stem, path, sections, chords);
+      setToast(t("Saved the guitar and bass tablature as a Guitar Pro file."));
     } catch (e) {
       setError(t("Could not save the Guitar Pro file: {msg}", { msg: errorText(e) }));
     }
@@ -1070,8 +1070,19 @@ export default function App() {
                   tabShown,
                   tabs: songTabs,
                   onToggle: toggleNotes,
-                  onExport: (stem, as) =>
-                    (as === "gp5" ? exportGp5 : exportMidi)(loaded.trackId, track?.title ?? "Prisjam", stem),
+                  onExport: (stem, as) => {
+                    const title = track?.title ?? "Prisjam";
+                    if (as === "midi") return exportMidi(loaded.trackId, title, stem);
+                    // sections and chords as shown, chords at the recording's pitch
+                    const spelling = spellingFor(songAnalysis?.key, 0);
+                    const spans = songChords?.c ? tidy(songChords.c.spans, songAnalysis, !songChords.c.edited) : [];
+                    const chords = spans
+                      .map((s) => ({ t: s.start, c: parseHarte(s.chord) }))
+                      .filter((s) => s.c)
+                      .map((s) => ({ t: s.t, name: chordName(s.c, 0, spelling) }));
+                    const sections = practice.sections.map((s) => ({ t: s.t, name: s.label }));
+                    return exportGp5(loaded.trackId, title, stem, sections, chords);
+                  },
                   onOpenModels: () => setShowSettings(true),
                 }}
               />

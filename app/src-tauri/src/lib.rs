@@ -517,17 +517,19 @@ fn tab_settings(stem: &str) -> Option<(analyze::Instrument, &'static str, u8)> {
     }
 }
 
-/// A stem's saved notes as tablature on the song's beat grid.
-fn stem_tab(state: &AppState, id: &str, stem: &str) -> Result<(analyze::Grid, analyze::Tab)> {
-    let (instrument, _, _) = tab_settings(stem).with_context(|| format!("no tablature for the {stem} stem"))?;
-    let notes = state.library.notes(id)?.and_then(|mut n| n.stems.remove(stem));
-    let notes = notes.with_context(|| format!("no notes for the {stem} stem yet"))?.notes;
+/// The song's beat grid, long enough for all its notes.
+fn song_grid(state: &AppState, id: &str, notes: &library::SongNotes) -> Result<analyze::Grid> {
     let a = state.library.analysis(id)?.context("the beats haven't been found yet")?;
-    let until = notes.iter().map(|n| n.end).fold(0.0, f64::max);
-    let grid = analyze::Grid::new(&a.beats, &a.downbeats, a.beats_per_bar, until);
-    let tuning = analyze::Tuning::choose(&notes, instrument);
-    let tab = analyze::Tab::new(&notes, &grid, instrument, tuning);
-    Ok((grid, tab))
+    let until = notes.stems.values().flat_map(|s| s.notes.iter().map(|n| n.end)).fold(0.0, f64::max);
+    Ok(analyze::Grid::new(&a.beats, &a.downbeats, a.beats_per_bar, until))
+}
+
+/// A stem's saved notes as tablature on the song's beat grid.
+fn stem_tab(stem: &str, notes: &library::SongNotes, grid: &analyze::Grid) -> Result<analyze::Tab> {
+    let (instrument, _, _) = tab_settings(stem).with_context(|| format!("no tablature for the {stem} stem"))?;
+    let notes = &notes.stems.get(stem).with_context(|| format!("no notes for the {stem} stem yet"))?.notes;
+    let tuning = analyze::Tuning::choose(notes, instrument);
+    Ok(analyze::Tab::new(notes, grid, instrument, tuning))
 }
 
 #[derive(serde::Serialize)]
@@ -540,23 +542,59 @@ struct StemTab {
 /// Tablature of a guitar or bass stem for drawing: each note on the beat grid with its string and fret.
 #[tauri::command]
 fn notes_tab(state: State<'_, AppState>, id: String, stem: String) -> CmdResult<StemTab> {
-    let (grid, tab) = stem_tab(&state, &id, &stem).map_err(err)?;
-    Ok(StemTab { notes: tab.notes(&grid), tuning: tab.tuning })
+    let run = || -> Result<StemTab> {
+        let notes = state.library.notes(&id)?.context("no notes yet")?;
+        let grid = song_grid(&state, &id, &notes)?;
+        let tab = stem_tab(&stem, &notes, &grid)?;
+        Ok(StemTab { notes: tab.notes(&grid), tuning: tab.tuning })
+    };
+    run().map_err(err)
 }
 
-/// Writes a guitar or bass stem's tablature as a Guitar Pro 5 file.
+/// A name placed at a time in the song (a section, a chord), as the UI shows it.
+#[derive(serde::Deserialize)]
+struct Mark {
+    t: f64,
+    name: String,
+}
+
+/// Writes the song's guitar and bass stems as tablature in one Guitar Pro 5 file, a track each
+/// (`first` leading, with the chord names over it), with the sections as markers.
 #[tauri::command]
-fn notes_export_gp5(state: State<'_, AppState>, id: String, stem: String, path: String) -> CmdResult<()> {
-    let (grid, tab) = stem_tab(&state, &id, &stem).map_err(err)?;
-    let (_, name, program) = tab_settings(&stem).unwrap();
-    let title = state.library.get(&id).map(|t| t.title).unwrap_or_default();
-    let song = analyze::gp5::Song {
-        title: &title,
-        artist: "",
-        grid: &grid,
-        tracks: vec![analyze::gp5::Track { name, tab: &tab, program }],
+fn notes_export_gp5(
+    state: State<'_, AppState>,
+    id: String,
+    first: String,
+    path: String,
+    sections: Vec<Mark>,
+    chords: Vec<Mark>,
+) -> CmdResult<()> {
+    let run = || -> Result<()> {
+        let notes = state.library.notes(&id)?.context("no notes yet")?;
+        let grid = song_grid(&state, &id, &notes)?;
+        let mut stems: Vec<&String> = notes.stems.keys().filter(|s| tab_settings(s).is_some()).collect();
+        // the chosen stem first, then guitars before bass, as the stems are ordered
+        stems.sort_by_key(|s| (**s != first, *s == "bass", (*s).clone()));
+        let tabs: Vec<(&String, analyze::Tab)> =
+            stems.into_iter().map(|s| Ok((s, stem_tab(s, &notes, &grid)?))).collect::<Result<_>>()?;
+        let title = state.library.get(&id).map(|t| t.title).unwrap_or_default();
+        let song = analyze::gp5::Song {
+            title: &title,
+            artist: "",
+            grid: &grid,
+            tracks: tabs
+                .iter()
+                .map(|(s, tab)| {
+                    let (_, name, program) = tab_settings(s).unwrap();
+                    analyze::gp5::Track { name, tab, program }
+                })
+                .collect(),
+            sections: sections.into_iter().map(|m| (m.t, m.name)).collect(),
+            chords: chords.into_iter().map(|m| (m.t, m.name)).collect(),
+        };
+        analyze::gp5::write(Path::new(&path), &song)
     };
-    analyze::gp5::write(Path::new(&path), &song).map_err(err)
+    run().map_err(err)
 }
 
 /// The saved analysis, if there is a current one.

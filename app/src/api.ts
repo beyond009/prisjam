@@ -18,6 +18,8 @@ export type Track = {
 export type Note = { start: number; end: number; pitch: number; amplitude: number };
 /** Notes per stem (guitar, bass, piano), from Basic Pitch. */
 export type SongNotes = { model: string; stems: Record<string, { stamp: string; notes: Note[] }> };
+/** A name at a time in the song: a section or a chord. */
+export type Mark = { t: number; name: string };
 /** A guitar or bass stem as tablature: strings from the highest, notes on the beat grid. */
 export type StemTab = {
   tuning: { name: string; strings: number[]; frets: number };
@@ -126,7 +128,9 @@ export const api = {
   analyzeNotes: (id: string) => invoke<SongNotes>("analyze_notes", { id }),
   exportMidi: (id: string, stem: string, path: string) => invoke<void>("notes_export_midi", { id, stem, path }),
   notesTab: (id: string, stem: string) => invoke<StemTab>("notes_tab", { id, stem }),
-  exportGp5: (id: string, stem: string, path: string) => invoke<void>("notes_export_gp5", { id, stem, path }),
+  /** All guitar and bass stems, `first` leading; sections and chords as shown. */
+  exportGp5: (id: string, first: string, path: string, sections: Mark[], chords: Mark[]) =>
+    invoke<void>("notes_export_gp5", { id, first, path, sections, chords }),
   prefsGet: (id: string) => invoke<Prefs>("prefs_get", { id }),
   prefsSet: (id: string, prefs: Prefs) => invoke<void>("prefs_set", { id, prefs }),
   models: () => invoke<ModelStatus[]>("models_list"),

@@ -333,7 +333,7 @@ export function Lanes(props: Props) {
                   onDoubleClick={() => onControl(i, { ...c, gain: 1 })}
                 />
                 {asTab ? (
-                  <button className="link midi-export" title={t("Save as a Guitar Pro file")} onClick={() => nt.onExport(name, "gp5")}>
+                  <button className="link midi-export" title={t("Save the guitar and bass as a Guitar Pro file")} onClick={() => nt.onExport(name, "gp5")}>
                     {t("GP5")}
                   </button>
                 ) : showNotes ? (

@@ -491,9 +491,9 @@ const ZH: Record<string, string> = {
   "Note finder": "扒音符",
   "Show as tablature": "显示为六线谱",
   "Show the tablature of {label}": "显示{label}的六线谱",
-  "Save as a Guitar Pro file": "存成 Guitar Pro 文件",
+  "Save the guitar and bass as a Guitar Pro file": "把吉他和贝斯存成 Guitar Pro 文件",
   GP5: "GP5",
-  "Saved the {label} tablature as a Guitar Pro file.": "已把{label}的六线谱存成 Guitar Pro 文件。",
+  "Saved the guitar and bass tablature as a Guitar Pro file.": "已把吉他和贝斯的六线谱存成 Guitar Pro 文件。",
   "Could not save the Guitar Pro file: {msg}": "没能保存 Guitar Pro 文件：{msg}",
   "Writes out the notes of the guitar, bass and piano stems: shown as a piano roll or tablature, saved as MIDI or Guitar Pro.":
     "扒出吉他、贝斯和钢琴分轨的音符：以钢琴卷帘或六线谱显示，可存成 MIDI 或 Guitar Pro。",

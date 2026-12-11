@@ -84,12 +84,12 @@ jobs:
           ./target/release/prisjam analyze song.wav --dump smoke/beats 2>&1 | tee smoke/analyze.log
           ./target/release/prisjam chords song.wav smoke/chords.lab 2>&1 | tee smoke/chords.log
           ./target/release/prisjam notes song.wav smoke/notes.json 2>&1 | tee smoke/notes.log
-          ./target/release/prisjam tab song.wav smoke/tab.gp5 --notes smoke/notes.json 2>&1 | tee smoke/tab.log
+          ./target/release/prisjam tab song.wav smoke/tab.gp5 --notes smoke/notes.json --also song.wav:bass --chords smoke/chords.lab 2>&1 | tee smoke/tab.log
           cat smoke/chords.lab
           python3 tools/ci/compare_smoke.py smoke
           # read the Guitar Pro file back with PyGuitarPro
           python3 -m pip install --quiet pyguitarpro 2>/dev/null || python3 -m pip install --quiet --break-system-packages pyguitarpro
-          python3 tools/ci/check_gp5.py smoke/tab.gp5 --min-notes 20
+          python3 tools/ci/check_gp5.py smoke/tab.gp5 --min-notes 20 --tracks 2 --min-chords 4
 
       - name: Smoke test on the GPU (informational)
         continue-on-error: true
