@@ -1,0 +1,8 @@
+# Keeps the GitHub Actions used by the workflows up to date (Cargo and pnpm are updated by hand:
+# ort is pinned on purpose, see Cargo.toml).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -1,0 +1,50 @@
+# Fast checks that need no Rust build: formatting, the UI's types and its Chinese translations.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  npm_config_registry: https://registry.npmjs.org
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust formatting
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup component add rustfmt
+          cargo fmt --all --check
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - name: UI type check and build
+        working-directory: app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm build
+
+      - name: Every UI string has a Chinese translation
+        run: node tools/ci/check_i18n.mjs
+
+      - name: CI scripts
+        run: python3 -m py_compile tools/ci/*.py

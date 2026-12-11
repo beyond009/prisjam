@@ -38,7 +38,7 @@ score follow, a tuner.
 ## Status
 
 Early, and there are no downloadable builds yet: build it from source (below). It is developed on
-macOS (Apple Silicon); Windows is built and smoke-tested in CI. Linux has not been tried.
+macOS (Apple Silicon); CI builds and smoke-tests Windows and macOS and checks that both give the same results. Linux has not been tried.
 
 The ML models run through ONNX Runtime, on the CPU or on the Apple GPU through CoreML. Everything
 except model export is Rust; the UI is React in a Tauri v2 shell.

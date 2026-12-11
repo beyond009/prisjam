@@ -27,7 +27,7 @@
 
 ## 状态
 
-项目还在早期，暂时没有可下载的安装包，需要从源码构建（见下文）。主要在 macOS（Apple Silicon）上开发；Windows 版在 CI 中构建并做冒烟测试；Linux 还没试过。
+项目还在早期，暂时没有可下载的安装包，需要从源码构建（见下文）。主要在 macOS（Apple Silicon）上开发；CI 会在 Windows 和 macOS 上构建并做冒烟测试，并核对两个平台的结果一致；Linux 还没试过。
 
 模型通过 ONNX Runtime 在 CPU 上运行，或在 macOS 上通过 CoreML 使用 Apple GPU。除模型导出外全部是 Rust；界面是 Tauri v2 里的 React。
 
