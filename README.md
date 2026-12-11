@@ -40,7 +40,9 @@ score follow, a tuner.
 
 ## Status
 
-Early, and there are no downloadable builds yet: build it from source (below). It is developed on
+Early. Test builds for macOS (Apple Silicon) and Windows are on the
+[Releases](https://github.com/beyond009/prisjam/releases) page; they are not signed, and the release notes
+say how to open them. Or build it from source (below). It is developed on
 macOS (Apple Silicon); CI builds and smoke-tests Windows and macOS and checks that both give the same results. Linux has not been tried.
 
 The ML models run through ONNX Runtime, on the CPU or on the Apple GPU through CoreML. Everything
