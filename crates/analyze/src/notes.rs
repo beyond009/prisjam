@@ -128,6 +128,75 @@ pub fn monophonic(mut notes: Vec<Note>, together: f64) -> Vec<Note> {
     out
 }
 
+/// A lone note's root or fifth is added when its partials stand this far out (relative to the
+/// note's own first three harmonics)...
+const POWER_MIN: f32 = 0.25;
+/// ...and at least this many times more than those of the other reading.
+const POWER_OVER: f32 = 2.0;
+
+/// Completes the power chords of a distorted guitar. Basic Pitch often hears only the root or only
+/// the fifth of one; distortion leaves the other plain in the spectrum: a fifth above `f` adds
+/// partials at 1.5f (4.5f, ...), a root a fifth below adds 2f/3 and 4f/3, where a single note has
+/// none. So for each note started without a fourth or fifth beside it, the missing one is added
+/// when its partials stand out. Tuned on synthetic riffs (single notes and power chords through a
+/// clipping amp, with bass bleed) and checked on the root/fifth pairs Basic Pitch does find in
+/// real recordings: the two readings never swap, and almost no single note gets a fifth.
+/// `mono` is the audio the notes came from, at `rate`.
+pub fn power_chords(mut notes: Vec<Note>, mono: &[f32], rate: u32) -> Vec<Note> {
+    use realfft::RealFftPlanner;
+    const TOGETHER: f64 = 0.06;
+    let n_fft = ((rate as f64 * 0.74) as usize).next_power_of_two();
+    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(n_fft);
+    let (mut buf, mut spec) = (fft.make_input_vec(), fft.make_output_vec());
+    let hz = rate as f32 / n_fft as f32;
+    let mut added = Vec::new();
+    for n in &notes {
+        let p = n.pitch as i32;
+        let beside =
+            |d: &[i32]| notes.iter().any(|m| (m.start - n.start).abs() < TOGETHER && d.contains(&(m.pitch as i32 - p)));
+        if beside(&[-7, -5, 5, 7]) || p > 71 {
+            continue;
+        }
+        // past the attack, up to 186 ms of the note (46 ms at least)
+        let a = ((n.start + 0.02) * rate as f64) as usize;
+        let len = (((n.end - n.start - 0.02) * rate as f64) as usize)
+            .clamp(rate as usize * 46 / 1000, rate as usize * 186 / 1000);
+        let Some(seg) = mono.get(a..a + len) else { continue };
+        buf.fill(0.0);
+        for (i, (b, x)) in buf.iter_mut().zip(seg).enumerate() {
+            let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (len - 1) as f32).cos();
+            *b = x * w;
+        }
+        if fft.process(&mut buf, &mut spec).is_err() {
+            continue;
+        }
+        let mag: Vec<f32> = spec.iter().map(|c| c.norm()).collect();
+        let f0 = 440.0 * 2f32.powf((p - 69) as f32 / 12.0);
+        // the strongest bin within 1.5% of f
+        let at = |f: f32| {
+            let (i, w) = ((f / hz).round() as usize, ((f * 0.015 / hz) as usize).max(1));
+            mag[i.saturating_sub(w)..(i + w + 1).min(mag.len())].iter().fold(0f32, |m, &v| m.max(v))
+        };
+        let harm = (at(f0) + at(2.0 * f0) + at(3.0 * f0)) / 3.0;
+        if harm <= 0.0 {
+            continue;
+        }
+        let up = at(1.5 * f0) / harm;
+        let down = (at(2.0 / 3.0 * f0) + at(4.0 / 3.0 * f0)) / 2.0 / harm;
+        let pitch = if up > POWER_MIN && up > POWER_OVER * down && p <= 64 {
+            p + 7
+        } else if down > POWER_MIN && down > POWER_OVER * up && p - 7 >= 38 {
+            p - 7
+        } else {
+            continue;
+        };
+        added.push(Note { pitch: pitch as u8, bends: None, ..n.clone() });
+    }
+    notes.extend(added);
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    notes
+}
+
 pub struct NoteTranscriber {
     meta: NoteMeta,
     session: Session,
@@ -514,6 +583,37 @@ mod tests {
         // an octave doubling at the same onset, then a note that overlaps the next one
         let got = monophonic(vec![n(0.0, 0.5, 52, 0.4), n(0.01, 0.5, 40, 0.7), n(0.4, 1.0, 43, 0.6)], 0.05);
         assert_eq!(got, vec![n(0.01, 0.4, 40, 0.7), n(0.4, 1.0, 43, 0.6)]);
+    }
+
+    /// Distorted strums: a harmonic tone per string, summed and clipped.
+    fn distorted(pitches: &[u8], rate: u32, secs: f32) -> Vec<f32> {
+        let hz = |m: u8| 440.0 * 2f32.powf((m as f32 - 69.0) / 12.0);
+        (0..(rate as f32 * secs) as usize)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let x: f32 = pitches
+                    .iter()
+                    .flat_map(|&m| {
+                        (1..12).map(move |k| (2.0 * std::f32::consts::PI * k as f32 * hz(m) * t).sin() / k as f32)
+                    })
+                    .sum();
+                (4.0 * x).tanh() * 0.5
+            })
+            .collect()
+    }
+
+    #[test]
+    fn power_chords_get_their_missing_note() {
+        let n = |pitch: u8| Note { start: 0.0, end: 0.5, pitch, amplitude: 0.5, bends: None };
+        let pitches = |v: Vec<Note>| v.iter().map(|n| n.pitch).collect::<Vec<_>>();
+        let rate = 22050;
+        // A5 (45 + 52) heard as its root, or as its fifth
+        assert_eq!(pitches(power_chords(vec![n(45)], &distorted(&[45, 52], rate, 0.6), rate)), [45, 52]);
+        assert_eq!(pitches(power_chords(vec![n(52)], &distorted(&[45, 52], rate, 0.6), rate)), [45, 52]);
+        // a single note, an octave and a whole chord already there stay as they are
+        assert_eq!(pitches(power_chords(vec![n(45)], &distorted(&[45], rate, 0.6), rate)), [45]);
+        assert_eq!(pitches(power_chords(vec![n(45)], &distorted(&[45, 57], rate, 0.6), rate)), [45]);
+        assert_eq!(pitches(power_chords(vec![n(45), n(52)], &distorted(&[45, 52], rate, 0.6), rate)), [45, 52]);
     }
 
     #[test]

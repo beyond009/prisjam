@@ -417,17 +417,26 @@ fn chords_set(state: State<'_, AppState>, id: String, spans: Vec<analyze::ChordS
 
 const NOTE_MODEL: &str = "basic_pitch";
 /// Saved notes made with other settings are redone: bump when `note_settings` changes.
-const NOTES_VERSION: &str = "basic_pitch/1";
+const NOTES_VERSION: &str = "basic_pitch/2";
 
-/// Which stems get notes, and how: the instrument's range in MIDI notes, and whether it plays
-/// one note at a time.
-fn note_settings(stem: &str) -> Option<(analyze::NoteParams, bool)> {
+/// How a stem's notes are tidied after transcribing.
+#[derive(Clone, Copy, PartialEq)]
+enum Line {
+    Free,
+    /// One note at a time (bass).
+    Mono,
+    /// Power chords completed (guitar).
+    Guitar,
+}
+
+/// Which stems get notes, and how: the instrument's range in MIDI notes, and the tidying.
+fn note_settings(stem: &str) -> Option<(analyze::NoteParams, Line)> {
     match stem {
         // 7-string low B to the 24th fret of the high E, with a little room
-        "guitar" | "guitar-lead" | "guitar-rhythm" => Some((analyze::NoteParams::range(35, 90), false)),
+        "guitar" | "guitar-lead" | "guitar-rhythm" => Some((analyze::NoteParams::range(35, 90), Line::Guitar)),
         // 5-string low B to the 24th fret of the G string
-        "bass" => Some((analyze::NoteParams::range(23, 67), true)),
-        "piano" => Some((analyze::NoteParams::default(), false)),
+        "bass" => Some((analyze::NoteParams::range(23, 67), Line::Mono)),
+        "piano" => Some((analyze::NoteParams::default(), Line::Free)),
         _ => None,
     }
 }
@@ -468,12 +477,14 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
         }
         let tr = guard.as_mut().unwrap();
         for (stem, stamp) in todo {
-            let (params, mono_line) = note_settings(&stem).unwrap();
+            let (params, line) = note_settings(&stem).unwrap();
             let audio = state.library.read_stem(&id, &stem)?;
             let mono = analyze::mono_at(&audio, separate::SAMPLE_RATE, tr.meta().sample_rate)?;
             let mut notes = tr.transcribe(&mono, &params)?;
-            if mono_line {
-                notes = analyze::notes::monophonic(notes, 0.05);
+            match line {
+                Line::Mono => notes = analyze::notes::monophonic(notes, 0.05),
+                Line::Guitar => notes = analyze::notes::power_chords(notes, &mono, tr.meta().sample_rate),
+                Line::Free => {}
             }
             for n in &mut notes {
                 n.bends = None; // not drawn; keeps notes.json small
