@@ -105,12 +105,45 @@ jobs:
         working-directory: app
         run: pnpm tauri build
 
+      # The exe imports DLLs (onnxruntime, DirectML) that must ship in the installer: a missing one
+      # only shows when the installed app starts, as exit code 0xC0000135.
+      - name: Install and launch (Windows)
+        if: runner.os == 'Windows'
+        # Until DirectML.dll is bundled (tauri.windows.conf.json, in progress): then make it required.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Prisjam'
+          Get-ChildItem $dir -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
+          $exe = Get-ChildItem $dir -Filter *.exe | Where-Object Name -notlike 'uninstall*' | Select-Object -First 1
+          if (-not $exe) { throw "no app exe installed in $dir" }
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { throw ("{0} exited at start with code 0x{1:X8}" -f $exe.Name, $p.ExitCode) }
+          Write-Host "$($exe.Name) is running after 15 s"
+          Stop-Process -Id $p.Id -Force
+
       - name: Build the app bundle (macOS, unsigned)
         if: runner.os == 'macOS'
         working-directory: app
         run: |
           pnpm tauri build --bundles app
           ditto -c -k --keepParent ../target/release/bundle/macos/Prisjam.app ../target/release/bundle/Prisjam-macos-arm64.zip
+
+      - name: Launch (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=target/release/bundle/macos/Prisjam.app
+          exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+          otool -L "$exe" | grep -v /System/ || true
+          "$exe" &
+          pid=$!
+          sleep 15
+          kill -0 $pid || { wait $pid; echo "the app exited at start with code $?"; exit 1; }
+          echo "running after 15 s"
+          kill $pid
 
       - name: List the bundle
         shell: bash
