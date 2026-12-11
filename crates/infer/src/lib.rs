@@ -109,13 +109,9 @@ pub fn session(model: &Path, device: Device, cache_dir: Option<&Path>) -> Result
     let mut builder = Session::builder(environment()?)?.with_memory_pattern(false).map_err(ort::Error::<()>::from)?;
     if device.resolve() == Device::DirectMl {
         // DirectML supports neither memory patterns (off above) nor parallel execution (ONNX Runtime docs)
-        builder = builder
-            .with_parallel_execution(false)
-            .map_err(ort::Error::<()>::from)?;
+        builder = builder.with_parallel_execution(false).map_err(ort::Error::<()>::from)?;
     }
-    let session = builder
-        .with_execution_providers(providers)
-        .map_err(ort::Error::<()>::from)?
-        .commit_from_file(model)?;
+    let session =
+        builder.with_execution_providers(providers).map_err(ort::Error::<()>::from)?.commit_from_file(model)?;
     Ok(session)
 }
