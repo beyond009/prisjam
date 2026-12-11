@@ -56,6 +56,9 @@ class Core(torch.nn.Module):
         return rearrange(masks, "b n t (f c) -> b n f t c", c=2)
 
 
+ATTN_BUDGET = 256 << 20  # bytes of attention weights computed at once (see attend_forward)
+
+
 def make_coreml_friendly(model: MelBandRoformer):
     """Same maths, written with operations CoreML runs, so the whole graph stays on the GPU.
     Without this, normalisation (ReduceL2 + Expand), rotary embeddings (empty Slices, Neg) and
@@ -72,8 +75,20 @@ def make_coreml_friendly(model: MelBandRoformer):
 
     def attend_forward(self, q, k, v):  # einsum -> matmul
         scale = self.scale if self.scale is not None else q.shape[-1] ** -0.5
-        attn = (torch.matmul(q, k.transpose(-1, -2)) * scale).softmax(dim=-1)
-        return torch.matmul(attn, v)
+
+        def attend(q, k, v):
+            attn = (torch.matmul(q, k.transpose(-1, -2)) * scale).softmax(dim=-1)
+            return torch.matmul(attn, v)
+
+        # (b, h, n, m) attention weights for the whole batch at once would be gigabytes for the
+        # time transformer (b = bands, n = m = frames: 60 x 8 x 1101^2 floats = 2.3 GB, several
+        # copies live). Same maths a few batch rows at a time, in static slices that CoreML
+        # keeps on the GPU, so only one group's weights exist at once.
+        b, h, n, m = q.shape[0], q.shape[1], q.shape[-2], k.shape[-2]
+        rows = max(1, ATTN_BUDGET // (h * n * m * 4))
+        if rows >= b:
+            return attend(q, k, v)
+        return torch.cat([attend(q[i:i + rows], k[i:i + rows], v[i:i + rows]) for i in range(0, b, rows)], dim=0)
 
     att.Attend.forward = attend_forward
 
