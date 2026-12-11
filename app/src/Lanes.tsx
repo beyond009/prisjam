@@ -1,10 +1,11 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { formatTick, type Analysis, type Loaded, type StemPref } from "./api";
+import { formatTick, type Analysis, type Loaded, type Note, type StemPref } from "./api";
 import { fmtPrecise } from "./PracticeBar";
 import { snap, type Loop, type Section } from "./practice";
 import { ChordsRow, type ChordsStatus } from "./Chords";
 import type { ChordSpan } from "./chordSymbols";
 import { SectionsRow } from "./Sections";
+import { NoteRoll, hasNotes } from "./Notes";
 import { t, useLang } from "./i18n";
 import { useThemeVersion } from "./theme";
 import { cssVar, tickStep, zoomAt, clampView, type View } from "./view";
@@ -64,6 +65,16 @@ type Props = {
     onCapo: (fret: number) => void;
     onChange: (spans: ChordSpan[]) => void;
     onRedo: () => void;
+    onOpenModels: () => void;
+  };
+  notes: {
+    /** Per stem, once transcribed. */
+    byStem: Record<string, Note[]>;
+    status: "working" | "ready" | "no-model" | "failed";
+    /** Stems showing their notes instead of the waveform. */
+    shown: string[];
+    onToggle: (stem: string) => void;
+    onExport: (stem: string) => void;
     onOpenModels: () => void;
   };
 };
@@ -234,8 +245,15 @@ export function Lanes(props: Props) {
           const { label, color } = stemInfo(name);
           const audible = !c.mute && (!anySolo || c.solo);
           const key = i < 9 ? String(i + 1) : null;
+          const nt = props.notes;
+          const stemNotes = nt.byStem[name];
+          const showNotes = !!stemNotes && nt.shown.includes(name);
           return (
-            <div className={`lane${audible ? "" : " silent"}`} key={name} style={{ ["--stem" as string]: color, ["--i" as string]: i }}>
+            <div
+              className={`lane${audible ? "" : " silent"}${showNotes ? " with-notes" : ""}`}
+              key={name}
+              style={{ ["--stem" as string]: color, ["--i" as string]: i }}
+            >
               <div className="strip">
                 <span className="stem-name">
                   {label}
@@ -264,6 +282,28 @@ export function Lanes(props: Props) {
                   >
                     S
                   </button>
+                  {hasNotes(name) && (
+                    <button
+                      className={`toggle notes${showNotes ? " on" : ""}${!stemNotes && nt.status === "working" ? " busy" : ""}`}
+                      aria-pressed={showNotes}
+                      aria-label={showNotes ? t("Hide the notes of {label}", { label }) : t("Show the notes of {label}", { label })}
+                      title={
+                        stemNotes
+                          ? showNotes
+                            ? t("Show the waveform")
+                            : t("Show the notes")
+                          : nt.status === "no-model"
+                            ? t("The note finder isn't installed. Click to add it in Settings.")
+                            : nt.status === "failed"
+                              ? t("Could not find the notes")
+                              : t("Finding the notes…")
+                      }
+                      disabled={!stemNotes && nt.status !== "no-model"}
+                      onClick={() => (stemNotes ? nt.onToggle(name) : nt.onOpenModels())}
+                    >
+                      ♪
+                    </button>
+                  )}
                 </div>
                 <input
                   className="gain"
@@ -278,18 +318,28 @@ export function Lanes(props: Props) {
                   onChange={(e) => onControl(i, { ...c, gain: Number(e.target.value) })}
                   onDoubleClick={() => onControl(i, { ...c, gain: 1 })}
                 />
-                <span className="gain-value">{Math.abs(c.gain - 1) < 0.005 ? "" : gainText(c.gain)}</span>
+                {showNotes ? (
+                  <button className="link midi-export" title={t("Save these notes as a MIDI file")} onClick={() => nt.onExport(name)}>
+                    {t("MIDI")}
+                  </button>
+                ) : (
+                  <span className="gain-value">{Math.abs(c.gain - 1) < 0.005 ? "" : gainText(c.gain)}</span>
+                )}
               </div>
               <div className="wave-cell" {...scrub}>
                 {analysis && <BeatGrid analysis={analysis} view={view} width={width} />}
-                <Wave
-                  peaks={loaded.peaks[i]}
-                  rate={loaded.peakRate}
-                  view={view}
-                  color={color}
-                  dim={!audible}
-                  gain={c.gain}
-                />
+                {showNotes ? (
+                  <NoteRoll notes={stemNotes} view={view} position={position} color={color} dim={!audible} />
+                ) : (
+                  <Wave
+                    peaks={loaded.peaks[i]}
+                    rate={loaded.peakRate}
+                    view={view}
+                    color={color}
+                    dim={!audible}
+                    gain={c.gain}
+                  />
+                )}
               </div>
             </div>
           );

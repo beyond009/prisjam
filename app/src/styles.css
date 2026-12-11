@@ -729,6 +729,33 @@ kbd {
   border-color: var(--stem);
   color: var(--ground);
 }
+/* notes: the toggle in the stem's colour when on; a lane showing notes is taller */
+.toggle.notes {
+  font-size: 13px;
+}
+.toggle.notes.on,
+.toggle.notes.on:hover {
+  background: color-mix(in srgb, var(--stem) 28%, transparent);
+  color: var(--bone);
+}
+.toggle.notes.busy {
+  animation: chords-breathe 0.9s ease-in-out infinite alternate;
+}
+.lane.with-notes {
+  flex-basis: 260px;
+  min-height: 150px;
+}
+button.link.midi-export {
+  font-size: 11px;
+  text-decoration: none;
+  min-width: 52px;
+  text-align: right;
+  color: var(--muted);
+}
+button.link.midi-export:hover {
+  color: var(--bone);
+}
+
 /* volume: a hairline track with a small stem-coloured knob; quiet until touched */
 .gain {
   -webkit-appearance: none;

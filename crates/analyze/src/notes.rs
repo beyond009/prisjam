@@ -95,6 +95,39 @@ impl Default for NoteParams {
     }
 }
 
+impl NoteParams {
+    /// Only notes from MIDI `lo` to `hi` (inclusive): an instrument's range.
+    pub fn range(lo: u8, hi: u8) -> Self {
+        let hz = |m: f64| 440.0 * 2f64.powf((m - 69.0) / 12.0);
+        // constrain_frequency keeps bins from round(min) up to, not including, round(max)
+        Self { min_freq: Some(hz(lo as f64)), max_freq: Some(hz(hi as f64 + 1.0)), ..Self::default() }
+    }
+}
+
+/// One note at a time, for an instrument that mostly plays single notes (bass): of notes that
+/// start together (within `together` s) the strongest stays, and a note still sounding when the
+/// next one starts is cut there. Overtones and octave doublings are what this removes.
+pub fn monophonic(mut notes: Vec<Note>, together: f64) -> Vec<Note> {
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut out: Vec<Note> = Vec::with_capacity(notes.len());
+    for n in notes {
+        if let Some(last) = out.last_mut() {
+            if n.start - last.start < together {
+                if n.amplitude > last.amplitude {
+                    *last = n;
+                }
+                continue;
+            }
+            if last.end > n.start {
+                last.end = n.start;
+                last.bends = None; // per frame of the old length; no longer lines up
+            }
+        }
+        out.push(n);
+    }
+    out
+}
+
 pub struct NoteTranscriber {
     meta: NoteMeta,
     session: Session,
@@ -109,7 +142,7 @@ impl NoteTranscriber {
         let meta: NoteMeta = serde_json::from_str(
             &std::fs::read_to_string(&meta_path).with_context(|| format!("read {}", meta_path.display()))?,
         )?;
-        ensure!(meta.overlap_frames % 2 == 0 && meta.overlap_frames < meta.frames_per_window, "bad overlap");
+        ensure!(meta.overlap_frames.is_multiple_of(2) && meta.overlap_frames < meta.frames_per_window, "bad overlap");
         let session = infer::session(model, device, cache_dir)?;
         Ok(Self { meta, session })
     }
@@ -148,7 +181,10 @@ impl NoteTranscriber {
             {
                 let (shape, v) = out[name].try_extract_tensor::<f32>()?;
                 ensure!(
-                    shape.len() == 3 && shape[0] as usize == b && shape[1] as usize == fpw && shape[2] as usize == width,
+                    shape.len() == 3
+                        && shape[0] as usize == b
+                        && shape[1] as usize == fpw
+                        && shape[2] as usize == width,
                     "unexpected {name} shape {shape:?}"
                 );
                 for w in 0..b {
@@ -247,8 +283,11 @@ pub fn notes_polyphonic(p: &Posteriors, params: &NoteParams, min_len: usize) -> 
         }
     }
     // NumPy works in float64 from here on (thresholds compare as doubles)
-    let onsets: Vec<f64> =
-        if params.infer_onsets { inferred_onsets(&onsets, &frames, n) } else { onsets.iter().map(|&o| o as f64).collect() };
+    let onsets: Vec<f64> = if params.infer_onsets {
+        inferred_onsets(&onsets, &frames, n)
+    } else {
+        onsets.iter().map(|&o| o as f64).collect()
+    };
 
     // onset peaks over time (scipy argrelmax: strictly above both neighbours, edges never),
     // visited from the end backwards, higher pitch first within a frame
@@ -470,8 +509,26 @@ mod tests {
     }
 
     #[test]
+    fn monophonic_keeps_one_note_at_a_time() {
+        let n = |start: f64, end: f64, pitch: u8, amplitude: f32| Note { start, end, pitch, amplitude, bends: None };
+        // an octave doubling at the same onset, then a note that overlaps the next one
+        let got = monophonic(vec![n(0.0, 0.5, 52, 0.4), n(0.01, 0.5, 40, 0.7), n(0.4, 1.0, 43, 0.6)], 0.05);
+        assert_eq!(got, vec![n(0.01, 0.4, 40, 0.7), n(0.4, 1.0, 43, 0.6)]);
+    }
+
+    #[test]
+    fn range_keeps_the_instrument() {
+        // the same bin arithmetic as constrain_frequency
+        let p = NoteParams::range(40, 88);
+        let bin = |hz: f64| (12.0 * (hz / 440.0).log2() + 69.0 - 21.0).round() as usize;
+        assert_eq!(bin(p.min_freq.unwrap()), 40 - 21);
+        assert_eq!(bin(p.max_freq.unwrap()), 89 - 21); // first bin cut
+    }
+
+    #[test]
     fn vlq_examples() {
-        for (v, bytes) in [(0u64, vec![0x00]), (0x7F, vec![0x7F]), (0x80, vec![0x81, 0x00]), (0x3FFF, vec![0xFF, 0x7F])] {
+        for (v, bytes) in [(0u64, vec![0x00]), (0x7F, vec![0x7F]), (0x80, vec![0x81, 0x00]), (0x3FFF, vec![0xFF, 0x7F])]
+        {
             let mut out = Vec::new();
             vlq(&mut out, v);
             assert_eq!(out, bytes, "{v:#x}");
@@ -504,9 +561,11 @@ mod tests {
             contour: read_f32(&dir.join("contour.f32")),
         };
         let ours = tr.notes(&reference, &NoteParams::default());
+        /// [start, end, pitch, amplitude, bends or null]
+        type RefNote = (f64, f64, u8, f32, Option<Vec<i32>>);
         #[derive(serde::Deserialize)]
         struct Ref {
-            notes: Vec<(f64, f64, u8, f32, Option<Vec<i32>>)>,
+            notes: Vec<RefNote>,
         }
         let want: Ref = serde_json::from_str(&std::fs::read_to_string(dir.join("notes.json")).unwrap()).unwrap();
         let mut want: Vec<Note> = want

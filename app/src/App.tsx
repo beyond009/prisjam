@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import {
   api,
   errorText,
@@ -12,8 +12,10 @@ import {
   type MidiInput,
   type Prefs,
   type Progress,
+  type SongNotes,
   type Track,
 } from "./api";
+import { hasNotes, loadShown, saveShown } from "./Notes";
 import type { ChordSpan, SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
 import { Logo } from "./Logo";
@@ -77,6 +79,9 @@ export default function App() {
   const [view, setView] = useState<View>({ start: 0, span: 1 });
   const [analysis, setAnalysis] = useState<{ id: string; a: Analysis } | null>(null);
   const hasChordModel = models.has("chords_lvc");
+  const hasNoteModel = models.has("basic_pitch");
+  const [notes, setNotes] = useState<{ id: string; n: SongNotes | null; working: boolean; failed: boolean } | null>(null);
+  const [notesShown, setNotesShown] = useState<string[]>(loadShown);
   const [chords, setChords] = useState<{ id: string; c: SongChords | null; working: boolean; failed: boolean } | null>(null);
   const [analyzing, setAnalyzing] = useState<string | null>(null);
   const [practice, setPractice] = useState<Practice>(DEFAULT_PRACTICE);
@@ -268,6 +273,54 @@ export default function App() {
   const saveChords = useCallback((id: string, spans: ChordSpan[]) => {
     setChords((c) => ({ id, c: { model: c?.c?.model ?? "chords_lvc", edited: true, spans }, working: false, failed: false }));
     api.saveChords(id, spans).catch((e) => setError(t("Could not save the chords: {msg}", { msg: errorText(e) })));
+  }, []);
+
+  // Notes: per stem (guitar, bass, piano), worked out after splitting, about a second a stem.
+  // Asking again is cheap: the backend redoes only stems whose audio changed (split again,
+  // better bass/guitar), so this runs whenever the loaded stems change.
+  const loadedStems = loaded?.stems.join("|") ?? "";
+  useEffect(() => {
+    if (!loadedId || loadedId !== selected || !loadedStems.split("|").some(hasNotes)) {
+      setNotes(null);
+      return;
+    }
+    const id = loadedId;
+    let stale = false;
+    setNotes((n) => ({ id, n: n?.id === id ? n.n : null, working: true, failed: false }));
+    api.analyzeNotes(id).then(
+      (n) => !stale && setNotes({ id, n, working: false, failed: false }),
+      (e) => {
+        if (stale) return;
+        setNotes((n) => ({ id, n: n?.id === id ? n.n : null, working: false, failed: true }));
+        // without the model, the lane offers to install it instead
+        if (hasNoteModel) setError(t("Could not find the notes: {msg}", { msg: errorText(e) }));
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  }, [loadedId, selected, loadedStems, hasNoteModel]);
+  const songNotes = notes && notes.id === selected ? notes : null;
+  const toggleNotes = useCallback((stem: string) => {
+    setNotesShown((shown) => {
+      const next = shown.includes(stem) ? shown.filter((s) => s !== stem) : [...shown, stem];
+      saveShown(next);
+      return next;
+    });
+  }, []);
+  const exportMidi = useCallback(async (id: string, title: string, stem: string) => {
+    const label = stemInfo(stem).label;
+    const path = await save({
+      defaultPath: `${title} - ${label}.mid`.replace(/[\\/:*?"<>|]/g, "_"),
+      filters: [{ name: "MIDI", extensions: ["mid"] }],
+    });
+    if (!path) return;
+    try {
+      await api.exportMidi(id, stem, path);
+      setToast(t("Saved the {label} notes as MIDI.", { label }));
+    } catch (e) {
+      setError(t("Could not save the MIDI file: {msg}", { msg: errorText(e) }));
+    }
   }, []);
 
   // ---------- practice: keep the player in step ----------
@@ -955,6 +1008,20 @@ export default function App() {
                   onCapo: (capo) => updatePractice({ capo }),
                   onChange: (spans) => saveChords(loaded.trackId, spans),
                   onRedo: () => workOutChords(loaded.trackId, () => live.current.loaded?.trackId !== loaded.trackId),
+                  onOpenModels: () => setShowSettings(true),
+                }}
+                notes={{
+                  byStem: Object.fromEntries(Object.entries(songNotes?.n?.stems ?? {}).map(([k, v]) => [k, v.notes])),
+                  status: !songNotes || songNotes.working
+                    ? "working"
+                    : songNotes.failed
+                      ? hasNoteModel
+                        ? "failed"
+                        : "no-model"
+                      : "ready",
+                  shown: notesShown,
+                  onToggle: toggleNotes,
+                  onExport: (stem) => exportMidi(loaded.trackId, track?.title ?? "Prisjam", stem),
                   onOpenModels: () => setShowSettings(true),
                 }}
               />

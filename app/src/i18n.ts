@@ -475,4 +475,20 @@ const ZH: Record<string, string> = {
   "Find the sections from the music? This replaces the sections marked now.": "要根据音乐重新找段落吗？这会替换现在标记的段落。",
   "Find sections": "找段落",
   "Keep mine": "保留现有的",
+  // notes (piano roll)
+  "Show the notes of {label}": "显示{label}的音符",
+  "Hide the notes of {label}": "隐藏{label}的音符",
+  "Show the notes": "显示音符",
+  "Show the waveform": "显示波形",
+  "Finding the notes…": "正在扒音符…",
+  "Could not find the notes": "没能扒出音符",
+  "Could not find the notes: {msg}": "没能扒出音符：{msg}",
+  "The note finder isn't installed. Click to add it in Settings.": "还没有安装扒音符模型。点击去设置里添加。",
+  "Save these notes as a MIDI file": "把这些音符存成 MIDI 文件",
+  MIDI: "MIDI",
+  "Saved the {label} notes as MIDI.": "已把{label}的音符存成 MIDI。",
+  "Could not save the MIDI file: {msg}": "没能保存 MIDI 文件：{msg}",
+  "Note finder": "扒音符",
+  "Writes out the notes of the guitar, bass and piano stems: shown as a piano roll, saved as MIDI.":
+    "扒出吉他、贝斯和钢琴分轨的音符：以钢琴卷帘显示，可存成 MIDI。",
 };

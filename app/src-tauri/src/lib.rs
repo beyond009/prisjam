@@ -8,7 +8,7 @@ mod models;
 use anyhow::{Context, Result};
 use library::{Library, Prefs, Track};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
@@ -80,6 +80,8 @@ struct AppState {
     lead_splitter: Mutex<Option<(infer::Device, separate::Roformer)>>,
     /// Chord recogniser, loaded on first use (CPU, ~0.1 s).
     chords: Mutex<Option<analyze::ChordRecognizer>>,
+    /// Note transcriber (Basic Pitch), loaded on first use (CPU, tiny).
+    notes: Mutex<Option<analyze::NoteTranscriber>>,
     /// Beat tracker, loaded on first analysis (CPU: ~0.1 s to load, ~2 s per 3-minute song).
     analyzer: Mutex<Option<analyze::Analyzer>>,
     /// True while the startup preload holds `separator`.
@@ -144,6 +146,11 @@ fn release_idle_models(app: tauri::AppHandle) {
         if let Ok(mut g) = state.analyzer.try_lock() {
             if g.take().is_some() {
                 freed.push(BEAT_MODEL.to_string());
+            }
+        }
+        if let Ok(mut g) = state.notes.try_lock() {
+            if g.take().is_some() {
+                freed.push(NOTE_MODEL.to_string());
             }
         }
         if !freed.is_empty() {
@@ -408,6 +415,97 @@ fn chords_set(state: State<'_, AppState>, id: String, spans: Vec<analyze::ChordS
     state.library.save_chords(&id, &library::SongChords { model, edited: true, spans }).map_err(err)
 }
 
+const NOTE_MODEL: &str = "basic_pitch";
+/// Saved notes made with other settings are redone: bump when `note_settings` changes.
+const NOTES_VERSION: &str = "basic_pitch/1";
+
+/// Which stems get notes, and how: the instrument's range in MIDI notes, and whether it plays
+/// one note at a time.
+fn note_settings(stem: &str) -> Option<(analyze::NoteParams, bool)> {
+    match stem {
+        // 7-string low B to the 24th fret of the high E, with a little room
+        "guitar" | "guitar-lead" | "guitar-rhythm" => Some((analyze::NoteParams::range(35, 90), false)),
+        // 5-string low B to the 24th fret of the G string
+        "bass" => Some((analyze::NoteParams::range(23, 67), true)),
+        "piano" => Some((analyze::NoteParams::default(), false)),
+        _ => None,
+    }
+}
+
+/// The song's notes for each stem that gets them: the saved ones while the stem is unchanged,
+/// otherwise transcribed now (about a second per stem) and saved. Before splitting: none.
+#[tauri::command]
+async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::SongNotes> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<library::SongNotes> {
+        let state = app.state::<AppState>();
+        let _use = state.model_use();
+        let track = state.library.get(&id)?;
+        let mut saved = state.library.notes(&id)?.filter(|n| n.model == NOTES_VERSION).unwrap_or_default();
+        let mut out = library::SongNotes { model: NOTES_VERSION.into(), stems: Default::default() };
+        let mut todo = Vec::new();
+        for stem in track.stems.iter().filter(|s| note_settings(s).is_some()) {
+            let Some(stamp) = state.library.stem_stamp(&id, stem)? else { continue };
+            match saved.stems.remove(stem) {
+                Some(n) if n.stamp == stamp => {
+                    out.stems.insert(stem.clone(), n);
+                }
+                _ => todo.push((stem.clone(), stamp)),
+            }
+        }
+        let dropped = !saved.stems.is_empty(); // stems the song no longer has
+        if todo.is_empty() {
+            if dropped {
+                state.library.save_notes(&id, &out)?;
+            }
+            return Ok(out);
+        }
+        let model = state.models_dir.join(format!("{NOTE_MODEL}.onnx"));
+        anyhow::ensure!(model.exists(), "{}", missing(NOTE_MODEL));
+        let t = std::time::Instant::now();
+        let mut guard = state.notes.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(analyze::NoteTranscriber::open(&model, infer::Device::Cpu, None)?);
+        }
+        let tr = guard.as_mut().unwrap();
+        for (stem, stamp) in todo {
+            let (params, mono_line) = note_settings(&stem).unwrap();
+            let audio = state.library.read_stem(&id, &stem)?;
+            let mono = analyze::mono_at(&audio, separate::SAMPLE_RATE, tr.meta().sample_rate)?;
+            let mut notes = tr.transcribe(&mono, &params)?;
+            if mono_line {
+                notes = analyze::notes::monophonic(notes, 0.05);
+            }
+            for n in &mut notes {
+                n.bends = None; // not drawn; keeps notes.json small
+            }
+            out.stems.insert(stem, library::StemNotes { stamp, notes });
+        }
+        drop(guard);
+        eprintln!("notes for {id} in {:.1}s", t.elapsed().as_secs_f32());
+        state.library.save_notes(&id, &out)?;
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+/// Writes one stem's saved notes as a MIDI file, at the song's tempo when known (note times are
+/// kept exactly; only the grid a sequencer shows depends on the tempo).
+#[tauri::command]
+fn notes_export_midi(state: State<'_, AppState>, id: String, stem: String, path: String) -> CmdResult<()> {
+    let notes = state.library.notes(&id).map_err(err)?.and_then(|mut n| n.stems.remove(&stem));
+    let notes = notes.ok_or_else(|| format!("no notes for the {stem} stem yet"))?.notes;
+    let bpm = state.library.analysis(&id).ok().flatten().and_then(|a| a.bpm).unwrap_or(120.0);
+    // General MIDI programs, counted from 0
+    let program = match stem.as_str() {
+        "bass" => 33,                       // Electric Bass (finger)
+        s if s.starts_with("guitar") => 27, // Electric Guitar (clean)
+        _ => 0,                             // Acoustic Grand Piano
+    };
+    analyze::notes::write_midi(Path::new(&path), &notes, bpm, program).map_err(err)
+}
+
 /// The saved analysis, if there is a current one.
 #[tauri::command]
 fn analysis_get(state: State<'_, AppState>, id: String) -> CmdResult<Option<analyze::Analysis>> {
@@ -597,6 +695,8 @@ fn unload(state: &AppState, id: &str) -> Result<()> {
         *state.analyzer.try_lock().map_err(|_| busy())? = None;
     } else if id == CHORD_MODEL {
         *state.chords.try_lock().map_err(|_| busy())? = None;
+    } else if id == NOTE_MODEL {
+        *state.notes.try_lock().map_err(|_| busy())? = None;
     } else {
         state.specialists.try_lock().map_err(|_| busy())?.remove(id);
     }
@@ -795,6 +895,7 @@ pub fn run() {
                 lead_splitter: Mutex::new(None),
                 specialists: Mutex::new(HashMap::new()),
                 chords: Mutex::new(None),
+                notes: Mutex::new(None),
                 analyzer: Mutex::new(None),
                 model_jobs: AtomicUsize::new(0),
                 model_last_use: AtomicU64::new(0),
@@ -828,6 +929,8 @@ pub fn run() {
             chords_get,
             analyze_chords,
             chords_set,
+            analyze_notes,
+            notes_export_midi,
             find_sections,
             player_load,
             player_play,

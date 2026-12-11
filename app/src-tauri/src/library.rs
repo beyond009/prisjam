@@ -4,6 +4,7 @@
 //!   <root>/<id>/prefs.json          how the player was left (mixer, position)
 //!   <root>/<id>/analysis.json       beats, downbeats, tempo, meter, key (analyze::Analysis)
 //!   <root>/<id>/chords.json         chord spans (SongChords): recognised, or as the user corrected them
+//!   <root>/<id>/notes.json          notes per stem (SongNotes), with the stem file each came from
 //!   <root>/<id>/source.<ext>        a copy of the file that was added, as it was
 //!   <root>/<id>/stems/<name>.flac   44.1 kHz stereo, 16-bit FLAC at STEM_HEADROOM
 //!
@@ -129,6 +130,31 @@ impl Library {
         let dir = self.dir(id)?;
         anyhow::ensure!(dir.exists(), "track {id} not found");
         write_json(&dir.join("chords.json"), c)
+    }
+
+    /// The saved notes, if any (whatever their model or stems: the caller checks).
+    pub fn notes(&self, id: &str) -> Result<Option<SongNotes>> {
+        let p = self.dir(id)?.join("notes.json");
+        Ok(std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn save_notes(&self, id: &str, n: &SongNotes) -> Result<()> {
+        let dir = self.dir(id)?;
+        anyhow::ensure!(dir.exists(), "track {id} not found");
+        write_json(&dir.join("notes.json"), n)
+    }
+
+    /// Identifies a stem's audio as stored (size and modification time), so notes made from it
+    /// can tell when it has been split again. `None` if the song has no such stem.
+    pub fn stem_stamp(&self, id: &str, name: &str) -> Result<Option<String>> {
+        let dir = self.dir(id)?.join("stems");
+        for ext in ["flac", "wav"] {
+            if let Ok(m) = std::fs::metadata(dir.join(format!("{name}.{ext}"))) {
+                let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+                return Ok(Some(format!("{ext}:{}:{t}", m.len())));
+            }
+        }
+        Ok(None)
     }
 
     /// The song without drums (mix minus the drums stem), once it has been split: cleaner for
@@ -401,6 +427,23 @@ pub struct SongChords {
     pub model: String,
     pub edited: bool,
     pub spans: Vec<analyze::ChordSpan>,
+}
+
+/// A song's notes, per stem, from Basic Pitch. Recomputed for a stem whose audio changed.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongNotes {
+    /// The model and settings that made them ("basic_pitch/1"); others are redone.
+    pub model: String,
+    pub stems: std::collections::BTreeMap<String, StemNotes>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StemNotes {
+    /// `Library::stem_stamp` of the audio they came from.
+    pub stamp: String,
+    pub notes: Vec<analyze::Note>,
 }
 
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {

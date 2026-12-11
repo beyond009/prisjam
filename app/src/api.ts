@@ -14,6 +14,11 @@ export type Track = {
   stemModel: string | null;
 };
 
+/** A transcribed note: seconds, MIDI number, mean activation 0..1. */
+export type Note = { start: number; end: number; pitch: number; amplitude: number };
+/** Notes per stem (guitar, bass, piano), from Basic Pitch. */
+export type SongNotes = { model: string; stems: Record<string, { stamp: string; notes: Note[] }> };
+
 /** peaks: per stem, `peakRate` values per second of audio, 0..255 on one scale across stems. */
 /** Where models are downloaded from (Settings → Models). */
 export type ModelSource = { kind: "auto" | "huggingface" | "mirror" } | { kind: "custom"; url: string };
@@ -112,6 +117,9 @@ export const api = {
   /** Parts from repetition; `label`s count from 0 by first appearance. Needs the beats. */
   findSections: (id: string) => invoke<{ start: number; end: number; label: number }[]>("find_sections", { id }),
   saveChords: (id: string, spans: ChordSpan[]) => invoke<void>("chords_set", { id, spans }),
+  /** Saved notes, transcribing any stem that is new or was split again (about 1 s per stem). */
+  analyzeNotes: (id: string) => invoke<SongNotes>("analyze_notes", { id }),
+  exportMidi: (id: string, stem: string, path: string) => invoke<void>("notes_export_midi", { id, stem, path }),
   prefsGet: (id: string) => invoke<Prefs>("prefs_get", { id }),
   prefsSet: (id: string, prefs: Prefs) => invoke<void>("prefs_set", { id, prefs }),
   models: () => invoke<ModelStatus[]>("models_list"),
