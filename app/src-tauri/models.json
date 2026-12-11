@@ -60,8 +60,8 @@
       "files": [
         {
           "name": "guitar_becruily.onnx",
-          "size": 5562579,
-          "sha256": "01cea7b2d537d751a64acba7c99512d8b81da010e9711d2c4cc8da5043a84f3d"
+          "size": 5808367,
+          "sha256": "1aa844e411f942550c38e65e14e7a324470a2d41650f3a7331f9da59ccec3183"
         },
         {
           "name": "guitar_becruily.json",
