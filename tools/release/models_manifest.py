@@ -7,7 +7,7 @@ files in models/ (run after exporting or re-exporting any of them).
 exported with export_roformer.py --graph-only (its .json has "weights") gets a built .weights
 file and an "upstream" entry: the author's checkpoint the app builds the weights from; then
 the .onnx and .json are uploaded even when the weights are not shareable. Leave it out
-to keep the one already in models.json. Licence notes were checked on 2026-12-10; recheck them
+to keep the one already in models.json. Licence notes were checked on 2026-12-10 (listra92: 2026-12-11); recheck them
 before a release.
 """
 import argparse, hashlib, json, pathlib
@@ -37,8 +37,9 @@ MODELS = [
     dict(id="guitar_lead", title="Lead and rhythm guitar", required=False, shareable=False,
          purpose="Splits the guitar into lead and rhythm parts.",
          author="listra92 (Mel-Band RoFormer)",
-         source="https://huggingface.co/noblebarkrr/mvsepless_resources",
-         license="No licence stated", license_url=None),
+         source="https://huggingface.co/listra92/MyModels",
+         license="OpenRAIL++ (as the author's Hugging Face repository states)",
+         license_url="https://huggingface.co/listra92/MyModels"),
     dict(id="chords_lvc", title="Chords", required=False, shareable=True,
          purpose="Works out the chords, including sevenths, suspended chords and inversions.",
          author="Junyan Jiang, Ke Chen, Wei Li, Gus Xia / Music X Lab (Large-Vocabulary Chord Recognition)",

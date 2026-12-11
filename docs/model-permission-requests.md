@@ -5,10 +5,15 @@ Two models Prisjam uses have no licence that allows sharing them:
 | Model | Where to ask | Current terms |
 |---|---|---|
 | becruily, Mel-Band RoFormer guitar | https://huggingface.co/becruily/mel-band-roformer-guitar/discussions (new discussion) | "free for non-commercial use" in a comment, no licence file |
-| listra92, Mel-Band RoFormer lead/rhythm guitar | the MVSep / audio-separation community where it was published (its file is mirrored at huggingface.co/noblebarkrr/mvsepless_resources) | none stated |
+| listra92, Mel-Band RoFormer lead/rhythm guitar | https://huggingface.co/listra92/MyModels/discussions (new discussion) | the author's own repository is marked OpenRAIL++ (found 2026-12-11; the file is `misc/model_mel_band_roformer_ep_72_sdr_3.2232.ckpt`) |
 
-Until an author answers yes, the app lists the model under Settings → Models with "Add from file…" only.
-When one does, set `shareable=True` for it in tools/release/models_manifest.py, upload the files, and keep the author's reply (a link to it) next to the release.
+Meanwhile neither model's weights are hosted by us: we publish only the ONNX graph, and the app
+downloads the weights from the author's own page and builds the model locally (`upstream` in
+models.json, see tools/model-lab/export_roformer.py --graph-only). If an author agrees to
+redistribution, the full model can be uploaded instead (`shareable=True` in
+tools/release/models_manifest.py); keep the author's reply (a link to it) next to the release.
+OpenRAIL++ may already allow redistribution with its use restrictions passed on; check its text
+before relying on that.
 
 Fill in `<…>` before sending.
 
@@ -48,12 +53,12 @@ thank you for the Mel-Band RoFormer model that separates lead and rhythm guitar.
 
 I'm building Prisjam, a free, open-source practice app for musicians (<repo link>). It splits songs into stems, and with your model it can also split the guitar into lead and rhythm parts, so you can practise one against the other. Everything runs locally.
 
-I couldn't find a licence for the model, so I'd like to ask before including it. The app uses it converted to ONNX: same weights, no changes. You would be credited by name wherever the model is shown.
+I found it in your MyModels repository, marked OpenRAIL++. For now Prisjam downloads it from there directly, but I'd like to ask before going further. The app uses it converted to ONNX: same weights, no changes. You would be credited by name wherever the model is shown.
 
 Would you be happy with:
 
 1. Redistributing the converted file for anyone to download free of charge from the app, ideally under a named licence (for example CC BY 4.0, or CC BY-NC 4.0 if you want to rule out commercial use)?
-2. If not: is there an official place you publish it, so the app can point users there instead?
+2. If not: is downloading it from your MyModels repository, as the app does now, fine with you?
 
 If you'd prefer it not be used at all, that's fine too, and I'll leave it out.
 

@@ -423,32 +423,35 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// guitar_becruily: the graph from $PRISJAM_MODEL_URL (e.g. `python3 -m http.server` in models/),
-    /// the weights built from the author's checkpoint, fetched from Hugging Face or its mirror.
+    /// A model with upstream weights ($PRISJAM_UPSTREAM_MODEL, default guitar_becruily): the graph
+    /// from $PRISJAM_MODEL_URL (e.g. `python3 -m http.server` in models/), the weights built from
+    /// the author's checkpoint, fetched from Hugging Face or its mirror.
     #[test]
     #[ignore = "needs a local server and the network"]
     fn builds_weights_from_the_authors_checkpoint() {
         let dir = std::env::temp_dir().join(format!("pj-upstream-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        let id = std::env::var("PRISJAM_UPSTREAM_MODEL").unwrap_or_else(|_| "guitar_becruily".into());
+        let id = id.as_str();
         let custom = Source::Custom { url: std::env::var("PRISJAM_MODEL_URL").expect("PRISJAM_MODEL_URL") };
-        assert!(status(&dir).iter().any(|m| m.entry.id == "guitar_becruily" && m.can_download));
+        assert!(status(&dir).iter().any(|m| m.entry.id == id && m.can_download));
         let t = std::time::Instant::now();
         let mut last = (0, 0);
-        download(&dir, "guitar_becruily", &custom, |d, t| last = (d, t), &AtomicBool::new(false)).unwrap();
+        download(&dir, id, &custom, |d, t| last = (d, t), &AtomicBool::new(false)).unwrap();
         eprintln!("fetched and built in {:.1}s", t.elapsed().as_secs_f32());
         assert_eq!(last.0, last.1);
-        assert!(installed(&dir, "guitar_becruily"));
-        assert!(!dir.join("guitar_becruily.upstream.ckpt").exists(), "the checkpoint is deleted once used");
-        let weights = dir.join("guitar_becruily.weights");
-        let want = &entry("guitar_becruily").unwrap().files.iter().find(|f| f.built).unwrap().sha256;
+        assert!(installed(&dir, id));
+        assert!(!dir.join(format!("{id}.upstream.ckpt")).exists(), "the checkpoint is deleted once used");
+        let weights = dir.join(format!("{id}.weights"));
+        let want = &entry(id).unwrap().files.iter().find(|f| f.built).unwrap().sha256;
         assert_eq!(&sha256_file(&weights).unwrap(), want);
 
         // without its weights the model is not installed; imported whole (no "weights" in its
         // .json) it is
         std::fs::remove_file(&weights).unwrap();
-        assert!(!installed(&dir, "guitar_becruily"));
-        std::fs::write(dir.join("guitar_becruily.json"), r#"{"sample_rate": 44100}"#).unwrap();
-        assert!(installed(&dir, "guitar_becruily"));
+        assert!(!installed(&dir, id));
+        std::fs::write(dir.join(format!("{id}.json")), r#"{"sample_rate": 44100}"#).unwrap();
+        assert!(installed(&dir, id));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

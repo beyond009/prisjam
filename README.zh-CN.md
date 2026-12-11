@@ -59,10 +59,10 @@ App 从 [huggingface.co/d0d0d9/prisjam-models](https://huggingface.co/d0d0d9/pri
 | [HTDemucs ft，贝斯](https://github.com/facebookresearch/demucs) | 更好的贝斯 | Alexandre Défossez / Meta AI | MIT | 是 |
 | [Beat This!](https://github.com/CPJKU/beat_this) | 节拍、小节、速度、调性 | Foscarin, Schlüter, Widmer / JKU Linz | MIT | 是 |
 | [Large-Vocabulary Chord Recognition](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition) | 和弦 | Jiang, Chen, Li, Xia / Music X Lab | MIT | 是 |
-| [Mel-Band RoFormer 吉他](https://huggingface.co/becruily/mel-band-roformer-guitar) | 更好的吉他 | becruily | 允许非商业使用，无许可文件 | 否，从文件添加 |
-| Mel-Band RoFormer 主音/节奏吉他 | 主音和节奏吉他 | listra92 | 未声明 | 否，从文件添加 |
+| [Mel-Band RoFormer 吉他](https://huggingface.co/becruily/mel-band-roformer-guitar) | 更好的吉他 | becruily | 允许非商业使用，无许可文件 | 是，从作者页面下载 |
+| [Mel-Band RoFormer 主音/节奏吉他](https://huggingface.co/listra92/MyModels) | 主音和节奏吉他 | listra92 | OpenRAIL++（作者仓库中声明） | 是，从作者页面下载 |
 
-向后两位作者申请授权的信件在 `docs/model-permission-requests.md`。为导出模型而引入的第三方代码在 `tools/model-lab/vendor/`，每份都附带许可和 NOTICE。
+后两个模型我们只托管网络结构（不含权重）：应用从作者自己的 Hugging Face 页面下载权重，核对固定的 SHA-256 后在你的电脑上完成安装（`crates/infer/src/torch_ckpt.rs` 读取检查点时不会执行其中任何 pickle 代码）。向这两位作者申请授权的信件在 `docs/model-permission-requests.md`。为导出模型而引入的第三方代码在 `tools/model-lab/vendor/`，每份都附带许可和 NOTICE。
 
 ## 开发
 

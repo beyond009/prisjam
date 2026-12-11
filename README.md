@@ -80,10 +80,13 @@ already have, in Settings → Models.
 | [HTDemucs ft, bass](https://github.com/facebookresearch/demucs) | Better bass | Alexandre Défossez / Meta AI | MIT | Yes |
 | [Beat This!](https://github.com/CPJKU/beat_this) | Beats, bars, tempo, key | Foscarin, Schlüter, Widmer / JKU Linz | MIT | Yes |
 | [Large-Vocabulary Chord Recognition](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition) | Chords | Jiang, Chen, Li, Xia / Music X Lab | MIT | Yes |
-| [Mel-Band RoFormer guitar](https://huggingface.co/becruily/mel-band-roformer-guitar) | Better guitar | becruily | Free for non-commercial use, no licence file | No, add from file |
-| Mel-Band RoFormer lead/rhythm guitar | Lead and rhythm guitar | listra92 | None stated | No, add from file |
+| [Mel-Band RoFormer guitar](https://huggingface.co/becruily/mel-band-roformer-guitar) | Better guitar | becruily | Free for non-commercial use, no licence file | Yes, from the author's page |
+| [Mel-Band RoFormer lead/rhythm guitar](https://huggingface.co/listra92/MyModels) | Lead and rhythm guitar | listra92 | OpenRAIL++ (stated on the author's repository) | Yes, from the author's page |
 
-`docs/model-permission-requests.md` has the requests to the last two authors. Code vendored from
+For the last two we host only the network graph (no weights). The app downloads the weights from
+the author's own Hugging Face page, checks them against a pinned SHA-256 and sets the model up on
+your computer (`crates/infer/src/torch_ckpt.rs` reads the checkpoint without running any of its
+pickled code). `docs/model-permission-requests.md` has the requests to those two authors. Code vendored from
 other projects for model export is under `tools/model-lab/vendor/`, each with its licence and a
 NOTICE.
 

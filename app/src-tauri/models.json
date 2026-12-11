@@ -86,23 +86,34 @@
       "title": "Lead and rhythm guitar",
       "purpose": "Splits the guitar into lead and rhythm parts.",
       "author": "listra92 (Mel-Band RoFormer)",
-      "source": "https://huggingface.co/noblebarkrr/mvsepless_resources",
-      "license": "No licence stated",
-      "licenseUrl": null,
+      "source": "https://huggingface.co/listra92/MyModels",
+      "license": "OpenRAIL++ (as the author's Hugging Face repository states)",
+      "licenseUrl": "https://huggingface.co/listra92/MyModels",
       "shareable": false,
       "required": false,
       "files": [
         {
           "name": "guitar_lead.onnx",
-          "size": 338787978,
-          "sha256": "afb755c319e4dadf4f64c3e704a5b0349d5c81733e041c17096fef9972f2f6b0"
+          "size": 2283618,
+          "sha256": "44854725913ca143bed2402fa9ed6153fad47bd89469313dc3cc25ae78aaba3f"
         },
         {
           "name": "guitar_lead.json",
-          "size": 24792,
-          "sha256": "fa84661a38146d3d4236ad3c5d4afcb0d0f7b00f730ec53c2b3b0f0907aed28f"
+          "size": 80359,
+          "sha256": "b7274cf6cef2813acdd4738076699ba230a5e84080e6f2447fe0251f46620937"
+        },
+        {
+          "name": "guitar_lead.weights",
+          "size": 337657920,
+          "sha256": "55a9273cdaea9f40a51db764e19abb00240c294c1255f5e13b38e82a38afdb7c",
+          "built": true
         }
-      ]
+      ],
+      "upstream": {
+        "url": "https://huggingface.co/listra92/MyModels/resolve/aae55d81e0bce315bcb17bcf46c40f23cce41f5b/misc/model_mel_band_roformer_ep_72_sdr_3.2232.ckpt",
+        "size": 337073664,
+        "sha256": "b3c47bca33609ca1ba0bb2d2076410bfd1eb941b051b72afc1f3e24d12b17eef"
+      }
     },
     {
       "id": "chords_lvc",
