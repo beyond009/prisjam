@@ -79,14 +79,19 @@ export function useLang(): Lang {
   );
 }
 
+export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+/** Key names for this platform: off the Mac, "⌘O" reads "Ctrl+O" and "hold ⌘" reads "hold Ctrl". */
+export const keys = (s: string) => (IS_MAC ? s : s.replace(/⌘(?=\S)/g, "Ctrl+").replace(/⌘/g, "Ctrl"));
+
 export function t(en: string, vars?: Record<string, string | number>): string {
-  const s = (current === "zh" && ZH[en]) || en;
+  const s = keys((current === "zh" && ZH[en]) || en);
   return vars ? s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)) : s;
 }
 
 /** Like t, but {name} placeholders can be elements: tn("Press {k} to mark", { k: <kbd>M</kbd> }). */
 export function tn(en: string, nodes: Record<string, ReactNode>): ReactNode[] {
-  const s = (current === "zh" && ZH[en]) || en;
+  const s = keys((current === "zh" && ZH[en]) || en);
   return s.split(/(\{\w+\})/).map((part, i) => {
     const m = part.match(/^\{(\w+)\}$/);
     const node = m && m[1] in nodes ? nodes[m[1]] : part;
@@ -112,7 +117,7 @@ const ZH: Record<string, string> = {
   Light: "浅色",
   Dark: "深色",
   Colours: "配色",
-  "Match the system switches between light and dark along with macOS.": "跟随系统时，会随 macOS 在浅色和深色之间切换。",
+  "Match the system switches between light and dark with your computer.": "跟随系统时，会随电脑设置在浅色和深色之间切换。",
   "Close settings": "关闭设置",
   "Close (Esc)": "关闭 (Esc)",
   "The stem splitter isn't installed": "还没有安装分轨模型",
@@ -332,7 +337,7 @@ const ZH: Record<string, string> = {
   "Remove (the chord before carries on)": "删除（由前一个和弦延续）",
 
   // added when wiring the components
-  "Match the system follows macOS.": "跟随系统时与 macOS 语言一致。",
+  "Match the system follows your computer's language.": "跟随系统时与电脑的语言一致。",
   "Prisjam does its listening with these models, on this computer. Only the stem splitter is needed; the rest make particular parts better.":
     "Prisjam 用这些模型在本机分析音频。只有分轨模型是必需的，其他模型能让某些部分效果更好。",
   "Download from": "下载来源",

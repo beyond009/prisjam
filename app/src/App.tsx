@@ -37,7 +37,7 @@ import {
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings } from "./Settings";
 import { NeedsModelBanner, useModels } from "./Models";
 import { CloseIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, Sheet, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
-import { t, tn, useLang } from "./i18n";
+import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
 
@@ -818,7 +818,7 @@ export default function App() {
                   {t("Choose a song")}
                 </button>
                 <span className="hint">
-                  {tn("or press {key}", { key: <kbd>⌘O</kbd> })}
+                  {tn("or press {key}", { key: <kbd>{keyNames("⌘O")}</kbd> })}
                 </span>
               </div>
             </div>
