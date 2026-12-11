@@ -9,6 +9,9 @@
 //!   prisjam notes INPUT|DIR OUT.json|OUT_DIR [--model models/basic_pitch.onnx] [--device cpu|gpu]
 //!                                      (notes with Basic Pitch, as JSON plus a .mid beside it;
 //!                                      a folder in gives <name>.json + <name>.mid per file, as eval_notes.py reads)
+//!   prisjam tab INPUT OUT.gp5 [--as guitar|bass] [--beats MIX] [--notes NOTES.json]
+//!                                      (tablature as a Guitar Pro 5 file: beats from MIX or INPUT, notes
+//!                                      from NOTES.json as `notes` writes it, else transcribed from INPUT)
 //!   prisjam analyze INPUT [--model models/beat_this.onnx] [--device cpu|gpu] [--drums DRUMS_STEM] [--dump DIR]
 //!                                      (beats, tempo, meter, key; with --drums the key is read from
 //!                                      INPUT minus drums, as the app does; a 22.05 kHz mono INPUT goes
@@ -175,6 +178,67 @@ fn main() -> Result<()> {
                 }
             }
             eprintln!("{audio_s:.0}s of audio in {work_s:.1}s of transcribing");
+        }
+        "tab" => {
+            let input = PathBuf::from(pos.first().context("tab INPUT OUT.gp5")?);
+            let out = PathBuf::from(pos.get(1).context("tab INPUT OUT.gp5")?);
+            let instrument = match opts.get("as").map_or("guitar", String::as_str) {
+                "guitar" => analyze::Instrument::Guitar,
+                "bass" => analyze::Instrument::Bass,
+                other => bail!("--as guitar|bass, not {other}"),
+            };
+            let beat_model = PathBuf::from(opts.get("beat-model").map_or("models/beat_this.onnx", String::as_str));
+            let device = infer::Device::Cpu;
+            let a = audio_io::decode(&input)?;
+            let rate = a.sample_rate;
+            let stereo = a.into_stereo()?;
+            let mut analyzer = analyze::Analyzer::open(&beat_model, device, None)?;
+            let analysis = match opts.get("beats") {
+                Some(mix) => {
+                    let m = audio_io::decode(std::path::Path::new(mix))?;
+                    let r = m.sample_rate;
+                    analyzer.analyze(&m.into_stereo()?, None, r)?
+                }
+                None => analyzer.analyze(&stereo, None, rate)?,
+            };
+            let notes: Vec<analyze::Note> = match opts.get("notes") {
+                Some(p) => serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {p}"))?)?,
+                None => {
+                    let model = PathBuf::from(opts.get("note-model").map_or("models/basic_pitch.onnx", String::as_str));
+                    let mut tr = analyze::NoteTranscriber::open(&model, device, None)?;
+                    let sr = tr.meta().sample_rate;
+                    let mono = analyze::mono_at(&stereo, rate, sr)?;
+                    // as note_settings in the app
+                    match instrument {
+                        analyze::Instrument::Guitar => tr.transcribe(&mono, &analyze::NoteParams::range(35, 90))?,
+                        analyze::Instrument::Bass => {
+                            analyze::notes::monophonic(tr.transcribe(&mono, &analyze::NoteParams::range(23, 67))?, 0.05)
+                        }
+                    }
+                }
+            };
+            let until = notes.iter().map(|n| n.end).fold(0.0, f64::max);
+            let grid = analyze::Grid::new(&analysis.beats, &analysis.downbeats, analysis.beats_per_bar, until);
+            let tuning = analyze::Tuning::choose(&notes, instrument);
+            let tab = analyze::Tab::new(&notes, &grid, instrument, tuning);
+            let (name, program) = match instrument {
+                analyze::Instrument::Guitar => ("Guitar", 27),
+                analyze::Instrument::Bass => ("Bass", 33),
+            };
+            let title = input.file_stem().unwrap_or_default().to_string_lossy();
+            let song = analyze::gp5::Song {
+                title: &title,
+                artist: "",
+                grid: &grid,
+                tracks: vec![analyze::gp5::Track { name, tab: &tab, program }],
+            };
+            analyze::gp5::write(&out, &song)?;
+            let triplets = tab.subs.iter().filter(|&&s| s == 3).count();
+            eprintln!(
+                "{} notes -> {} chords/notes in {} bars at {:.0} bpm ({} tuning, {} triplet beats, {} notes left out) -> {}",
+                notes.len(), tab.events.len(), grid.bars.len(), grid.bpm(), tab.tuning.name, triplets, tab.dropped,
+                out.display()
+            );
         }
         "sections" => {
             // IN_DIR BEATS_DIR OUT_DIR: <name>.sections (start end label) from audio + <name>.beats.json

@@ -4,10 +4,12 @@
 pub mod beats;
 pub mod chords;
 pub mod cqt;
+pub mod gp5;
 pub mod key;
 mod mel;
 pub mod notes;
 pub mod sections;
+pub mod tab;
 
 use anyhow::Result;
 use std::path::Path;
@@ -18,6 +20,7 @@ pub use key::{key_name, rank_keys, Chroma, KeyScore};
 pub use mel::LogMel;
 pub use notes::{Note, NoteParams, NoteTranscriber};
 pub use sections::{find_sections, Part};
+pub use tab::{Grid, Instrument, Tab, TabNote, Tuning};
 
 /// Bump when the stored result changes meaning, so old analyses are redone.
 pub const VERSION: u32 = 1;
