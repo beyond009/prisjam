@@ -317,6 +317,20 @@ wheels = [
 ]
 
 [[package]]
+name = "mir-eval"
+version = "0.8.2"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
+dependencies = [
+    { name = "decorator" },
+    { name = "numpy" },
+    { name = "scipy" },
+]
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/28/db/3bf39fc9ab0fb757f297f9a0da7207e823688291f9e61bb67b44fa17bc2f/mir_eval-0.8.2.tar.gz", hash = "sha256:141a3e1193276889fc32e911547e73dcb3e829ee8cfea60f7bbcd633c0792569" }
+wheels = [
+    { url = "https://mirrors.aliyun.com/pypi/packages/1b/5a/69ce896a32ebc8c75deae00b1fba9837567405fa6ef37b377f2e85b856ae/mir_eval-0.8.2-py3-none-any.whl", hash = "sha256:114cda33d8e17408c170598e0b36ed0d71ff4a2fee8eaf9e165b58ecf1c87170" },
+]
+
+[[package]]
 name = "ml-dtypes"
 version = "0.7.0"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
@@ -341,6 +355,7 @@ dependencies = [
     { name = "demucs" },
     { name = "einops" },
     { name = "librosa" },
+    { name = "mir-eval" },
     { name = "numpy" },
     { name = "onnx" },
     { name = "onnxruntime" },
@@ -358,6 +373,7 @@ requires-dist = [
     { name = "demucs", specifier = "==4.0.1" },
     { name = "einops", specifier = ">=0.8.2" },
     { name = "librosa", specifier = ">=1.0.1" },
+    { name = "mir-eval", specifier = ">=0.8" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnx", specifier = ">=1.17" },
     { name = "onnxruntime", specifier = ">=1.20" },

@@ -6,6 +6,9 @@
 //!                                      (lead / rhythm from a guitar stem; .flac stems are read at app headroom)
 //!   prisjam roformer INPUT OUT_DIR --model M.onnx [--device ...]  (any exported RoFormer)
 //!   prisjam chords INPUT|DIR [OUT.lab|OUT_DIR] [--model models/chords_lvc.onnx] [--device cpu|gpu]
+//!   prisjam notes INPUT|DIR OUT.json|OUT_DIR [--model models/basic_pitch.onnx] [--device cpu|gpu]
+//!                                      (notes with Basic Pitch, as JSON plus a .mid beside it;
+//!                                      a folder in gives <name>.json + <name>.mid per file, as eval_notes.py reads)
 //!   prisjam analyze INPUT [--model models/beat_this.onnx] [--device cpu|gpu] [--drums DRUMS_STEM] [--dump DIR]
 //!                                      (beats, tempo, meter, key; with --drums the key is read from
 //!                                      INPUT minus drums, as the app does; a 22.05 kHz mono INPUT goes
@@ -130,6 +133,48 @@ fn main() -> Result<()> {
                 }
             }
             eprintln!("{:.0}s of audio in {:.1}s ({:.1}s recognising)", audio_s, t_all.elapsed().as_secs_f64(), chord_s);
+        }
+        "notes" => {
+            let input = PathBuf::from(pos.first().context("notes INPUT|DIR OUT.json|OUT_DIR")?);
+            let out = PathBuf::from(pos.get(1).context("notes INPUT|DIR OUT.json|OUT_DIR")?);
+            let model = PathBuf::from(opts.get("model").map_or("models/basic_pitch.onnx", String::as_str));
+            let device = infer::Device::parse(opts.get("device").map_or("cpu", String::as_str))?;
+            let t = Instant::now();
+            let mut tr = analyze::NoteTranscriber::open(&model, device, Some(&model.with_extension("coreml-cache")))?;
+            eprintln!("loaded {} on {:?} in {:.2}s", tr.meta().name, device.resolve(), t.elapsed().as_secs_f32());
+            let sr = tr.meta().sample_rate;
+            let jobs: Vec<(PathBuf, PathBuf)> = if input.is_dir() {
+                std::fs::create_dir_all(&out)?;
+                let mut files: Vec<_> = std::fs::read_dir(&input)?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| ["wav", "flac", "mp3"].contains(&x.to_str().unwrap_or(""))))
+                    .collect();
+                files.sort();
+                files.into_iter().map(|p| (p.clone(), out.join(p.with_extension("json").file_name().unwrap()))).collect()
+            } else {
+                vec![(input.clone(), out.clone())]
+            };
+            let (mut audio_s, mut work_s) = (0.0, 0.0);
+            for (i, (path, json)) in jobs.iter().enumerate() {
+                let a = audio_io::decode(path)?;
+                let rate = a.sample_rate;
+                // librosa.load(sr=22050, mono=True): average the channels, then resample
+                let n = a.channels.len() as f32;
+                let m: Vec<f32> = (0..a.channels[0].len()).map(|j| a.channels.iter().map(|c| c[j]).sum::<f32>() / n).collect();
+                let mono = audio_io::resample(&audio_io::Audio { sample_rate: rate, channels: vec![m] }, sr)?.channels.remove(0);
+                let t = Instant::now();
+                let notes = tr.transcribe(&mono, &analyze::NoteParams::default())?;
+                work_s += t.elapsed().as_secs_f64();
+                audio_s += mono.len() as f64 / sr as f64;
+                std::fs::write(json, serde_json::to_string(&notes)?)?;
+                analyze::notes::write_midi(&json.with_extension("mid"), &notes, 120.0, 0)?;
+                if jobs.len() == 1 {
+                    eprintln!("{} notes -> {} (+ .mid)", notes.len(), json.display());
+                } else if (i + 1) % 20 == 0 {
+                    eprintln!("{}/{}", i + 1, jobs.len());
+                }
+            }
+            eprintln!("{audio_s:.0}s of audio in {work_s:.1}s of transcribing");
         }
         "sections" => {
             // IN_DIR BEATS_DIR OUT_DIR: <name>.sections (start end label) from audio + <name>.beats.json

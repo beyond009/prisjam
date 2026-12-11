@@ -6,6 +6,7 @@ pub mod chords;
 pub mod cqt;
 pub mod key;
 mod mel;
+pub mod notes;
 pub mod sections;
 
 use anyhow::Result;
@@ -15,6 +16,7 @@ pub use beats::{BeatMeta, BeatTracker, Logits};
 pub use chords::{ChordRecognizer, ChordSpan};
 pub use key::{key_name, rank_keys, Chroma, KeyScore};
 pub use mel::LogMel;
+pub use notes::{Note, NoteParams, NoteTranscriber};
 pub use sections::{find_sections, Part};
 
 /// Bump when the stored result changes meaning, so old analyses are redone.

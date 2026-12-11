@@ -19,6 +19,7 @@ dependencies = [
   "librosa>=1.0.1",
   "packaging>=26.4",
   "soxr>=0.5",
+  "mir-eval>=0.8",
 ]
 
 [tool.uv]

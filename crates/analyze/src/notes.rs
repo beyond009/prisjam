@@ -1,0 +1,528 @@
+//! Note transcription with Basic Pitch (Bittner et al., "A Lightweight Instrument-Agnostic Model
+//! for Polyphonic Note Transcription and Multipitch Estimation", ICASSP 2022; Spotify, Apache-2.0).
+//! The model is Spotify's own ONNX file with renamed tensors (tools/model-lab/export_basic_pitch.py).
+//!
+//! As `basic_pitch.inference.predict`: mono 22050 Hz in 2 s windows overlapping by 30 frames, the
+//! three outputs unwrapped into one timeline (86 frames/s), then `note_creation`: onsets also
+//! inferred from rises in the note posteriorgram, each onset peak followed until its energy stays
+//! low, then the "melodia trick" (leftover energy becomes notes too), pitch bends from the contour
+//! output. Checked against the vendored Python post-processing in the tests.
+
+use anyhow::{ensure, Context, Result};
+use infer::ort::session::Session;
+use infer::ort::value::Tensor;
+use infer::Device;
+use std::collections::BinaryHeap;
+use std::path::Path;
+
+/// Semitones A0..C8.
+pub const N_PITCHES: usize = 88;
+/// Contour bins per semitone.
+const CONTOUR_BINS: usize = 3;
+pub const N_CONTOUR: usize = N_PITCHES * CONTOUR_BINS;
+const MIDI_OFFSET: u8 = 21;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct NoteMeta {
+    pub name: String,
+    pub sample_rate: u32,
+    pub hop: usize,
+    /// Samples per model window.
+    pub window: usize,
+    /// Output frames per window.
+    pub frames_per_window: usize,
+    /// Frames shared by neighbouring windows; half is cut from each side.
+    pub overlap_frames: usize,
+}
+
+/// The model's three outputs over the whole song, each `(frames, width)` row-major.
+pub struct Posteriors {
+    pub frames: usize,
+    /// Note is sounding (88 wide).
+    pub note: Vec<f32>,
+    /// Note starts (88 wide).
+    pub onset: Vec<f32>,
+    /// Pitch, a third of a semitone per bin (264 wide).
+    pub contour: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Note {
+    /// Seconds.
+    pub start: f64,
+    pub end: f64,
+    /// MIDI note number.
+    pub pitch: u8,
+    /// Mean note activation over the note, 0..1 (Basic Pitch writes it as velocity * 127).
+    pub amplitude: f32,
+    /// Pitch bend per frame in thirds of a semitone, relative to `pitch`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bends: Option<Vec<i32>>,
+}
+
+/// Note creation settings; the defaults are those of `basic_pitch.inference.predict`.
+#[derive(Debug, Clone, Copy)]
+pub struct NoteParams {
+    /// An onset peak must reach this to start a note.
+    pub onset_threshold: f64,
+    /// A note continues while its activation stays above this.
+    pub frame_threshold: f64,
+    /// Shortest note, in milliseconds.
+    pub min_note_ms: f64,
+    /// Lowest and highest allowed frequency in Hz.
+    pub min_freq: Option<f64>,
+    pub max_freq: Option<f64>,
+    /// Add onsets where the note activation rises sharply.
+    pub infer_onsets: bool,
+    /// Turn leftover activation without an onset into notes as well.
+    pub melodia_trick: bool,
+    /// Frames below threshold that end a note.
+    pub energy_tolerance: usize,
+}
+
+impl Default for NoteParams {
+    fn default() -> Self {
+        Self {
+            onset_threshold: 0.5,
+            frame_threshold: 0.3,
+            min_note_ms: 127.7,
+            min_freq: None,
+            max_freq: None,
+            infer_onsets: true,
+            melodia_trick: true,
+            energy_tolerance: 11,
+        }
+    }
+}
+
+pub struct NoteTranscriber {
+    meta: NoteMeta,
+    session: Session,
+}
+
+/// Windows per model call: the model is small, so batching saves most of the per-call cost.
+const BATCH: usize = 16;
+
+impl NoteTranscriber {
+    pub fn open(model: &Path, device: Device, cache_dir: Option<&Path>) -> Result<Self> {
+        let meta_path = model.with_extension("json");
+        let meta: NoteMeta = serde_json::from_str(
+            &std::fs::read_to_string(&meta_path).with_context(|| format!("read {}", meta_path.display()))?,
+        )?;
+        ensure!(meta.overlap_frames % 2 == 0 && meta.overlap_frames < meta.frames_per_window, "bad overlap");
+        let session = infer::session(model, device, cache_dir)?;
+        Ok(Self { meta, session })
+    }
+
+    pub fn meta(&self) -> &NoteMeta {
+        &self.meta
+    }
+
+    /// Model outputs for a mono signal at the model's sample rate (`run_inference`).
+    pub fn posteriors(&mut self, mono: &[f32]) -> Result<Posteriors> {
+        let m = &self.meta;
+        let (win, fpw) = (m.window, m.frames_per_window);
+        let overlap_len = m.overlap_frames * m.hop;
+        let hop_size = win - overlap_len;
+        // half an overlap of silence in front, so the first frames are not at a window edge
+        let mut x = vec![0f32; overlap_len / 2];
+        x.extend_from_slice(mono);
+        let starts: Vec<usize> = (0..x.len()).step_by(hop_size).collect();
+
+        let olap = m.overlap_frames / 2;
+        let keep = fpw - 2 * olap;
+        let n_frames = (mono.len() as f64 / hop_size as f64 * keep as f64) as usize;
+        let mut note = Vec::with_capacity(starts.len() * keep * N_PITCHES);
+        let mut onset = Vec::with_capacity(starts.len() * keep * N_PITCHES);
+        let mut contour = Vec::with_capacity(starts.len() * keep * N_CONTOUR);
+        for batch in starts.chunks(BATCH) {
+            let b = batch.len();
+            let mut input = vec![0f32; b * win];
+            for (w, &s) in batch.iter().enumerate() {
+                let end = (s + win).min(x.len());
+                input[w * win..w * win + end - s].copy_from_slice(&x[s..end]);
+            }
+            let out = self.session.run(infer::ort::inputs!["audio" => Tensor::from_array(([b, win, 1], input))?])?;
+            for (name, width, dst) in
+                [("note", N_PITCHES, &mut note), ("onset", N_PITCHES, &mut onset), ("contour", N_CONTOUR, &mut contour)]
+            {
+                let (shape, v) = out[name].try_extract_tensor::<f32>()?;
+                ensure!(
+                    shape.len() == 3 && shape[0] as usize == b && shape[1] as usize == fpw && shape[2] as usize == width,
+                    "unexpected {name} shape {shape:?}"
+                );
+                for w in 0..b {
+                    let base = w * fpw * width;
+                    dst.extend_from_slice(&v[base + olap * width..base + (olap + keep) * width]);
+                }
+            }
+        }
+        let frames = n_frames.min(note.len() / N_PITCHES);
+        note.truncate(frames * N_PITCHES);
+        onset.truncate(frames * N_PITCHES);
+        contour.truncate(frames * N_CONTOUR);
+        Ok(Posteriors { frames, note, onset, contour })
+    }
+
+    /// Notes of a mono signal at the model's sample rate.
+    pub fn transcribe(&mut self, mono: &[f32], params: &NoteParams) -> Result<Vec<Note>> {
+        let p = self.posteriors(mono)?;
+        Ok(self.notes(&p, params))
+    }
+
+    /// `note_creation.model_output_to_notes` without the MIDI file: notes sorted by start time.
+    pub fn notes(&self, p: &Posteriors, params: &NoteParams) -> Vec<Note> {
+        let fps = self.meta.sample_rate as f64 / self.meta.hop as f64;
+        let min_len = (params.min_note_ms / 1000.0 * fps).round() as usize;
+        let events = notes_polyphonic(p, params, min_len);
+        let times = frame_times(p.frames, &self.meta);
+        let mut notes: Vec<Note> = events
+            .into_iter()
+            .map(|e| Note {
+                start: times[e.start],
+                end: times[e.end],
+                pitch: e.pitch + MIDI_OFFSET,
+                amplitude: e.amplitude,
+                bends: Some(pitch_bends(&p.contour, &e)),
+            })
+            .collect();
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        notes
+    }
+}
+
+/// A note in frames; `pitch` is the bin (0 = A0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameNote {
+    pub start: usize,
+    pub end: usize,
+    pub pitch: u8,
+    pub amplitude: f32,
+}
+
+/// `model_frames_to_time`, quirk included: it subtracts a per-window drift counted in windows of
+/// 172 frames (the model's window, not the 142 kept after unwrapping), plus a "magic" 1.8 ms.
+pub fn frame_times(n: usize, m: &NoteMeta) -> Vec<f64> {
+    let sr = m.sample_rate as f64;
+    let hop = m.hop as f64;
+    let fpw = m.frames_per_window as f64;
+    let offset = hop / sr * (fpw - m.window as f64 / hop) + 0.0018;
+    (0..n).map(|i| i as f64 * hop / sr - offset * (i as f64 / fpw).floor()).collect()
+}
+
+/// `get_infered_onsets`: the larger of the onset output and the note output's rise over 1 and 2
+/// frames (the smaller rise of the two), rescaled to the onsets' maximum.
+fn inferred_onsets(onset: &[f32], note: &[f32], frames: usize) -> Vec<f64> {
+    let w = N_PITCHES;
+    let at = |t: isize, f: usize| if t < 0 { 0.0 } else { note[t as usize * w + f] as f64 };
+    let mut diff = vec![0f64; frames * w];
+    for t in 2..frames {
+        for f in 0..w {
+            let d1 = at(t as isize, f) - at(t as isize - 1, f);
+            let d2 = at(t as isize, f) - at(t as isize - 2, f);
+            diff[t * w + f] = d1.min(d2).max(0.0);
+        }
+    }
+    let max_diff = diff.iter().cloned().fold(0.0, f64::max);
+    let max_onset = onset.iter().cloned().fold(f32::MIN, f32::max) as f64;
+    if max_diff <= 0.0 {
+        return onset.iter().map(|&o| o as f64).collect();
+    }
+    onset.iter().zip(&diff).map(|(&o, &d)| (o as f64).max(max_onset * d / max_diff)).collect()
+}
+
+/// `output_to_notes_polyphonic`. Notes from onsets come out latest first, then the melodia ones.
+pub fn notes_polyphonic(p: &Posteriors, params: &NoteParams, min_len: usize) -> Vec<FrameNote> {
+    let (n, w) = (p.frames, N_PITCHES);
+    let mut frames = p.note.clone();
+    let mut onsets = p.onset.clone();
+    // constrain_frequency
+    let midi_bin = |hz: f64| (12.0 * (hz / 440.0).log2() + 69.0 - MIDI_OFFSET as f64).round();
+    let lo = params.min_freq.map_or(0, |hz| midi_bin(hz).clamp(0.0, w as f64) as usize);
+    let hi = params.max_freq.map_or(w, |hz| midi_bin(hz).clamp(0.0, w as f64) as usize);
+    for t in 0..n {
+        for f in (0..lo).chain(hi..w) {
+            frames[t * w + f] = 0.0;
+            onsets[t * w + f] = 0.0;
+        }
+    }
+    // NumPy works in float64 from here on (thresholds compare as doubles)
+    let onsets: Vec<f64> =
+        if params.infer_onsets { inferred_onsets(&onsets, &frames, n) } else { onsets.iter().map(|&o| o as f64).collect() };
+
+    // onset peaks over time (scipy argrelmax: strictly above both neighbours, edges never),
+    // visited from the end backwards, higher pitch first within a frame
+    let mut peaks = Vec::new();
+    for t in 1..n.saturating_sub(1) {
+        for f in 0..w {
+            let o = onsets[t * w + f];
+            if o > onsets[(t - 1) * w + f] && o > onsets[(t + 1) * w + f] && o >= params.onset_threshold {
+                peaks.push((t, f));
+            }
+        }
+    }
+    let thr = params.frame_threshold;
+    let tol = params.energy_tolerance;
+    let mut energy: Vec<f64> = frames.iter().map(|&x| x as f64).collect();
+    let mean = |s: usize, e: usize, f: usize| -> f32 {
+        let sum: f64 = (s..e).map(|t| frames[t * w + f] as f64).sum();
+        (sum / (e - s) as f64) as f32
+    };
+    let mut out = Vec::new();
+    for &(start, f) in peaks.iter().rev() {
+        if start >= n - 1 {
+            continue;
+        }
+        let mut i = start + 1;
+        let mut k = 0;
+        while i < n - 1 && k < tol {
+            if energy[i * w + f] < thr {
+                k += 1;
+            } else {
+                k = 0;
+            }
+            i += 1;
+        }
+        i -= k; // back to the last frame above the threshold
+        if i - start <= min_len {
+            continue;
+        }
+        for t in start..i {
+            energy[t * w + f] = 0.0;
+            if f + 1 < w {
+                energy[t * w + f + 1] = 0.0;
+            }
+            if f > 0 {
+                energy[t * w + f - 1] = 0.0;
+            }
+        }
+        out.push(FrameNote { start, end: i, pitch: f as u8, amplitude: mean(start, i, f) });
+    }
+
+    if params.melodia_trick {
+        // Repeatedly take the strongest leftover cell (first in row-major order on ties, as
+        // np.argmax) and follow it both ways. Cells only ever drop to zero, so a max-heap with
+        // stale entries skipped gives the same order as rescanning the matrix each time.
+        let mut heap: BinaryHeap<(OrdF64, std::cmp::Reverse<usize>)> = energy
+            .iter()
+            .enumerate()
+            .filter(|(_, &e)| e > thr)
+            .map(|(i, &e)| (OrdF64(e), std::cmp::Reverse(i)))
+            .collect();
+        let clear = |energy: &mut [f64], t: usize, f: usize| {
+            energy[t * w + f] = 0.0;
+            if f + 1 < w {
+                energy[t * w + f + 1] = 0.0;
+            }
+            if f > 0 {
+                energy[t * w + f - 1] = 0.0;
+            }
+        };
+        while let Some((OrdF64(e), std::cmp::Reverse(idx))) = heap.pop() {
+            if energy[idx] != e {
+                continue; // zeroed since it was queued
+            }
+            let (mid, f) = (idx / w, idx % w);
+            energy[idx] = 0.0;
+
+            let mut i = mid + 1;
+            let mut k = 0;
+            while i < n - 1 && k < tol {
+                if energy[i * w + f] < thr {
+                    k += 1;
+                } else {
+                    k = 0;
+                }
+                clear(&mut energy, i, f);
+                i += 1;
+            }
+            let end = i as isize - 1 - k as isize;
+
+            let mut i = mid as isize - 1;
+            let mut k = 0;
+            while i > 0 && k < tol {
+                if energy[i as usize * w + f] < thr {
+                    k += 1;
+                } else {
+                    k = 0;
+                }
+                clear(&mut energy, i as usize, f);
+                i -= 1;
+            }
+            let start = i + 1 + k as isize;
+
+            if end - start <= min_len as isize {
+                continue;
+            }
+            let (start, end) = (start as usize, end as usize);
+            out.push(FrameNote { start, end, pitch: f as u8, amplitude: mean(start, end, f) });
+        }
+    }
+    out
+}
+
+/// `get_pitch_bends`: per frame of the note, the contour bin with the most activation within
+/// 25 bins (Gaussian-weighted, std 5), relative to the note's own bin, in thirds of a semitone.
+fn pitch_bends(contour: &[f32], e: &FrameNote) -> Vec<i32> {
+    const TOL: usize = 25;
+    let len = 2 * TOL + 1;
+    let gauss: Vec<f64> = (0..len).map(|i| (-0.5 * ((i as f64 - TOL as f64) / 5.0).powi(2)).exp()).collect();
+    let fi = e.pitch as usize * CONTOUR_BINS;
+    let f0 = fi.saturating_sub(TOL);
+    let f1 = (fi + TOL + 1).min(N_CONTOUR);
+    let g0 = TOL.saturating_sub(fi);
+    let shift = (TOL - g0) as i32;
+    (e.start..e.end)
+        .map(|t| {
+            let row = &contour[t * N_CONTOUR..(t + 1) * N_CONTOUR];
+            let mut best = (0usize, f64::MIN);
+            for (j, f) in (f0..f1).enumerate() {
+                let v = row[f] as f64 * gauss[g0 + j];
+                if v > best.1 {
+                    best = (j, v);
+                }
+            }
+            best.0 as i32 - shift
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OrdF64(f64);
+impl Eq for OrdF64 {}
+impl PartialOrd for OrdF64 {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for OrdF64 {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// Writes notes as a standard MIDI file (format 0, one channel, 480 ticks per quarter at `bpm`).
+/// Velocity is amplitude * 127, as Basic Pitch writes it. Pitch bends are left out.
+pub fn write_midi(path: &Path, notes: &[Note], bpm: f64, program: u8) -> Result<()> {
+    const PPQ: u16 = 480;
+    let ticks_per_s = PPQ as f64 * bpm / 60.0;
+    let tick = |s: f64| (s.max(0.0) * ticks_per_s).round() as u64;
+    // (tick, order, bytes): note-offs sort before note-ons at the same tick
+    let mut ev: Vec<(u64, u8, [u8; 3])> = Vec::with_capacity(notes.len() * 2);
+    for n in notes {
+        let vel = ((n.amplitude as f64 * 127.0).round() as u8).clamp(1, 127);
+        let (on, off) = (tick(n.start), tick(n.end).max(tick(n.start) + 1));
+        ev.push((on, 1, [0x90, n.pitch, vel]));
+        ev.push((off, 0, [0x80, n.pitch, 0]));
+    }
+    ev.sort_by_key(|e| (e.0, e.1));
+
+    let mut track = Vec::new();
+    let tempo = (60_000_000.0 / bpm).round() as u32;
+    track.extend_from_slice(&[0x00, 0xFF, 0x51, 0x03]);
+    track.extend_from_slice(&tempo.to_be_bytes()[1..]);
+    track.extend_from_slice(&[0x00, 0xC0, program & 0x7F]);
+    let mut last = 0;
+    for (t, _, bytes) in ev {
+        vlq(&mut track, t - last);
+        track.extend_from_slice(&bytes);
+        last = t;
+    }
+    track.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+
+    let mut f = Vec::with_capacity(track.len() + 22);
+    f.extend_from_slice(b"MThd");
+    f.extend_from_slice(&6u32.to_be_bytes());
+    f.extend_from_slice(&0u16.to_be_bytes()); // format 0
+    f.extend_from_slice(&1u16.to_be_bytes());
+    f.extend_from_slice(&PPQ.to_be_bytes());
+    f.extend_from_slice(b"MTrk");
+    f.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    f.extend_from_slice(&track);
+    std::fs::write(path, f).with_context(|| format!("write {}", path.display()))
+}
+
+/// MIDI variable-length quantity.
+fn vlq(out: &mut Vec<u8>, mut v: u64) {
+    let mut buf = [0u8; 10];
+    let mut i = buf.len() - 1;
+    buf[i] = (v & 0x7F) as u8;
+    v >>= 7;
+    while v > 0 {
+        i -= 1;
+        buf[i] = 0x80 | (v & 0x7F) as u8;
+        v >>= 7;
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn read_f32(p: &Path) -> Vec<f32> {
+        std::fs::read(p).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn vlq_examples() {
+        for (v, bytes) in [(0u64, vec![0x00]), (0x7F, vec![0x7F]), (0x80, vec![0x81, 0x00]), (0x3FFF, vec![0xFF, 0x7F])] {
+            let mut out = Vec::new();
+            vlq(&mut out, v);
+            assert_eq!(out, bytes, "{v:#x}");
+        }
+    }
+
+    /// Model output and notes against the Python reference:
+    /// `uv run export_basic_pitch.py --reference SONG --out ../../data/notes_ref`.
+    #[test]
+    #[ignore = "needs models/basic_pitch.onnx and data/notes_ref"]
+    fn matches_python() {
+        let r = root();
+        let dir = r.join("data/notes_ref");
+        let mono = read_f32(&dir.join("mono22k.f32"));
+        let mut tr = NoteTranscriber::open(&r.join("models/basic_pitch.onnx"), Device::Cpu, None).unwrap();
+        let p = tr.posteriors(&mono).unwrap();
+        for (name, ours) in [("note", &p.note), ("onset", &p.onset), ("contour", &p.contour)] {
+            let theirs = read_f32(&dir.join(format!("{name}.f32")));
+            assert_eq!(ours.len(), theirs.len(), "{name} length");
+            let worst = ours.iter().zip(&theirs).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            eprintln!("{name}: {} frames, largest difference {worst:.2e}", p.frames);
+            assert!(worst < 1e-4, "{name} differs by {worst}");
+        }
+
+        // post-processing on the reference posteriors, so model rounding can't flip a threshold
+        let reference = Posteriors {
+            frames: p.frames,
+            note: read_f32(&dir.join("note.f32")),
+            onset: read_f32(&dir.join("onset.f32")),
+            contour: read_f32(&dir.join("contour.f32")),
+        };
+        let ours = tr.notes(&reference, &NoteParams::default());
+        #[derive(serde::Deserialize)]
+        struct Ref {
+            notes: Vec<(f64, f64, u8, f32, Option<Vec<i32>>)>,
+        }
+        let want: Ref = serde_json::from_str(&std::fs::read_to_string(dir.join("notes.json")).unwrap()).unwrap();
+        let mut want: Vec<Note> = want
+            .notes
+            .into_iter()
+            .map(|(start, end, pitch, amplitude, bends)| Note { start, end, pitch, amplitude, bends })
+            .collect();
+        want.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        assert_eq!(ours.len(), want.len(), "note count");
+        for (a, b) in ours.iter().zip(&want) {
+            assert!((a.start - b.start).abs() < 1e-9 && (a.end - b.end).abs() < 1e-9, "{a:?} vs {b:?}");
+            assert_eq!(a.pitch, b.pitch);
+            assert!((a.amplitude - b.amplitude).abs() < 1e-5, "{a:?} vs {b:?}");
+            // Python gives no bends for a note with none; we give an empty list
+            assert_eq!(a.bends.as_deref().unwrap_or(&[]), b.bends.as_deref().unwrap_or(&[]), "{a:?}");
+        }
+        eprintln!("{} notes identical", ours.len());
+    }
+}
