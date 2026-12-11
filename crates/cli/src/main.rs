@@ -14,6 +14,7 @@
 //!                                      (tablature as a Guitar Pro 5 file: beats from MIX or INPUT, notes
 //!                                      from NOTES.json as `notes` writes it, else transcribed; a track
 //!                                      per input; chord names from a .lab as `chords` writes it)
+//!   prisjam tab-eval DIR [--cost fret=0.05,shift=0.3,...]  (strings against GuitarSet, from guitarset_tabs.py)
 //!   prisjam analyze INPUT [--model models/beat_this.onnx] [--device cpu|gpu] [--drums DRUMS_STEM] [--dump DIR]
 //!                                      (beats, tempo, meter, key; with --drums the key is read from
 //!                                      INPUT minus drums, as the app does; a 22.05 kHz mono INPUT goes
@@ -276,6 +277,93 @@ fn main() -> Result<()> {
                 );
             }
             eprintln!("{} bars at {:.0} bpm, {} chord names -> {}", grid.bars.len(), grid.bpm(), song.chords.len(), out.display());
+        }
+        "tab-eval" => {
+            // DIR of takes from guitarset_tabs.py: how often each note gets the string it was played on
+            let dir = PathBuf::from(pos.first().context("tab-eval DIR [--cost fret=0.05,shift=0.3,...]")?);
+            let mut cost = analyze::FretCost::default();
+            for kv in opts.get("cost").map(|s| s.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+                let (k, v) = kv.split_once('=').context("--cost name=value,...")?;
+                let v: f64 = v.parse()?;
+                match k {
+                    "fret" => cost.fret = v,
+                    "span" => cost.span = v,
+                    "skip" => cost.skip = v,
+                    "open" => cost.open = v,
+                    "shift" => cost.shift = v,
+                    "jump" => cost.jump = v,
+                    "reach" => cost.reach = v,
+                    "rest" => cost.rest = v,
+                    "width" => cost.width = v,
+                    other => bail!("no cost {other}"),
+                }
+            }
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Take {
+                notes: Vec<TruthNote>,
+                beats: Vec<f64>,
+                downbeats: Vec<f64>,
+                beats_per_bar: u32,
+            }
+            #[derive(serde::Deserialize)]
+            struct TruthNote {
+                start: f64,
+                end: f64,
+                pitch: u8,
+                string: u8,
+            }
+            let tuning = analyze::Tuning::guitar();
+            let mut files: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            files.sort();
+            // [comp, solo] x (notes, right string, lowest-fret baseline right, not found)
+            let mut tally = [[0usize; 4]; 2];
+            for path in &files {
+                let take: Take = serde_json::from_slice(&std::fs::read(path)?)?;
+                let notes: Vec<analyze::Note> = take
+                    .notes
+                    .iter()
+                    .map(|n| analyze::Note { start: n.start, end: n.end, pitch: n.pitch, amplitude: 0.5, bends: None })
+                    .collect();
+                let until = notes.iter().map(|n| n.end).fold(0.0, f64::max);
+                let grid = analyze::Grid::new(&take.beats, &take.downbeats, Some(take.beats_per_bar), until);
+                let tab = analyze::Tab::with_cost(&notes, &grid, analyze::Instrument::Guitar, tuning.clone(), &cost);
+                // (time, pitch, string), by time
+                let mut got: Vec<(f64, u8, u8)> = Vec::new();
+                for e in &tab.events {
+                    for f in &e.notes {
+                        got.push((grid.time(e.tick), tuning.strings[f.string as usize - 1] + f.fret, f.string));
+                    }
+                }
+                let t = &mut tally[path.to_string_lossy().contains("_solo") as usize];
+                for n in &take.notes {
+                    t[0] += 1;
+                    let lo = got.partition_point(|g| g.0 < n.start - 0.1);
+                    let best = got[lo..]
+                        .iter()
+                        .take_while(|g| g.0 <= n.start + 0.1)
+                        .filter(|g| g.1 == n.pitch)
+                        .min_by(|a, b| (a.0 - n.start).abs().total_cmp(&(b.0 - n.start).abs()));
+                    match best {
+                        Some(g) => t[1] += (g.2 == n.string) as usize,
+                        None => t[3] += 1,
+                    }
+                    let lowest = (1..=6u8).filter(|&s| n.pitch >= tuning.strings[s as usize - 1]).max_by_key(|&s| {
+                        // the string with the lowest fret: the highest open string at or below the pitch
+                        tuning.strings[s as usize - 1]
+                    });
+                    t[2] += (lowest == Some(n.string)) as usize;
+                }
+            }
+            let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+            for (name, t) in ["comp", "solo"].iter().zip(&tally) {
+                println!(
+                    "{name}: {} notes, right string {:.1}% (lowest fret {:.1}%), not found {:.1}%",
+                    t[0], pct(t[1], t[0]), pct(t[2], t[0]), pct(t[3], t[0])
+                );
+            }
+            let all: Vec<usize> = (0..4).map(|i| tally[0][i] + tally[1][i]).collect();
+            println!("all: right string {:.2}% with {cost:?}", pct(all[1], all[0]));
         }
         "sections" => {
             // IN_DIR BEATS_DIR OUT_DIR: <name>.sections (start end label) from audio + <name>.beats.json

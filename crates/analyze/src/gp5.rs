@@ -30,6 +30,8 @@ pub struct Song<'a> {
 /// written: small enough to stay in step, large enough that jitter in the beats doesn't put a
 /// tempo mark on every bar.
 const MAX_DRIFT: f64 = 0.06;
+/// Most a written tempo differs from the bar's own while catching up.
+const MAX_CATCH_UP: f64 = 0.08;
 
 /// The tempo at the start and where it changes (per bar): kept until playback at it would be
 /// more than `MAX_DRIFT` off the recording, then set so the bar ends where it was played.
@@ -48,7 +50,12 @@ fn tempo_marks(grid: &Grid) -> (i32, Vec<Option<i32>>) {
             let (beats, secs) = bar(m);
             let mut mark = None;
             if m > 0 && (drift + 60.0 * beats / current as f64 - secs).abs() > MAX_DRIFT {
-                let t = to_bpm(beats, secs - drift);
+                // catch up, but within MAX_CATCH_UP of the bar's own tempo (the rest of the drift
+                // is made up over the next bars)
+                let own = 60.0 * beats / secs.max(0.05);
+                let t = (60.0 * beats / (secs - drift).max(0.05))
+                    .clamp(own * (1.0 - MAX_CATCH_UP), own * (1.0 + MAX_CATCH_UP));
+                let t = t.round().clamp(30.0, 300.0) as i32;
                 if t != current {
                     current = t;
                     mark = Some(t);

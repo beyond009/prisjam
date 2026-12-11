@@ -258,6 +258,10 @@ struct Group {
 
 impl Tab {
     pub fn new(notes: &[Note], grid: &Grid, instrument: Instrument, tuning: Tuning) -> Tab {
+        Tab::with_cost(notes, grid, instrument, tuning, &FretCost::default())
+    }
+
+    pub fn with_cost(notes: &[Note], grid: &Grid, instrument: Instrument, tuning: Tuning, cost: &FretCost) -> Tab {
         let mut notes: Vec<&Note> = notes.iter().collect();
         notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
         let subs = subdivisions(&notes, grid);
@@ -302,7 +306,7 @@ impl Tab {
             groups.push(Group { tick, end, onset: n.start, pitches: vec![(pitch, n.amplitude)] });
         }
 
-        let (shapes, dropped) = fret(&groups, grid, &tuning);
+        let (shapes, dropped) = fret(&groups, grid, &tuning, cost);
         let events = groups
             .iter()
             .enumerate()
@@ -356,18 +360,62 @@ struct Shape {
 const MAX_SPAN: u8 = 4;
 const MAX_SHAPES: usize = 64;
 
+/// What the shortest path over shapes weighs. The defaults were tuned on GuitarSet, where the
+/// string each note was played on is known (`prisjam tab-eval`, tools/model-lab/guitarset_tabs.py):
+/// fret height barely counts, the hand sits in a four-fret box and pays for moving it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FretCost {
+    /// Per fret of every fretted note: low positions are preferred.
+    pub fret: f64,
+    /// Per fret of stretch beyond 2 within a shape.
+    pub span: f64,
+    /// Per string skipped inside a chord.
+    pub skip: f64,
+    /// Per open string.
+    pub open: f64,
+    /// Per fret the hand moves between shapes...
+    pub shift: f64,
+    /// ...plus this per fret beyond `reach`.
+    pub jump: f64,
+    pub reach: f64,
+    /// Moves after a rest of half a second or more cost this fraction.
+    pub rest: f64,
+    /// Frets the hand covers above the index finger without moving (0: the hand is wherever
+    /// the shape's mean fret is).
+    pub width: f64,
+}
+
+impl Default for FretCost {
+    fn default() -> Self {
+        // tuned on GuitarSet players 00-03, checked on 04-05 (69.8% of notes on the guitarist's
+        // string there, against 57.7% before tuning and 41.9% for "lowest fret")
+        FretCost {
+            fret: 0.0013,
+            span: 0.7,
+            skip: 0.5,
+            open: 0.025,
+            shift: 0.3,
+            jump: 1.0,
+            reach: 2.0,
+            rest: 0.5,
+            width: 3.0,
+        }
+    }
+}
+
 /// Playable shapes of one chord, cheapest first.
-fn shapes(pitches: &[u8], tuning: &Tuning) -> Vec<Shape> {
-    fn go(i: usize, pitches: &[u8], tuning: &Tuning, used: &mut Vec<Fretted>, out: &mut Vec<Shape>) {
+fn shapes(pitches: &[u8], tuning: &Tuning, k: &FretCost) -> Vec<Shape> {
+    fn go(i: usize, pitches: &[u8], tuning: &Tuning, k: &FretCost, used: &mut Vec<Fretted>, out: &mut Vec<Shape>) {
         if i == pitches.len() {
             let fretted: Vec<u8> = used.iter().map(|f| f.fret).filter(|&f| f > 0).collect();
             let span = fretted.iter().max().unwrap_or(&0) - fretted.iter().min().unwrap_or(&0);
             let lo = used.iter().map(|f| f.string).min().unwrap();
             let hi = used.iter().map(|f| f.string).max().unwrap();
             let skipped = (hi - lo + 1) as usize - used.len();
-            let cost = 0.05 * fretted.iter().map(|&f| f as f64).sum::<f64>()
-                + 0.7 * span.saturating_sub(2) as f64
-                + 0.25 * skipped as f64;
+            let cost = k.fret * fretted.iter().map(|&f| f as f64).sum::<f64>()
+                + k.span * span.saturating_sub(2) as f64
+                + k.skip * skipped as f64
+                + k.open * (used.len() - fretted.len()) as f64;
             let pos =
                 (!fretted.is_empty()).then(|| fretted.iter().map(|&f| f as f64).sum::<f64>() / fretted.len() as f64);
             let mut notes = used.clone();
@@ -392,30 +440,51 @@ fn shapes(pitches: &[u8], tuning: &Tuning) -> Vec<Shape> {
                 }
             }
             used.push(Fretted { string, fret });
-            go(i + 1, pitches, tuning, used, out);
+            go(i + 1, pitches, tuning, k, used, out);
             used.pop();
         }
     }
     let mut out = Vec::new();
-    go(0, pitches, tuning, &mut Vec::new(), &mut out);
+    go(0, pitches, tuning, k, &mut Vec::new(), &mut out);
     out.sort_by(|a, b| a.cost.total_cmp(&b.cost));
     out.truncate(MAX_SHAPES);
     out
 }
 
+/// Each shape once per place the index finger can be while the hand covers all its fretted
+/// notes (frets `pos..=pos + width`).
+fn hand_positions(shapes: Vec<Shape>, width: f64) -> Vec<Shape> {
+    let mut out = Vec::new();
+    for s in shapes {
+        let fretted = s.notes.iter().filter(|f| f.fret > 0).map(|f| f.fret as f64);
+        let (lo, hi) = fretted.fold((f64::INFINITY, 0.0f64), |(lo, hi), f| (lo.min(f), hi.max(f)));
+        if !lo.is_finite() {
+            out.push(s);
+            continue;
+        }
+        let first = (hi - width).max(1.0).min(lo);
+        let mut p = first;
+        while p <= lo {
+            out.push(Shape { pos: Some(p), ..s.clone() });
+            p += 1.0;
+        }
+    }
+    out
+}
+
 /// Cost of moving the hand between two shapes.
-fn shift(from: Option<f64>, to: Option<f64>) -> f64 {
+fn shift(from: Option<f64>, to: Option<f64>, k: &FretCost) -> f64 {
     match (from, to) {
         (Some(a), Some(b)) => {
             let d = (a - b).abs();
-            0.3 * d + (d - 3.0).max(0.0)
+            k.shift * d + k.jump * (d - k.reach).max(0.0)
         }
         _ => 0.0,
     }
 }
 
 /// A shape per group, along the cheapest path; returns the notes and how many were left out.
-fn fret(groups: &[Group], grid: &Grid, tuning: &Tuning) -> (Vec<Vec<Fretted>>, usize) {
+fn fret(groups: &[Group], grid: &Grid, tuning: &Tuning, k: &FretCost) -> (Vec<Vec<Fretted>>, usize) {
     let mut dropped = 0;
     let options: Vec<Vec<Shape>> = groups
         .iter()
@@ -427,9 +496,9 @@ fn fret(groups: &[Group], grid: &Grid, tuning: &Tuning) -> (Vec<Vec<Fretted>>, u
             ps.truncate(tuning.strings.len());
             loop {
                 let pitches: Vec<u8> = ps.iter().map(|p| p.0).collect();
-                let s = shapes(&pitches, tuning);
+                let s = shapes(&pitches, tuning, k);
                 if !s.is_empty() || ps.len() <= 1 {
-                    return s;
+                    return if k.width > 0.0 { hand_positions(s, k.width) } else { s };
                 }
                 ps.pop();
                 dropped += 1;
@@ -443,12 +512,12 @@ fn fret(groups: &[Group], grid: &Grid, tuning: &Tuning) -> (Vec<Vec<Fretted>>, u
     let mut back: Vec<Vec<usize>> = vec![vec![0; options[0].len()]];
     for i in 1..groups.len() {
         let gap = grid.time(groups[i].tick) - grid.time(groups[i - 1].end.min(groups[i].tick));
-        let w = if gap >= 0.5 { 0.5 } else { 1.0 };
+        let w = if gap >= 0.5 { k.rest } else { 1.0 };
         let (mut c2, mut h2, mut b2) = (Vec::new(), Vec::new(), Vec::new());
         for s in &options[i] {
             let mut best = (f64::INFINITY, 0);
             for (p, (&c, &h)) in cost.iter().zip(&hand).enumerate() {
-                let v = c + w * shift(h, s.pos);
+                let v = c + w * shift(h, s.pos, k);
                 if v < best.0 {
                     best = (v, p);
                 }
@@ -491,13 +560,13 @@ mod tests {
 
     #[test]
     fn open_c_chord() {
-        let s = shapes(&[64, 60, 55, 52, 48], &Tuning::guitar());
+        let s = shapes(&[64, 60, 55, 52, 48], &Tuning::guitar(), &FretCost::default());
         let frets: Vec<(u8, u8)> = s[0].notes.iter().map(|f| (f.string, f.fret)).collect();
         assert_eq!(frets, vec![(1, 0), (2, 1), (3, 0), (4, 2), (5, 3)]);
     }
 
     #[test]
-    fn low_run_stays_in_first_position() {
+    fn low_run_stays_in_one_position() {
         let g = grid(16);
         let notes: Vec<Note> = [40, 43, 45, 47, 50, 52]
             .iter()
@@ -506,7 +575,9 @@ mod tests {
             .collect();
         let tab = Tab::new(&notes, &g, Instrument::Guitar, Tuning::guitar());
         assert_eq!(tab.events.len(), 6);
-        assert!(tab.events.iter().all(|e| e.notes[0].fret <= 3), "{:?}", tab.events);
+        // one hand position: the fretted notes within four frets
+        let fretted: Vec<u8> = tab.events.iter().map(|e| e.notes[0].fret).filter(|&f| f > 0).collect();
+        assert!(fretted.iter().max().unwrap() - fretted.iter().min().unwrap() <= 3, "{:?}", tab.events);
         let ticks: Vec<u64> = tab.events.iter().map(|e| e.tick).collect();
         assert_eq!(ticks, vec![0, 6, 12, 18, 24, 30]);
     }
