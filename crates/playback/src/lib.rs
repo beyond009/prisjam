@@ -1,0 +1,238 @@
+//! Native multi-stem player on cpal.
+//!
+//! The audio callback never blocks: transport and per-stem controls are atomics, and the stem
+//! buffers are swapped in as an `Arc` behind a mutex the callback only `try_lock`s.
+//! Stems are resampled once, at load time, to the output device's own rate (we never change the
+//! device's rate, which on macOS would affect every other app).
+
+mod engine;
+
+use anyhow::{anyhow, bail, Context, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
+use engine::{Engine, Shared};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{mpsc, Arc};
+
+/// A stem to load: name, stereo samples, sample rate.
+pub struct StemInput {
+    pub name: String,
+    pub channels: [Vec<f32>; 2],
+    pub sample_rate: u32,
+}
+
+struct Control {
+    gain: AtomicU32, // f32 bits
+    mute: AtomicBool,
+    solo: AtomicBool,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self { gain: AtomicU32::new(1f32.to_bits()), mute: AtomicBool::new(false), solo: AtomicBool::new(false) }
+    }
+}
+
+struct Tracks {
+    frames: usize,
+    stems: Vec<[Vec<f32>; 2]>,
+    controls: Vec<Control>,
+}
+
+/// What the player is doing, for the UI.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Status {
+    pub position: f64,
+    pub duration: f64,
+    pub playing: bool,
+    /// Count-in beats still to come (0 when not counting in).
+    pub counting: u32,
+    /// Times the loop has come round since it was set or playback was moved.
+    pub passes: u32,
+}
+
+pub struct Player {
+    shared: Arc<Shared>,
+    rate: u32,
+    device_name: String,
+    _stop: mpsc::Sender<()>, // dropping it ends the audio thread (and the stream)
+}
+
+impl Player {
+    /// Opens the default output device. The cpal stream lives on its own thread because it is
+    /// not `Send` on every platform.
+    pub fn new() -> Result<Self> {
+        let shared = Arc::new(Shared::new());
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(u32, String)>>();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let sh = shared.clone();
+        std::thread::Builder::new().name("audio-out".into()).spawn(move || match open_stream(sh) {
+            Ok((stream, rate, name)) => {
+                let _ = ready_tx.send(Ok((rate, name)));
+                let _ = stop_rx.recv(); // blocks until the Player is dropped
+                drop(stream);
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(e));
+            }
+        })?;
+        let (rate, device_name) = ready_rx.recv().context("audio thread died")??;
+        Ok(Self { shared, rate, device_name, _stop: stop_tx })
+    }
+
+    pub fn device(&self) -> (&str, u32) {
+        (&self.device_name, self.rate)
+    }
+
+    /// Replaces what is playing. Stops playback and rewinds.
+    pub fn load(&self, stems: Vec<StemInput>) -> Result<()> {
+        let mut bufs = Vec::with_capacity(stems.len());
+        for s in stems {
+            let [l, r] = s.channels;
+            let a = audio_io::Audio { sample_rate: s.sample_rate, channels: vec![l, r] };
+            let a = audio_io::resample(&a, self.rate).with_context(|| format!("resample stem {}", s.name))?;
+            let [l, r] = a.into_stereo()?;
+            bufs.push([l, r]);
+        }
+        let frames = bufs.iter().map(|b| b[0].len()).max().unwrap_or(0);
+        let controls = bufs.iter().map(|_| Control::default()).collect();
+        self.shared.playing.store(false, Relaxed);
+        *self.shared.tracks.lock().map_err(|_| anyhow!("player lock poisoned"))? =
+            Some(Arc::new(Tracks { frames, stems: bufs, controls }));
+        self.shared.pos.store(0, Relaxed);
+        self.shared.passes.store(0, Relaxed);
+        Ok(())
+    }
+
+    pub fn play(&self) {
+        if self.position_secs() >= self.duration_secs() {
+            self.seek(0.0); // pressing play at the end restarts
+        }
+        self.shared.playing.store(true, Relaxed);
+    }
+
+    pub fn pause(&self) {
+        self.shared.playing.store(false, Relaxed);
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.shared.playing.load(Relaxed)
+    }
+
+    pub fn seek(&self, secs: f64) {
+        let frames = self.tracks().map_or(0, |t| t.frames) as u64;
+        let p = ((secs.max(0.0) * self.rate as f64) as u64).min(frames);
+        self.shared.pos.store(p, Relaxed);
+        self.shared.seek_to.store(p, Relaxed);
+    }
+
+    /// Playback speed without changing pitch: 0.25 to 2 (1 = as recorded).
+    pub fn set_speed(&self, speed: f32) {
+        self.shared.speed.store(speed.clamp(0.25, 2.0).to_bits(), Relaxed);
+    }
+
+    /// Transposition in semitones, -12 to 12, without changing speed.
+    pub fn set_pitch(&self, semitones: f32) {
+        self.shared.semitones.store(semitones.clamp(-12.0, 12.0).to_bits(), Relaxed);
+    }
+
+    /// Loop between two times (seconds), or stop looping. Resets the pass count.
+    pub fn set_loop(&self, range: Option<(f64, f64)>) {
+        let f = |s: f64| (s.max(0.0) * self.rate as f64) as u64;
+        match range {
+            Some((a, b)) if b > a => {
+                self.shared.loop_a.store(f(a), Relaxed);
+                self.shared.loop_b.store(f(b), Relaxed);
+                self.shared.loop_on.store(true, Relaxed);
+            }
+            _ => self.shared.loop_on.store(false, Relaxed),
+        }
+        self.shared.passes.store(0, Relaxed);
+    }
+
+    /// Clicks before playback starts (and before each pass of a loop): `beats` beats at `bpm`
+    /// (scaled by the playback speed). `bpm` of `None` turns it off.
+    pub fn set_count_in(&self, bpm: Option<f32>, beats: u32) {
+        let beat = bpm.filter(|b| *b > 20.0).map_or(0, |b| (60.0 / b as f64 * self.rate as f64) as u64);
+        self.shared.beat_frames.store(beat, Relaxed);
+        self.shared.count_beats.store(beats.clamp(1, 16), Relaxed);
+        self.shared.count_in.store(beat > 0, Relaxed);
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            position: self.position_secs(),
+            duration: self.duration_secs(),
+            playing: self.is_playing(),
+            counting: self.shared.counting.load(Relaxed),
+            passes: self.shared.passes.load(Relaxed),
+        }
+    }
+
+    pub fn position_secs(&self) -> f64 {
+        self.shared.pos.load(Relaxed) as f64 / self.rate as f64
+    }
+
+    pub fn duration_secs(&self) -> f64 {
+        self.tracks().map_or(0.0, |t| t.frames as f64 / self.rate as f64)
+    }
+
+    /// Sets stem `index`'s gain (linear, 0..=2), mute and solo.
+    pub fn set_stem(&self, index: usize, gain: f32, mute: bool, solo: bool) -> Result<()> {
+        let tracks = self.tracks().context("nothing loaded")?;
+        let Some(c) = tracks.controls.get(index) else { bail!("no stem {index}") };
+        c.gain.store(gain.clamp(0.0, 2.0).to_bits(), Relaxed);
+        c.mute.store(mute, Relaxed);
+        c.solo.store(solo, Relaxed);
+        Ok(())
+    }
+
+    fn tracks(&self) -> Option<Arc<Tracks>> {
+        self.shared.tracks.lock().ok()?.clone()
+    }
+}
+
+fn open_stream(shared: Arc<Shared>) -> Result<(cpal::Stream, u32, String)> {
+    let host = cpal::default_host();
+    let device = host.default_output_device().context("no audio output device")?;
+    let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "default output".into());
+    let supported = device.default_output_config()?;
+    let format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.into();
+    let rate = config.sample_rate;
+    let stream = match format {
+        SampleFormat::F32 => build::<f32>(&device, config, shared)?,
+        SampleFormat::I16 => build::<i16>(&device, config, shared)?,
+        SampleFormat::I32 => build::<i32>(&device, config, shared)?,
+        f => bail!("unsupported output sample format {f}"),
+    };
+    stream.play()?;
+    Ok((stream, rate, name))
+}
+
+fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: cpal::StreamConfig, shared: Arc<Shared>) -> Result<cpal::Stream> {
+    let out_ch = config.channels as usize;
+    let mut engine = Engine::new(shared, config.sample_rate);
+    let mut buf: Vec<f32> = Vec::with_capacity(8192);
+    let stream = device.build_output_stream(
+        config,
+        move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+            let frames = out.len() / out_ch;
+            buf.resize(frames * 2, 0.0);
+            engine.render(&mut buf);
+            for (frame, lr) in out.chunks_mut(out_ch).zip(buf.chunks(2)) {
+                match frame.len() {
+                    1 => frame[0] = T::from_sample(0.5 * (lr[0] + lr[1])),
+                    _ => {
+                        frame[0] = T::from_sample(lr[0]);
+                        frame[1] = T::from_sample(lr[1]);
+                        frame[2..].iter_mut().for_each(|s| *s = T::from_sample(0.0));
+                    }
+                }
+            }
+        },
+        |err| eprintln!("audio output error: {err}"),
+        None,
+    )?;
+    Ok(stream)
+}

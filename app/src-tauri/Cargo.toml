@@ -1,0 +1,31 @@
+[package]
+name = "prisjam-app"
+description = "Desktop shell: Tauri commands over the engines."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "prisjam_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+analyze.workspace = true
+anyhow.workspace = true
+audio-io.workspace = true
+infer.workspace = true
+midir.workspace = true
+playback.workspace = true
+separate.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+sys-locale = "0.3"
+# model downloads; native TLS as ort uses, so no second TLS stack
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"

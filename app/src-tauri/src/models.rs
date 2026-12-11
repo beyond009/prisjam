@@ -1,0 +1,359 @@
+//! The models the app can use: which are installed, where they come from, under what licence,
+//! and downloading, importing and removing them. The list is `models.json` next to Cargo.toml,
+//! filled in by tools/release/models_manifest.py.
+//!
+//! A model is shared for download only when its licence allows it (`shareable`). Others can be
+//! added from a file the user converted themselves (tools/model-lab/export_*.py).
+
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Manifest {
+    /// Where shareable files are served: `{base_url}/{file name}`. $PRISJAM_MODEL_URL overrides
+    /// it (a mirror, or a local server while testing).
+    base_url: String,
+    pub models: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+    /// What it is used for, in a sentence a musician understands.
+    pub purpose: String,
+    pub author: String,
+    pub source: String,
+    pub license: String,
+    pub license_url: Option<String>,
+    /// The licence allows us to redistribute it.
+    pub shareable: bool,
+    /// The app can't split songs without it.
+    pub required: bool,
+    pub files: Vec<FileEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelStatus {
+    #[serde(flatten)]
+    pub entry: Entry,
+    pub installed: bool,
+    pub can_download: bool,
+    /// All files together, in bytes.
+    pub size: u64,
+}
+
+pub fn manifest() -> &'static Manifest {
+    static M: OnceLock<Manifest> = OnceLock::new();
+    M.get_or_init(|| serde_json::from_str(include_str!("../models.json")).expect("models.json is valid"))
+}
+
+fn entry(id: &str) -> Result<&'static Entry> {
+    manifest().models.iter().find(|m| m.id == id).with_context(|| format!("unknown model {id}"))
+}
+
+fn base_url() -> Option<String> {
+    let b = std::env::var("PRISJAM_MODEL_URL").ok().unwrap_or_else(|| manifest().base_url.clone());
+    let b = b.trim_end_matches('/').to_string();
+    (!b.is_empty()).then_some(b)
+}
+
+/// Where to download models from, chosen in Settings → Models. Whatever the source, every file is
+/// checked against the SHA-256 in models.json, so a mirror can't slip in anything else.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Source {
+    /// Hugging Face, then hf-mirror.com if that fails (huggingface.co is blocked in mainland China).
+    #[default]
+    Auto,
+    HuggingFace,
+    /// hf-mirror.com only.
+    Mirror,
+    /// The user's own server: files are fetched as `{url}/{file name}`.
+    Custom { url: String },
+}
+
+fn mirror_of(b: &str) -> String {
+    b.replacen("https://huggingface.co/", "https://hf-mirror.com/", 1)
+}
+
+/// Addresses to try in turn.
+fn bases(source: &Source) -> Result<Vec<String>> {
+    if let Source::Custom { url } = source {
+        let url = url.trim().trim_end_matches('/');
+        ensure!(!url.is_empty(), "enter your download address in Settings \u{2192} Models");
+        ensure!(
+            url.starts_with("https://") || url.starts_with("http://"),
+            "the download address must start with https:// or http://"
+        );
+        return Ok(vec![url.to_string()]);
+    }
+    let b = base_url().context("no download address is set for models")?;
+    Ok(match source {
+        Source::HuggingFace => vec![b],
+        Source::Mirror => vec![mirror_of(&b)],
+        _ => {
+            let m = mirror_of(&b);
+            if m == b { vec![b] } else { vec![b, m] }
+        }
+    })
+}
+
+/// Installed: every file is there. Sizes are not checked: a model converted by the user may differ
+/// by a few bytes from ours and still be fine.
+pub fn installed(dir: &Path, id: &str) -> bool {
+    entry(id).is_ok_and(|e| e.files.iter().all(|f| dir.join(&f.name).is_file()))
+}
+
+pub fn status(dir: &Path) -> Vec<ModelStatus> {
+    let base = base_url().is_some();
+    manifest()
+        .models
+        .iter()
+        .map(|e| ModelStatus {
+            installed: installed(dir, &e.id),
+            can_download: base && e.shareable && e.files.iter().all(|f| !f.sha256.is_empty()),
+            size: e.files.iter().map(|f| f.size).sum(),
+            entry: e.clone(),
+        })
+        .collect()
+}
+
+/// Downloads every file of a model, checking each against its SHA-256 before it takes its place.
+/// `progress(done, total)` in bytes.
+pub fn download(dir: &Path, id: &str, source: &Source, mut progress: impl FnMut(u64, u64), cancel: &AtomicBool) -> Result<()> {
+    let e = entry(id)?;
+    ensure!(e.shareable, "{} can't be downloaded: its licence doesn't allow sharing it. Add it from a file instead.", e.title);
+    let bases = bases(source)?;
+    std::fs::create_dir_all(dir)?;
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .proxy(ureq::Proxy::try_from_env())
+            .max_redirects(5) // Hugging Face redirects to its CDN
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_body(None)
+            .build(),
+    );
+    let total: u64 = e.files.iter().map(|f| f.size).sum();
+    let mut done = 0u64;
+    progress(0, total);
+    for f in &e.files {
+        let dest = dir.join(&f.name);
+        if dest.is_file() && sha256_file(&dest)? == f.sha256 {
+            done += f.size;
+            progress(done, total);
+            continue;
+        }
+        let mut tried = Vec::new();
+        let resp = loop {
+            let Some(base) = bases.get(tried.len()) else {
+                bail!(
+                    "could not download {}: {}. Try another download source in Settings \u{2192} Models",
+                    f.name,
+                    tried.join("; ")
+                );
+            };
+            let url = format!("{base}/{}", f.name);
+            match agent.get(&url).call() {
+                Ok(r) => break r,
+                Err(e) => tried.push(format!("{url}: {e}")),
+            }
+        };
+        let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
+        let part = dir.join(format!("{}.part", f.name));
+        let res = (|| -> Result<()> {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+            let mut hash = Sha256::new();
+            let mut buf = vec![0u8; 1 << 16];
+            let mut got = 0u64;
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    bail!("cancelled");
+                }
+                let n = body.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buf[..n]);
+                out.write_all(&buf[..n])?;
+                got += n as u64;
+                progress(done + got.min(f.size), total);
+            }
+            out.flush()?;
+            ensure!(got == f.size, "{} arrived incomplete ({got} of {} bytes)", f.name, f.size);
+            ensure!(hex(&hash.finalize()) == f.sha256, "{} arrived damaged (checksum mismatch)", f.name);
+            Ok(())
+        })();
+        if let Err(err) = res {
+            let _ = std::fs::remove_file(&part);
+            return Err(err);
+        }
+        std::fs::rename(&part, &dest)?;
+        done += f.size;
+        progress(done, total);
+    }
+    Ok(())
+}
+
+/// Copies a model the user has (its .onnx, with the .json written next to it by the export
+/// script) into the models folder under the names the app looks for.
+pub fn import(dir: &Path, id: &str, onnx: &Path) -> Result<()> {
+    let e = entry(id)?;
+    ensure!(onnx.extension().is_some_and(|x| x == "onnx"), "choose the model's .onnx file");
+    let meta = onnx.with_extension("json");
+    ensure!(meta.is_file(), "{} must be next to the model: the export script writes both", meta.display());
+    let m: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta)?).context("the .json next to the model is not valid")?;
+    ensure!(m.get("sample_rate").is_some(), "{} doesn't look like a Prisjam model description", meta.display());
+    std::fs::create_dir_all(dir)?;
+    for f in &e.files {
+        let src = if f.name.ends_with(".onnx") { onnx } else { &meta };
+        let part = dir.join(format!("{}.part", f.name));
+        std::fs::copy(src, &part).with_context(|| format!("could not copy {}", src.display()))?;
+        std::fs::rename(&part, dir.join(&f.name))?;
+    }
+    Ok(())
+}
+
+/// Deletes a model's files and its compiled CoreML cache.
+pub fn remove(dir: &Path, coreml_cache: &Path, id: &str) -> Result<()> {
+    let e = entry(id)?;
+    for f in &e.files {
+        let p = dir.join(&f.name);
+        if p.exists() {
+            std::fs::remove_file(&p).with_context(|| format!("could not delete {}", p.display()))?;
+        }
+    }
+    let _ = std::fs::remove_dir_all(coreml_cache.join(id));
+    Ok(())
+}
+
+pub fn sha256_file(p: &PathBuf) -> Result<String> {
+    let mut f = std::fs::File::open(p)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex(&h.finalize()));
+        }
+        h.update(&buf[..n]);
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_parses_and_names_every_model_the_app_uses() {
+        let ids: Vec<_> = manifest().models.iter().map(|m| m.id.as_str()).collect();
+        for id in ["htdemucs_6s", "htdemucs_ft_bass", "guitar_becruily", "guitar_lead", "chords_lvc", "beat_this"] {
+            assert!(ids.contains(&id), "{id} missing from models.json");
+        }
+        for m in &manifest().models {
+            assert!(m.files.iter().any(|f| f.name == format!("{}.onnx", m.id)), "{}: no {}.onnx", m.id, m.id);
+        }
+    }
+
+    /// Downloads beat_this from $PRISJAM_MODEL_URL (e.g. `python3 -m http.server` in models/) and
+    /// from a copy whose .json was tampered with ($PRISJAM_BAD_URL).
+    #[test]
+    #[ignore = "needs a local server"]
+    fn download_checks_every_file() {
+        let dir = std::env::temp_dir().join(format!("pj-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut seen = Vec::new();
+        // the same server given as a custom address in Settings
+        let custom = Source::Custom { url: std::env::var("PRISJAM_MODEL_URL").expect("PRISJAM_MODEL_URL") };
+        download(&dir, "beat_this", &custom, |d, t| seen.push((d, t)), &AtomicBool::new(false)).unwrap();
+        assert!(installed(&dir, "beat_this"));
+        let total = seen.last().unwrap().1;
+        assert_eq!(seen.last().unwrap().0, total);
+        assert!(seen.len() > 10, "progress should be reported along the way");
+
+        // already there and intact: nothing is fetched again
+        std::env::set_var("PRISJAM_MODEL_URL", "http://127.0.0.1:9/nowhere");
+        download(&dir, "beat_this", &Source::Auto, |_, _| {}, &AtomicBool::new(false)).unwrap();
+
+        // a damaged file is refused and leaves nothing behind
+        std::fs::remove_file(dir.join("beat_this.json")).unwrap();
+        std::env::set_var("PRISJAM_MODEL_URL", std::env::var("PRISJAM_BAD_URL").unwrap());
+        let e = download(&dir, "beat_this", &Source::Auto, |_, _| {}, &AtomicBool::new(false)).unwrap_err();
+        assert!(format!("{e:#}").contains("damaged") || format!("{e:#}").contains("incomplete"), "{e:#}");
+        assert!(!dir.join("beat_this.json").exists() && !dir.join("beat_this.json.part").exists());
+        assert!(!installed(&dir, "beat_this"));
+
+        // cancelling stops it
+        std::fs::remove_file(dir.join("beat_this.onnx")).unwrap();
+        let e = download(&dir, "beat_this", &Source::Auto, |_, _| {}, &AtomicBool::new(true)).unwrap_err();
+        assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mirror_follows_hugging_face() {
+        std::env::set_var("PRISJAM_MODEL_URL", "https://huggingface.co/someone/models/resolve/main");
+        let hf = "https://huggingface.co/someone/models/resolve/main";
+        let mirror = "https://hf-mirror.com/someone/models/resolve/main";
+        assert_eq!(bases(&Source::Auto).unwrap(), [hf, mirror]);
+        assert_eq!(bases(&Source::HuggingFace).unwrap(), [hf]);
+        assert_eq!(bases(&Source::Mirror).unwrap(), [mirror]);
+        std::env::set_var("PRISJAM_MODEL_URL", "http://127.0.0.1:1/");
+        assert_eq!(bases(&Source::Auto).unwrap(), ["http://127.0.0.1:1"]);
+        std::env::remove_var("PRISJAM_MODEL_URL");
+    }
+
+    #[test]
+    fn custom_source_is_used_as_given() {
+        let custom = |url: &str| bases(&Source::Custom { url: url.into() });
+        assert_eq!(custom(" https://models.example.com/prisjam/ ").unwrap(), ["https://models.example.com/prisjam"]);
+        assert!(custom("").is_err());
+        assert!(custom("ftp://example.com").is_err());
+        let s: Source = serde_json::from_str(r#"{"kind":"custom","url":"http://x"}"#).unwrap();
+        assert!(matches!(s, Source::Custom { url } if url == "http://x"));
+        let s: Source = serde_json::from_str(r#"{"kind":"huggingface"}"#).unwrap();
+        assert!(matches!(s, Source::HuggingFace));
+    }
+
+    /// The real address from models.json, with the large file already in place so only the small
+    /// .json is fetched: where huggingface.co is blocked this exercises the mirror.
+    #[test]
+    #[ignore = "needs the network"]
+    fn downloads_from_the_published_address() {
+        let dir = std::env::temp_dir().join(format!("pj-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../models"));
+        std::fs::copy(repo.join("beat_this.onnx"), dir.join("beat_this.onnx")).unwrap();
+        let t = std::time::Instant::now();
+        download(&dir, "beat_this", &Source::Auto, |_, _| {}, &AtomicBool::new(false)).unwrap();
+        eprintln!("fetched beat_this.json in {:.1}s", t.elapsed().as_secs_f32());
+        assert!(installed(&dir, "beat_this"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

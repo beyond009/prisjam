@@ -1,0 +1,193 @@
+// Browser-only preview: when the UI runs outside Tauri (plain `pnpm dev` in a browser), answer
+// the commands with fake data so the interface can be designed without building Rust.
+// Never active inside the app.
+import { emit } from "@tauri-apps/api/event";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+
+export function installDevMock() {
+  mockWindows("main");
+  const stems = ["drums", "bass", "other", "vocals", "guitar", "piano"];
+  const RATE = 50;
+  const peaks = (duration: number) =>
+    stems.map((_, s) =>
+      Array.from({ length: Math.ceil(duration * RATE) }, (_, i) => {
+        const t = i / RATE;
+        const beat = Math.abs(Math.sin(t * Math.PI * 2 * (s === 0 ? 2 : 0.5 + s * 0.17))) ** (s === 0 ? 8 : 1.5);
+        const section = t > 12 && t < duration - 14 ? 1 : 0.25;
+        const v = (0.15 + 0.85 * beat) * section * (0.5 + 0.12 * s) * (0.85 + 0.15 * Math.sin(i * 1.7));
+        return Math.round(Math.min(1, v) * 255);
+      }),
+    );
+  const tracks = [
+    { id: "a", title: "Midnight Rehearsal", sourcePath: "", duration: 214, addedAt: 3, stems, stemModel: "htdemucs_6s" },
+    { id: "b", title: "Blue Bossa (take 2)", sourcePath: "", duration: 187, addedAt: 2, stems: [] as string[], stemModel: null as string | null },
+    { id: "c", title: "Practice loop in E", sourcePath: "", duration: 96, addedAt: 1, stems: [] as string[], stemModel: null as string | null },
+  ];
+  const analysis = (duration: number, bpm: number) => {
+    const beats: number[] = [];
+    for (let t = 0.42; t < duration; t += 60 / bpm) beats.push(Math.round(t * 50) / 50);
+    return {
+      version: 1,
+      beats,
+      downbeats: beats.filter((_, i) => i % 4 === 1), // one pickup beat
+      bpm,
+      beatsPerBar: 4,
+      key: {
+        tonic: 4,
+        minor: true,
+        name: "E minor",
+        margin: 0.021,
+        candidates: [
+          { tonic: 4, minor: true, score: 0.83 },
+          { tonic: 7, minor: false, score: 0.81 },
+          { tonic: 11, minor: true, score: 0.62 },
+        ],
+        tuningCents: -14,
+        source: "stems",
+      },
+      beatModel: "beat_this",
+    };
+  };
+  // a bar per chord, in E minor, with the odd short passing chord as the recogniser gives them
+  const chordsFor = (duration: number, bpm: number) => {
+    const bar = (4 * 60) / bpm;
+    const prog = ["E:min", "C:maj", "G:maj", "D:maj/3", "E:min7", "A:min7", "B:sus4(b7)", "B:7"];
+    const spans = [{ start: 0, end: 0.42 + bar / 4, chord: "N" }];
+    for (let t = spans[0].end, i = 0; t < duration; t += bar, i++) {
+      spans.push({ start: t, end: Math.min(duration, t + bar), chord: prog[i % prog.length] });
+      if (i % 5 === 3) spans.push({ start: Math.min(duration, t + bar), end: Math.min(duration, t + bar + 0.09), chord: "F#:dim" });
+    }
+    return { model: "chords_lvc", edited: false, spans: spans.filter((s) => s.end > s.start) };
+  };
+  const savedChords = new Map<string, unknown>([["a", chordsFor(214, 96)]]);
+  let playing = false;
+  let position = 0;
+  let current = tracks[0];
+
+  const file = (name: string, size: number) => ({ name, size, sha256: "x" });
+  const model = (id: string, title: string, mb: number, o: { shareable?: boolean; required?: boolean; installed?: boolean; purpose: string; author: string; license: string }) => ({
+    id,
+    title,
+    purpose: o.purpose,
+    author: o.author,
+    source: "https://example.org/" + id,
+    license: o.license,
+    licenseUrl: null,
+    shareable: o.shareable ?? true,
+    required: o.required ?? false,
+    files: [file(id + ".onnx", mb * 1e6), file(id + ".json", 200)],
+    installed: o.installed ?? false,
+    canDownload: o.shareable ?? true,
+    size: mb * 1e6,
+  });
+  const models = [
+    model("htdemucs_6s", "Stem splitter", 115, { required: true, purpose: "Splits a song into vocals, drums, bass, guitar, piano and everything else.", author: "Alexandre Défossez / Meta AI (Hybrid Transformer Demucs)", license: "MIT (the Demucs licence; no separate terms for the weights)" }),
+    model("htdemucs_ft_bass", "Better bass", 174, { installed: true, purpose: "Redoes the bass with a model trained only on bass: less bleed from other instruments.", author: "Alexandre Défossez / Meta AI (htdemucs_ft)", license: "MIT (the Demucs licence; no separate terms for the weights)" }),
+    model("guitar_becruily", "Better guitar", 95, { shareable: false, purpose: "Redoes the guitar with a model trained only on guitar: cleaner, fuller guitar.", author: "becruily (Mel-Band RoFormer)", license: "Free for non-commercial use (the author's comment); no licence file" }),
+    model("guitar_lead", "Lead and rhythm guitar", 339, { shareable: false, purpose: "Splits the guitar into lead and rhythm parts.", author: "listra92 (Mel-Band RoFormer)", license: "No licence stated" }),
+    model("chords_lvc", "Chords", 9, { installed: true, purpose: "Works out the chords, including sevenths, suspended chords and inversions.", author: "Jiang, Chen, Li, Xia / Music X Lab (Large-Vocabulary Chord Recognition)", license: "MIT (code and the weights published in the repository)" }),
+    model("beat_this", "Beats and key", 88, { installed: true, purpose: "Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.", author: "Foscarin, Schlüter, Widmer / JKU Linz (Beat This!)", license: "MIT (code and published weights)" }),
+  ];
+  const cancelled = new Set<string>();
+  mockIPC((cmd, args) => {
+    const a = args as Record<string, unknown>;
+    switch (cmd) {
+      case "library_list":
+        return tracks;
+      case "player_load":
+        current = tracks.find((t) => t.id === a.id) ?? tracks[0];
+        return {
+          trackId: current.id,
+          stems: current.stems.length ? current.stems : ["mix"],
+          duration: current.duration,
+          peaks: current.stems.length ? peaks(current.duration) : [peaks(current.duration)[2]],
+          peakRate: RATE,
+        };
+      case "prefs_get":
+        return a.id === "a"
+          ? { stems: { vocals: { gain: 1, mute: true, solo: false }, bass: { gain: 0.7, mute: false, solo: false } }, position: 42 }
+          : { stems: {}, position: 0 };
+      case "prefs_set":
+        return;
+      case "analysis_get":
+        return a.id === "a" ? analysis(tracks[0].duration, 96) : null;
+      case "analyze_track":
+        return new Promise((ok) => setTimeout(() => ok(analysis(tracks.find((t) => t.id === a.id)!.duration, 128)), 1500));
+      case "find_sections": {
+        const dur = tracks.find((x) => x.id === a.id)!.duration;
+        const plan = [0, 1, 0, 1, 2, 1, 1, 3];
+        const step = dur / plan.length;
+        return new Promise((ok) => setTimeout(() => ok(plan.map((label, i) => ({ start: i === 0 ? 0 : Math.round(i * step * 10) / 10, end: (i + 1) * step, label }))), 900));
+      }
+      case "chords_get":
+        return savedChords.get(a.id as string) ?? null;
+      case "analyze_chords":
+        return new Promise((ok) =>
+          setTimeout(() => {
+            const t = tracks.find((x) => x.id === a.id)!;
+            const c = chordsFor(t.duration, 128);
+            savedChords.set(t.id, c);
+            ok(c);
+          }, 1200),
+        );
+      case "chords_set":
+        savedChords.set(a.id as string, { model: "chords_lvc", edited: true, spans: a.spans });
+        return null;
+      case "models_list":
+        return models;
+      case "model_download":
+        return (async () => {
+          const m = models.find((x) => x.id === a.id)!;
+          cancelled.delete(m.id);
+          for (let i = 0; i <= 50; i++) {
+            if (cancelled.has(m.id)) throw "cancelled";
+            await emit("model-progress", { id: m.id, done: (m.size * i) / 50, total: m.size });
+            await new Promise((r) => setTimeout(r, 80));
+          }
+          m.installed = true;
+          return models;
+        })();
+      case "separate_track":
+        return (async () => {
+          const t = tracks.find((x) => x.id === a.id)!;
+          cancelled.delete(t.id);
+          const send = (phase: string, done = 0, total = 0) => emit("separate-progress", { id: t.id, job: "stems", phase, done, total });
+          await send("loading-model");
+          await new Promise((r) => setTimeout(r, 1500));
+          for (let i = 0; i <= 40; i++) {
+            if (cancelled.has(t.id)) throw "cancelled";
+            await send("separating", i, 40);
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          await send("writing");
+          await new Promise((r) => setTimeout(r, 400));
+          t.stems = stems;
+          t.stemModel = "htdemucs_6s";
+          return t;
+        })();
+      case "separate_cancel":
+        cancelled.add(a.id as string);
+        return;
+      case "model_cancel":
+        cancelled.add(a.id as string);
+        return;
+      case "model_remove":
+        models.find((x) => x.id === a.id)!.installed = false;
+        return models;
+      case "player_status":
+        if (playing) position = Math.min(current.duration, position + 0.05);
+        return { position, duration: current.duration, playing, counting: 0, passes: 0 };
+      case "player_play":
+        playing = true;
+        return;
+      case "player_pause":
+        playing = false;
+        return;
+      case "player_seek":
+        position = a.seconds as number;
+        return;
+      default:
+        return null;
+    }
+  }, { shouldMockEvents: true });
+}

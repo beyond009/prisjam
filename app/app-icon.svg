@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="224" fill="#1c211e"/>
+  <!-- six stem lanes in guitar-finish colours, like the app's main view -->
+  <g stroke-linecap="round" stroke-width="56">
+    <line x1="232" y1="262" x2="640" y2="262" stroke="#e3a33c"/>
+    <line x1="232" y1="362" x2="792" y2="362" stroke="#7ccab4"/>
+    <line x1="232" y1="462" x2="560" y2="462" stroke="#eba3a9"/>
+    <line x1="232" y1="562" x2="720" y2="562" stroke="#e0644a"/>
+    <line x1="232" y1="662" x2="600" y2="662" stroke="#ece3c4"/>
+    <line x1="232" y1="762" x2="760" y2="762" stroke="#86a6da"/>
+  </g>
+  <rect x="482" y="200" width="20" height="624" rx="10" fill="#ece6d6"/>
+</svg>

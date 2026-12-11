@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "app/src-tauri"]
+# spikes keep their own lockfile/target; they are reference code, not part of the product
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.92"
+
+[workspace.dependencies]
+audio-io = { path = "crates/audio-io" }
+infer = { path = "crates/infer" }
+separate = { path = "crates/separate" }
+playback = { path = "crates/playback" }
+analyze = { path = "crates/analyze" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1.12"
+hound = "3.5"
+flacenc = "0.5"
+signalsmith-stretch = "0.1"
+midir = "0.11"
+realfft = "3.5"
+rustfft = "6"
+symphonia = { version = "0.5.5", features = ["all"] }
+rubato = "5.1"
+cpal = "0.18"
+# api-21 on purpose, see crates/infer/src/lib.rs. The GPU features (coreml, directml) are
+# added per platform in crates/infer/Cargo.toml: download-binaries needs an exact match.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-21"] }
+
+[profile.dev.package."*"]
+# DSP and inference are unusably slow unoptimised, even while developing.
+# "*" covers only third-party crates, so our own engine crates are listed too:
+# without them separation ran 2.7x slower in the dev app (19.5 s vs 7.3 s for 3 minutes).
+opt-level = 3
+
+[profile.dev.package.separate]
+opt-level = 3
+
+[profile.dev.package.audio-io]
+opt-level = 3
+
+[profile.dev.package.playback]
+opt-level = 3
+
+[profile.dev.package.infer]
+opt-level = 3
+
+[profile.dev.package.analyze]
+opt-level = 3
+
+[profile.release]
+opt-level = 3

@@ -1,0 +1,332 @@
+//! Developer CLI for the engines.
+//!
+//!   prisjam separate INPUT [--out DIR] [--model models/htdemucs_6s.onnx] [--device auto|cpu|gpu|ane]
+//!   prisjam decode INPUT OUT.wav        (decode + resample to 44.1 kHz stereo, for checking the decoder)
+//!   prisjam split-lead GUITAR OUT_DIR [--model models/guitar_lead.onnx] [--device auto|cpu|gpu|ane]
+//!                                      (lead / rhythm from a guitar stem; .flac stems are read at app headroom)
+//!   prisjam roformer INPUT OUT_DIR --model M.onnx [--device ...]  (any exported RoFormer)
+//!   prisjam chords INPUT|DIR [OUT.lab|OUT_DIR] [--model models/chords_lvc.onnx] [--device cpu|gpu]
+//!   prisjam analyze INPUT [--model models/beat_this.onnx] [--device cpu|gpu] [--drums DRUMS_STEM] [--dump DIR]
+//!                                      (beats, tempo, meter, key; with --drums the key is read from
+//!                                      INPUT minus drums, as the app does; a 22.05 kHz mono INPUT goes
+//!                                      to the beat model unresampled, as in compare_beats.py)
+//!   prisjam play-check INPUT            (opens the audio output and plays INPUT at gain 0: silent)
+
+use anyhow::{bail, Context, Result};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let cmd = args.next().unwrap_or_default();
+    let mut pos = Vec::new();
+    let mut opts = std::collections::HashMap::new();
+    while let Some(a) = args.next() {
+        if let Some(k) = a.strip_prefix("--") {
+            opts.insert(k.to_string(), args.next().with_context(|| format!("missing value for {a}"))?);
+        } else {
+            pos.push(a);
+        }
+    }
+    match cmd.as_str() {
+        "separate" => {
+            let input = PathBuf::from(pos.first().context("separate INPUT")?);
+            let model = PathBuf::from(opts.get("model").map_or("models/htdemucs_6s.onnx", String::as_str));
+            let device = infer::Device::parse(opts.get("device").map_or("auto", String::as_str))?;
+            let out = opts.get("out").map(PathBuf::from).unwrap_or_else(|| {
+                PathBuf::from("data/separated").join(input.file_stem().unwrap_or_default())
+            });
+
+            let t = Instant::now();
+            let mix = audio_io::load_stereo(&input, separate::SAMPLE_RATE)?;
+            eprintln!("decoded {:.1}s of audio in {:.2}s", mix[0].len() as f64 / 44_100.0, t.elapsed().as_secs_f32());
+
+            let t = Instant::now();
+            let cache = model.with_extension("coreml-cache");
+            let mut sep = separate::Separator::open(&model, device, Some(&cache))?;
+            eprintln!("loaded {} on {:?} in {:.2}s", sep.meta().name, device.resolve(), t.elapsed().as_secs_f32());
+
+            let t = Instant::now();
+            let cancel = AtomicBool::new(false);
+            let stems = sep.separate(&mix, |d, n| eprint!("\rseparating {d}/{n}"), &cancel)?;
+            let took = t.elapsed().as_secs_f32();
+            eprintln!("\rseparated in {took:.1}s ({:.1}x realtime)", mix[0].len() as f32 / 44_100.0 / took);
+
+            std::fs::create_dir_all(&out)?;
+            for s in &stems {
+                audio_io::write_wav(&out.join(format!("{}.wav", s.name)), &s.channels, separate::SAMPLE_RATE)?;
+            }
+            eprintln!("wrote {} stems to {}", stems.len(), out.display());
+        }
+        "decode" => {
+            let (input, output) = match pos.as_slice() {
+                [i, o] => (PathBuf::from(i), PathBuf::from(o)),
+                _ => bail!("decode INPUT OUT.wav"),
+            };
+            let t = Instant::now();
+            let st = audio_io::load_stereo(&input, 44_100)?;
+            audio_io::write_wav(&output, &st, 44_100)?;
+            eprintln!("{:.1}s of audio in {:.2}s -> {}", st[0].len() as f64 / 44_100.0, t.elapsed().as_secs_f32(), output.display());
+        }
+        "chords" => {
+            // INPUT OUT.lab, or IN_DIR OUT_DIR for every audio file in a folder (as eval_chords.py reads)
+            let input = PathBuf::from(pos.first().context("chords INPUT|DIR [OUT.lab|OUT_DIR]")?);
+            let model = PathBuf::from(opts.get("model").map_or("models/chords_lvc.onnx", String::as_str));
+            let device = infer::Device::parse(opts.get("device").map_or("cpu", String::as_str))?;
+            let t = Instant::now();
+            let mut r = analyze::ChordRecognizer::open(&model, device, Some(&model.with_extension("coreml-cache")))?;
+            eprintln!("loaded {} on {:?} in {:.2}s", r.meta().name, device.resolve(), t.elapsed().as_secs_f32());
+            let sr = r.meta().sample_rate;
+            let jobs: Vec<(PathBuf, Option<PathBuf>)> = if input.is_dir() {
+                let out = PathBuf::from(pos.get(1).context("chords IN_DIR OUT_DIR")?);
+                std::fs::create_dir_all(&out)?;
+                let mut files: Vec<_> = std::fs::read_dir(&input)?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| ["wav", "flac", "mp3"].contains(&x.to_str().unwrap_or(""))))
+                    .collect();
+                files.sort();
+                files.into_iter().map(|p| { let o = out.join(p.with_extension("lab").file_name().unwrap()); (p, Some(o)) }).collect()
+            } else {
+                vec![(input.clone(), pos.get(1).map(PathBuf::from))]
+            };
+            let (mut audio_s, mut chord_s) = (0.0, 0.0);
+            let t_all = Instant::now();
+            for (i, (path, out)) in jobs.iter().enumerate() {
+                let a = audio_io::decode(path)?;
+                let rate = a.sample_rate;
+                // librosa.load(sr=22050, mono=True): average the channels, then resample
+                let mono: Vec<f32> = {
+                    let n = a.channels.len() as f32;
+                    let m: Vec<f32> = (0..a.channels[0].len()).map(|j| a.channels.iter().map(|c| c[j]).sum::<f32>() / n).collect();
+                    audio_io::resample(&audio_io::Audio { sample_rate: rate, channels: vec![m] }, sr)?.channels.remove(0)
+                };
+                let t = Instant::now();
+                let spans = r.recognize(&mono)?;
+                chord_s += t.elapsed().as_secs_f64();
+                audio_s += mono.len() as f64 / sr as f64;
+                let lab: String = spans.iter().map(|s| format!("{:.6}\t{:.6}\t{}\n", s.start, s.end, s.chord)).collect();
+                match out {
+                    Some(o) => std::fs::write(o, lab)?,
+                    None => print!("{lab}"),
+                }
+                if std::env::var_os("PRISJAM_TIMING").is_some() {
+                    eprintln!("{} {:.2}s audio, {:.3}s", i + 1, mono.len() as f64 / sr as f64, t.elapsed().as_secs_f64());
+                } else if jobs.len() > 1 && (i + 1) % 20 == 0 {
+                    eprintln!("{}/{}", i + 1, jobs.len());
+                }
+            }
+            eprintln!("{:.0}s of audio in {:.1}s ({:.1}s recognising)", audio_s, t_all.elapsed().as_secs_f64(), chord_s);
+        }
+        "sections" => {
+            // IN_DIR BEATS_DIR OUT_DIR: <name>.sections (start end label) from audio + <name>.beats.json
+            let input = PathBuf::from(pos.first().context("sections IN_DIR BEATS_DIR OUT_DIR")?);
+            let beats_dir = PathBuf::from(pos.get(1).context("sections IN_DIR BEATS_DIR OUT_DIR")?);
+            let out = PathBuf::from(pos.get(2).context("sections IN_DIR BEATS_DIR OUT_DIR")?);
+            std::fs::create_dir_all(&out)?;
+            let mut files: Vec<_> = std::fs::read_dir(&input)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| ["wav", "flac", "mp3"].contains(&x.to_str().unwrap_or(""))))
+                .collect();
+            files.sort();
+            let (mut audio_s, mut work_s) = (0.0, 0.0);
+            for (i, path) in files.iter().enumerate() {
+                let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+                let Ok(b) = std::fs::read_to_string(beats_dir.join(format!("{stem}.beats.json"))) else { continue };
+                let b: serde_json::Value = serde_json::from_str(&b)?;
+                let list = |k: &str| -> Vec<f64> { b[k].as_array().map(|a| a.iter().filter_map(|v| v.as_f64()).collect()).unwrap_or_default() };
+                let a = audio_io::decode(path)?;
+                let rate = a.sample_rate;
+                let mono = analyze::mono_at(&a.into_stereo()?, rate, analyze::sections::SAMPLE_RATE)?;
+                let t = Instant::now();
+                let parts = analyze::find_sections(&mono, &list("beats"), &list("downbeats"));
+                work_s += t.elapsed().as_secs_f64();
+                audio_s += mono.len() as f64 / analyze::sections::SAMPLE_RATE as f64;
+                let text: String = parts.iter().map(|p| format!("{:.3}\t{:.3}\t{}\n", p.start, p.end, p.label)).collect();
+                std::fs::write(out.join(format!("{stem}.sections")), text)?;
+                if (i + 1) % 20 == 0 {
+                    eprintln!("{}/{}", i + 1, files.len());
+                }
+            }
+            eprintln!("{audio_s:.0}s of audio, {work_s:.1}s finding sections");
+        }
+        "beats" => {
+            // IN_DIR OUT_DIR: <name>.beats.json ({"beats": [..], "downbeats": [..]}) for every audio file
+            let (input, out) = (PathBuf::from(pos.first().context("beats IN_DIR OUT_DIR")?), PathBuf::from(pos.get(1).context("beats IN_DIR OUT_DIR")?));
+            let model = PathBuf::from(opts.get("model").map_or("models/beat_this.onnx", String::as_str));
+            let mut tracker = analyze::BeatTracker::open(&model, infer::Device::parse(opts.get("device").map_or("cpu", String::as_str))?, None)?;
+            let sr = tracker.meta().sample_rate;
+            std::fs::create_dir_all(&out)?;
+            let mut files: Vec<_> = std::fs::read_dir(&input)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| ["wav", "flac", "mp3"].contains(&x.to_str().unwrap_or(""))))
+                .collect();
+            files.sort();
+            let t = Instant::now();
+            for (i, path) in files.iter().enumerate() {
+                let dest = out.join(format!("{}.beats.json", path.file_stem().unwrap().to_string_lossy()));
+                if dest.exists() {
+                    continue;
+                }
+                let a = audio_io::decode(path)?;
+                let rate = a.sample_rate;
+                let mono = analyze::mono_at(&a.into_stereo()?, rate, sr)?;
+                let mel = tracker.mel(&mono);
+                let l = tracker.logits(&mel)?;
+                let (beats, downbeats) = analyze::beats::postprocess(&l, tracker.meta().fps as f64);
+                std::fs::write(&dest, serde_json::to_string(&serde_json::json!({ "beats": beats, "downbeats": downbeats }))?)?;
+                if (i + 1) % 20 == 0 {
+                    eprintln!("{}/{} ({:.0}s)", i + 1, files.len(), t.elapsed().as_secs_f32());
+                }
+            }
+        }
+        "analyze" => {
+            let input = PathBuf::from(pos.first().context("analyze INPUT")?);
+            let model = PathBuf::from(opts.get("model").map_or("models/beat_this.onnx", String::as_str));
+            let device = infer::Device::parse(opts.get("device").map_or("cpu", String::as_str))?;
+            let t = Instant::now();
+            let mut tracker = analyze::BeatTracker::open(&model, device, Some(&model.with_extension("coreml-cache")))?;
+            let sr = tracker.meta().sample_rate;
+            eprintln!("loaded {} on {:?} in {:.2}s", tracker.meta().name, device.resolve(), t.elapsed().as_secs_f32());
+
+            let a = audio_io::decode(&input)?;
+            let mono = if a.sample_rate == sr && a.channels.len() == 1 {
+                a.channels.into_iter().next().unwrap()
+            } else {
+                let rate = a.sample_rate;
+                analyze::mono_at(&a.into_stereo()?, rate, sr)?
+            };
+            let t = Instant::now();
+            let mel = tracker.mel(&mono);
+            let t_mel = t.elapsed();
+            let l = tracker.logits(&mel)?;
+            let t_model = t.elapsed() - t_mel;
+            let (beats, downbeats) = analyze::beats::postprocess(&l, tracker.meta().fps as f64);
+            eprintln!(
+                "{:.1}s of audio: mel {:.2?}, model {:.2?} -> {} beats, {} downbeats",
+                mono.len() as f64 / sr as f64, t_mel, t_model, beats.len(), downbeats.len()
+            );
+            let t = Instant::now();
+            let key_audio = match opts.get("drums") {
+                Some(p) => {
+                    let p = PathBuf::from(p);
+                    // app stems are FLAC stored at -6 dB
+                    let drums = if p.extension().is_some_and(|x| x == "flac") { audio_io::read_flac(&p, 0.5)? } else { audio_io::read_wav(&p)? };
+                    let drums = audio_io::resample(&drums, 44_100)?.into_stereo()?;
+                    let mix = audio_io::load_stereo(&input, 44_100)?;
+                    let pitched: [Vec<f32>; 2] =
+                        std::array::from_fn(|c| mix[c].iter().zip(drums[c].iter().chain(std::iter::repeat(&0.0))).map(|(m, d)| m - d).collect());
+                    analyze::mono_at(&pitched, 44_100, sr)?
+                }
+                None => mono.clone(),
+            };
+            let key = analyze::estimate_key(&key_audio, sr, if opts.contains_key("drums") { "stems" } else { "mix" });
+            eprintln!("key in {:.2?}", t.elapsed());
+            println!("tempo: {:?} BPM, beats per bar: {:?}", analyze::tempo(&beats), analyze::beats_per_bar(&beats, &downbeats));
+            if let Some(k) = &key {
+                let others: Vec<String> = k.candidates[1..].iter().map(|c| format!("{} {:.3}", c.name(), c.score)).collect();
+                println!("key: {} (score {:.3}, margin {:.3}, tuning {:+.0} cents; then {})", k.name, k.candidates[0].score, k.margin, k.tuning_cents, others.join(", "));
+            }
+            if let Some(dir) = opts.get("dump") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir)?;
+                let raw = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+                std::fs::write(dir.join("mel.f32"), raw(&mel))?;
+                std::fs::write(dir.join("beat.f32"), raw(&l.beat))?;
+                std::fs::write(dir.join("downbeat.f32"), raw(&l.downbeat))?;
+                std::fs::write(dir.join("beats.json"), serde_json::to_string(&serde_json::json!({"beats": beats, "downbeats": downbeats}))?)?;
+                eprintln!("wrote {}", dir.display());
+            }
+        }
+        "play-check" => {
+            let input = PathBuf::from(pos.first().context("play-check INPUT")?);
+            let a = audio_io::decode(&input)?;
+            let sample_rate = a.sample_rate;
+            let player = playback::Player::new()?;
+            let (name, rate) = player.device();
+            eprintln!("output device: {name} @ {rate} Hz");
+            let t = Instant::now();
+            player.load(vec![playback::StemInput { name: "mix".into(), channels: a.into_stereo()?, sample_rate }])?;
+            eprintln!("loaded {:.1}s (resampled {sample_rate} -> {rate} Hz) in {:.2}s", player.duration_secs(), t.elapsed().as_secs_f32());
+            player.set_stem(0, 0.0, false, false)?; // silent
+            player.seek(5.0);
+            player.play();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let pos = player.position_secs();
+            player.pause();
+            eprintln!("after 1.5 s of playback from 5.0 s: position {pos:.2}s, playing={}", player.is_playing());
+            anyhow::ensure!((pos - 6.5).abs() < 0.2, "position did not advance in real time");
+            eprintln!("play-check OK");
+        }
+        "split-lead" => {
+            let [input, out] = [0, 1].map(|i| pos.get(i).map(PathBuf::from));
+            let (input, out) = (input.context("split-lead GUITAR OUT_DIR")?, out.context("split-lead GUITAR OUT_DIR")?);
+            let model = PathBuf::from(opts.get("model").map_or("models/guitar_lead.onnx", String::as_str));
+            let device = infer::Device::parse(opts.get("device").map_or("auto", String::as_str))?;
+            let a = if input.extension().is_some_and(|x| x == "flac") { audio_io::read_flac(&input, 0.5)? } else { audio_io::read_wav(&input)? };
+            let guitar = a.into_stereo()?;
+            let t = Instant::now();
+            let mut r = separate::Roformer::open(&model, device, Some(&model.with_extension("coreml-cache")))?;
+            eprintln!("loaded {} on {:?} in {:.2}s", r.meta().name, device.resolve(), t.elapsed().as_secs_f32());
+            let t = Instant::now();
+            let stems = r.separate(&guitar, |d, n| eprint!("\rsplitting {d}/{n}"), &AtomicBool::new(false))?;
+            eprintln!("\nsplit {:.1}s of audio in {:.1}s", guitar[0].len() as f64 / 44_100.0, t.elapsed().as_secs_f32());
+            std::fs::create_dir_all(&out)?;
+            let lead = &stems[0].channels;
+            let rhythm: Vec<Vec<f32>> = (0..2).map(|c| guitar[c].iter().zip(&lead[c]).map(|(g, l)| g - l).collect()).collect();
+            audio_io::write_wav(&out.join("guitar-lead.wav"), lead, 44_100)?;
+            audio_io::write_wav(&out.join("guitar-rhythm.wav"), &rhythm, 44_100)?;
+            eprintln!("wrote {}", out.display());
+        }
+        "roformer" => {
+            // any exported RoFormer on any audio file: each predicted stem, plus "rest" = input - stems
+            let input = PathBuf::from(pos.first().context("roformer INPUT OUT_DIR --model M.onnx")?);
+            let out = PathBuf::from(pos.get(1).context("roformer INPUT OUT_DIR --model M.onnx")?);
+            let model = PathBuf::from(opts.get("model").context("--model M.onnx")?);
+            let device = infer::Device::parse(opts.get("device").map_or("auto", String::as_str))?;
+            let mix = audio_io::load_stereo(&input, separate::SAMPLE_RATE)?;
+            let t = Instant::now();
+            let mut r = separate::Roformer::open(&model, device, Some(&model.with_extension("coreml-cache")))?;
+            eprintln!("loaded {} on {:?} in {:.2}s", r.meta().name, device.resolve(), t.elapsed().as_secs_f32());
+            let t = Instant::now();
+            let stems = r.separate(&mix, |d, n| eprint!("\rseparating {d}/{n}"), &AtomicBool::new(false))?;
+            eprintln!("\nseparated {:.1}s of audio in {:.1}s", mix[0].len() as f64 / 44_100.0, t.elapsed().as_secs_f32());
+            std::fs::create_dir_all(&out)?;
+            let mut rest = mix.clone();
+            for s in &stems {
+                audio_io::write_wav(&out.join(format!("{}.wav", s.name)), &s.channels, 44_100)?;
+                for c in 0..2 {
+                    rest[c].iter_mut().zip(&s.channels[c]).for_each(|(r, x)| *r -= x);
+                }
+            }
+            audio_io::write_wav(&out.join("rest.wav"), &rest, 44_100)?;
+            eprintln!("wrote {}", out.display());
+        }
+        "load-check" => {
+            // what the app does when you open a song: read every stem, compute peaks, hand to the player
+            let dir = PathBuf::from(pos.first().context("load-check STEMS_DIR")?);
+            let t = Instant::now();
+            let mut names: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "wav" || x == "flac")).collect();
+            names.sort();
+            let inputs: Vec<_> = std::thread::scope(|s| {
+                let jobs: Vec<_> = names
+                    .iter()
+                    .map(|p| s.spawn(move || if p.extension().is_some_and(|x| x == "flac") { audio_io::read_flac(p, 0.5) } else { audio_io::read_wav(p) }))
+                    .collect();
+                jobs.into_iter().map(|j| j.join().unwrap()).collect::<Result<Vec<_>>>()
+            })?
+            .into_iter()
+            .zip(&names)
+            .map(|(a, p)| Ok(playback::StemInput { name: p.file_stem().unwrap().to_string_lossy().into(), sample_rate: a.sample_rate, channels: a.into_stereo()? }))
+            .collect::<Result<_>>()?;
+            let t1 = t.elapsed();
+            let n: usize = inputs.iter().map(|s| audio_io::peaks(&s.channels, s.sample_rate, 50).len()).sum();
+            let t2 = t.elapsed();
+            let player = playback::Player::new()?;
+            player.load(inputs)?;
+            eprintln!("{} stems: read {:.2?}, peaks {:.2?} ({n}), player {:.2?}", names.len(), t1, t2 - t1, t.elapsed() - t2);
+        }
+        _ => bail!("usage: prisjam separate INPUT [--out DIR] [--model M] [--device auto|cpu|gpu|ane] | prisjam decode INPUT OUT.wav"),
+    }
+    Ok(())
+}

@@ -1,0 +1,62 @@
+# Asking model authors for permission to redistribute
+
+Two models Prisjam uses have no licence that allows sharing them:
+
+| Model | Where to ask | Current terms |
+|---|---|---|
+| becruily, Mel-Band RoFormer guitar | https://huggingface.co/becruily/mel-band-roformer-guitar/discussions (new discussion) | "free for non-commercial use" in a comment, no licence file |
+| listra92, Mel-Band RoFormer lead/rhythm guitar | the MVSep / audio-separation community where it was published (its file is mirrored at huggingface.co/noblebarkrr/mvsepless_resources) | none stated |
+
+Until an author answers yes, the app lists the model under Settings → Models with "Add from file…" only.
+When one does, set `shareable=True` for it in tools/release/models_manifest.py, upload the files, and keep the author's reply (a link to it) next to the release.
+
+Fill in `<…>` before sending.
+
+---
+
+## To becruily
+
+**Title:** Permission to redistribute the guitar model in an open-source practice app
+
+Hi becruily,
+
+thank you for the Mel-Band RoFormer guitar model. In a blind listening test on several songs it gave clearly the cleanest guitar of everything we tried, including htdemucs_6s and another guitar RoFormer.
+
+I'm building Prisjam, a free, open-source practice app for musicians (<repo link>). It splits a song into stems so you can mute your own part, loop a passage, slow it down and so on. Everything runs locally; nothing is uploaded.
+
+I'd like to offer your model as an optional download inside the app. To run it without Python, the app uses it converted to ONNX: same weights, no retraining or fine-tuning. The app would credit you by name with a link to this page wherever the model is shown.
+
+I saw your comment that the model is free for non-commercial use. Could you confirm which of these you're happy with?
+
+1. Redistributing the converted ONNX file (hosted by the project, e.g. on Hugging Face) for anyone to download from the app, free of charge. Ideally under a named licence such as CC BY 4.0 or CC BY-NC 4.0, so users know where they stand.
+2. If you'd rather not have it rehosted: the app downloading the original checkpoint from your repository and converting it on the user's machine.
+3. Neither: then the app will keep it as "bring your own copy" only.
+
+Whatever you choose, thank you again for sharing it.
+
+<name>
+
+---
+
+## To listra92
+
+**Title:** Permission to use your lead/rhythm guitar model in an open-source practice app
+
+Hi listra92,
+
+thank you for the Mel-Band RoFormer model that separates lead and rhythm guitar. It is the only model I found that does this, and it works well for guitar practice.
+
+I'm building Prisjam, a free, open-source practice app for musicians (<repo link>). It splits songs into stems, and with your model it can also split the guitar into lead and rhythm parts, so you can practise one against the other. Everything runs locally.
+
+I couldn't find a licence for the model, so I'd like to ask before including it. The app uses it converted to ONNX: same weights, no changes. You would be credited by name wherever the model is shown.
+
+Would you be happy with:
+
+1. Redistributing the converted file for anyone to download free of charge from the app, ideally under a named licence (for example CC BY 4.0, or CC BY-NC 4.0 if you want to rule out commercial use)?
+2. If not: is there an official place you publish it, so the app can point users there instead?
+
+If you'd prefer it not be used at all, that's fine too, and I'll leave it out.
+
+Thanks a lot,
+
+<name>

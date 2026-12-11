@@ -1,0 +1,87 @@
+"""Writes app/src-tauri/models.json: the models the app can use, with sizes and SHA-256 of the
+files in models/ (run after exporting or re-exporting any of them).
+
+    python3 tools/release/models_manifest.py [--base-url https://huggingface.co/OWNER/REPO/resolve/main]
+
+--base-url is where the shareable files are uploaded (as they are named in models/). Leave it out
+to keep the one already in models.json. Licence notes were checked on 2026-12-10; recheck them
+before a release.
+"""
+import argparse, hashlib, json, pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+OUT = ROOT / "app/src-tauri/models.json"
+
+MODELS = [
+    dict(id="htdemucs_6s", title="Stem splitter", required=True, shareable=True,
+         purpose="Splits a song into vocals, drums, bass, guitar, piano and everything else.",
+         author="Alexandre Défossez / Meta AI (Hybrid Transformer Demucs)",
+         source="https://github.com/facebookresearch/demucs",
+         license="MIT (the Demucs licence; no separate terms for the weights)",
+         license_url="https://github.com/facebookresearch/demucs/blob/main/LICENSE"),
+    dict(id="htdemucs_ft_bass", title="Better bass", required=False, shareable=True,
+         purpose="Redoes the bass with a model trained only on bass: less bleed from other instruments.",
+         author="Alexandre Défossez / Meta AI (htdemucs_ft)",
+         source="https://github.com/facebookresearch/demucs",
+         license="MIT (the Demucs licence; no separate terms for the weights)",
+         license_url="https://github.com/facebookresearch/demucs/blob/main/LICENSE"),
+    dict(id="guitar_becruily", title="Better guitar", required=False, shareable=False,
+         purpose="Redoes the guitar with a model trained only on guitar: cleaner, fuller guitar.",
+         author="becruily (Mel-Band RoFormer)",
+         source="https://huggingface.co/becruily/mel-band-roformer-guitar",
+         license="Free for non-commercial use (the author's comment); no licence file",
+         license_url="https://huggingface.co/becruily/mel-band-roformer-guitar/discussions/9"),
+    dict(id="guitar_lead", title="Lead and rhythm guitar", required=False, shareable=False,
+         purpose="Splits the guitar into lead and rhythm parts.",
+         author="listra92 (Mel-Band RoFormer)",
+         source="https://huggingface.co/noblebarkrr/mvsepless_resources",
+         license="No licence stated", license_url=None),
+    dict(id="chords_lvc", title="Chords", required=False, shareable=True,
+         purpose="Works out the chords, including sevenths, suspended chords and inversions.",
+         author="Junyan Jiang, Ke Chen, Wei Li, Gus Xia / Music X Lab (Large-Vocabulary Chord Recognition)",
+         source="https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition",
+         license="MIT (code and the weights published in the repository)",
+         license_url="https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition/blob/master/LICENSE"),
+    dict(id="beat_this", title="Beats and key", required=False, shareable=True,
+         purpose="Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.",
+         author="Foscarin, Schlüter, Widmer / JKU Linz (Beat This!)",
+         source="https://github.com/CPJKU/beat_this",
+         license="MIT (code and published weights)",
+         license_url="https://github.com/CPJKU/beat_this/blob/main/LICENSE"),
+]
+
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base-url")
+    ap.add_argument("--models", default=str(ROOT / "models"))
+    a = ap.parse_args()
+    old = json.loads(OUT.read_text()) if OUT.exists() else {}
+    base = a.base_url if a.base_url is not None else old.get("base_url", "")
+    out = {"base_url": base, "models": []}
+    for m in MODELS:
+        files = []
+        for name in (f"{m['id']}.onnx", f"{m['id']}.json"):
+            p = pathlib.Path(a.models) / name
+            if p.exists():
+                files.append({"name": name, "size": p.stat().st_size, "sha256": sha256(p)})
+            else:
+                print(f"warning: {p} missing, size and checksum left empty")
+                files.append({"name": name, "size": 0, "sha256": ""})
+        out["models"].append({**{k: m[k] for k in ("id", "title", "purpose", "author", "source", "license")},
+                              "licenseUrl": m["license_url"], "shareable": m["shareable"],
+                              "required": m["required"], "files": files})
+    OUT.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n")
+    print(f"wrote {OUT}: {len(out['models'])} models, base_url={base or '(none)'}")
+
+
+if __name__ == "__main__":
+    main()

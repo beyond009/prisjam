@@ -1,0 +1,160 @@
+// Typed wrappers over the Tauri commands in src-tauri/src/lib.rs.
+import { invoke } from "@tauri-apps/api/core";
+import type { ChordSpan, SongChords } from "./chordSymbols";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { t } from "./i18n";
+
+export type Track = {
+  id: string;
+  title: string;
+  sourcePath: string;
+  duration: number;
+  addedAt: number;
+  stems: string[];
+  stemModel: string | null;
+};
+
+/** peaks: per stem, `peakRate` values per second of audio, 0..255 on one scale across stems. */
+/** Where models are downloaded from (Settings → Models). */
+export type ModelSource = { kind: "auto" | "huggingface" | "mirror" } | { kind: "custom"; url: string };
+
+export type Loaded = { trackId: string; stems: string[]; duration: number; peaks: number[][]; peakRate: number };
+export type StemPref = { gain: number; mute: boolean; solo: boolean };
+/** Saved per song: mixer settings by stem name, and where playback stopped. */
+export type Prefs = { stems: Record<string, StemPref>; position: number; practice?: unknown };
+export type Status = {
+  position: number;
+  duration: number;
+  playing: boolean;
+  /** count-in beats still to come (0: not counting in) */
+  counting: number;
+  /** times round the loop since it was set or playback was moved */
+  passes: number;
+};
+export type MidiInput = { kind: "note" | "cc"; channel: number; number: number; value: number; port: string };
+export type Progress = {
+  id: string;
+  /** "stems": the main split; "guitar": lead / rhythm from the guitar stem */
+  job: "stems" | "guitar" | "bass" | "guitar-stem";
+  phase: "queued" | "loading-model" | "separating" | "writing";
+  done: number;
+  total: number;
+};
+export type Device = "auto" | "cpu";
+export type ModelFile = { name: string; size: number; sha256: string };
+/** A model the app can use (app/src-tauri/models.json) and whether it is installed. */
+export type ModelStatus = {
+  id: string;
+  title: string;
+  purpose: string;
+  author: string;
+  source: string;
+  license: string;
+  licenseUrl: string | null;
+  /** its licence lets us offer it for download */
+  shareable: boolean;
+  required: boolean;
+  files: ModelFile[];
+  installed: boolean;
+  canDownload: boolean;
+  size: number;
+};
+export type ModelProgress = { id: string; done: number; total: number };
+
+export type KeyScore = { tonic: number; minor: boolean; score: number };
+export type SongKey = {
+  tonic: number;
+  minor: boolean;
+  /** "F# minor", "Bb major" (ASCII accidentals; see prettyKey) */
+  name: string;
+  /** score margin over the runner-up; near 0 means it is a toss-up */
+  margin: number;
+  candidates: KeyScore[];
+  tuningCents: number;
+  source: "stems" | "mix";
+};
+/** Beats and downbeats in seconds; downbeats are a subset of beats. */
+export type Analysis = {
+  version: number;
+  beats: number[];
+  downbeats: number[];
+  bpm: number | null;
+  beatsPerBar: number | null;
+  key: SongKey | null;
+  beatModel: string;
+};
+
+export const api = {
+  list: () => invoke<Track[]>("library_list"),
+  importFile: (path: string) => invoke<Track>("library_import", { path }),
+  remove: (id: string) => invoke<void>("library_delete", { id }),
+  separate: (id: string, device: Device) => invoke<Track>("separate_track", { id, device }),
+  splitGuitar: (id: string, device: Device) => invoke<Track>("split_guitar", { id, device }),
+  improveStem: (id: string, stem: "bass" | "guitar", device: Device) => invoke<Track>("improve_stem", { id, stem, device }),
+  cancelSeparate: (id: string) => invoke<void>("separate_cancel", { id }),
+  load: (id: string) => invoke<Loaded>("player_load", { id }),
+  play: () => invoke<void>("player_play"),
+  pause: () => invoke<void>("player_pause"),
+  seek: (seconds: number) => invoke<void>("player_seek", { seconds }),
+  setStem: (index: number, gain: number, mute: boolean, solo: boolean) =>
+    invoke<void>("player_set_stem", { index, gain, mute, solo }),
+  status: () => invoke<Status>("player_status"),
+  tempoPitch: (speed: number, semitones: number) => invoke<void>("player_tempo_pitch", { speed, semitones }),
+  setLoop: (start: number | null, end: number | null) => invoke<void>("player_loop", { start, end }),
+  countIn: (bpm: number | null, beats: number) => invoke<void>("player_count_in", { bpm, beats }),
+  onMidi: (cb: (m: MidiInput) => void): Promise<UnlistenFn> => listen<MidiInput>("midi-input", (e) => cb(e.payload)),
+  analysis: (id: string) => invoke<Analysis | null>("analysis_get", { id }),
+  analyze: (id: string) => invoke<Analysis>("analyze_track", { id }),
+  chords: (id: string) => invoke<SongChords | null>("chords_get", { id }),
+  analyzeChords: (id: string) => invoke<SongChords>("analyze_chords", { id }),
+  /** Parts from repetition; `label`s count from 0 by first appearance. Needs the beats. */
+  findSections: (id: string) => invoke<{ start: number; end: number; label: number }[]>("find_sections", { id }),
+  saveChords: (id: string, spans: ChordSpan[]) => invoke<void>("chords_set", { id, spans }),
+  prefsGet: (id: string) => invoke<Prefs>("prefs_get", { id }),
+  prefsSet: (id: string, prefs: Prefs) => invoke<void>("prefs_set", { id, prefs }),
+  models: () => invoke<ModelStatus[]>("models_list"),
+  downloadModel: (id: string, source: ModelSource) => invoke<ModelStatus[]>("model_download", { id, source }),
+  cancelModel: (id: string) => invoke<void>("model_cancel", { id }),
+  importModel: (id: string, path: string) => invoke<ModelStatus[]>("model_import", { id, path }),
+  removeModel: (id: string) => invoke<ModelStatus[]>("model_remove", { id }),
+  onModelProgress: (cb: (p: ModelProgress) => void): Promise<UnlistenFn> =>
+    listen<ModelProgress>("model-progress", (e) => cb(e.payload)),
+  onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>
+    listen<Progress>("separate-progress", (e) => cb(e.payload)),
+};
+
+export function formatTime(s: number): string {
+  if (!Number.isFinite(s) || s < 0) s = 0;
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2, "0")}`;
+}
+
+/** Ruler labels: 1:05, or 1:05.5 when ticks are closer than a second. */
+export function formatTick(s: number, step: number): string {
+  if (step >= 1) return formatTime(s);
+  const m = Math.floor(s / 60);
+  const sec = (s % 60).toFixed(1).padStart(4, "0");
+  return `${m}:${sec}`;
+}
+
+export function errorText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}
+
+const SHARPS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const FLATS = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
+
+/** Same spelling rule as analyze::key_name: the relative major's signature decides. */
+export function keyName(tonic: number, minor: boolean): string {
+  const majorPc = minor ? (tonic + 3) % 12 : tonic;
+  const flat = [1, 3, 5, 8, 10].includes(majorPc) || (minor && majorPc === 6);
+  return `${(flat ? FLATS : SHARPS)[tonic % 12]} ${minor ? "minor" : "major"}`;
+}
+
+/** "F# minor" -> "F♯ minor" (in Chinese "F♯ 小调"); for display only. */
+export function prettyKey(name: string): string {
+  const m = name.match(/^(\S+) (major|minor)$/);
+  const pretty = (tonic: string) => tonic.replace(/^([A-G])#/, "$1♯").replace(/^([A-G])b/, "$1♭");
+  return m ? t(m[2] === "minor" ? "{tonic} minor" : "{tonic} major", { tonic: pretty(m[1]) }) : pretty(name);
+}

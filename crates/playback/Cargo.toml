@@ -1,0 +1,13 @@
+[package]
+name = "playback"
+description = "Native multi-stem player: per-stem gain/mute/solo, play/pause/seek."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+audio-io.workspace = true
+cpal.workspace = true
+signalsmith-stretch.workspace = true

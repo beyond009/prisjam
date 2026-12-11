@@ -1,0 +1,11 @@
+target/
+.venv/
+__pycache__/
+/models/
+/data/
+.DS_Store
+
+# built UI previews and frontend deps
+node_modules/
+app/dist/
+app/dist-mock/

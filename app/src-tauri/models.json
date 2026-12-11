@@ -1,0 +1,143 @@
+{
+  "base_url": "https://huggingface.co/d0d0d9/prisjam-models/resolve/main",
+  "models": [
+    {
+      "id": "htdemucs_6s",
+      "title": "Stem splitter",
+      "purpose": "Splits a song into vocals, drums, bass, guitar, piano and everything else.",
+      "author": "Alexandre Défossez / Meta AI (Hybrid Transformer Demucs)",
+      "source": "https://github.com/facebookresearch/demucs",
+      "license": "MIT (the Demucs licence; no separate terms for the weights)",
+      "licenseUrl": "https://github.com/facebookresearch/demucs/blob/main/LICENSE",
+      "shareable": true,
+      "required": true,
+      "files": [
+        {
+          "name": "htdemucs_6s.onnx",
+          "size": 114560280,
+          "sha256": "b13dad380d00f8c86de7ea48eb8e97cf1b37b3d5096c1ad2a61dcb4a876722b5"
+        },
+        {
+          "name": "htdemucs_6s.json",
+          "size": 238,
+          "sha256": "aadc85f18a8fb987b73f7ac8781205f2e052360d79da68fecf881d1c474f8cc1"
+        }
+      ]
+    },
+    {
+      "id": "htdemucs_ft_bass",
+      "title": "Better bass",
+      "purpose": "Redoes the bass with a model trained only on bass: less bleed from other instruments.",
+      "author": "Alexandre Défossez / Meta AI (htdemucs_ft)",
+      "source": "https://github.com/facebookresearch/demucs",
+      "license": "MIT (the Demucs licence; no separate terms for the weights)",
+      "licenseUrl": "https://github.com/facebookresearch/demucs/blob/main/LICENSE",
+      "shareable": true,
+      "required": false,
+      "files": [
+        {
+          "name": "htdemucs_ft_bass.onnx",
+          "size": 174264698,
+          "sha256": "5f2493066c81b1d195fbc4242ad1348db5605f4289d3006358e8062ee5321a9c"
+        },
+        {
+          "name": "htdemucs_ft_bass.json",
+          "size": 236,
+          "sha256": "a00854a7025aeaaf42b67e742e4fbbee6159d0f31bbf948f774cd00a18602505"
+        }
+      ]
+    },
+    {
+      "id": "guitar_becruily",
+      "title": "Better guitar",
+      "purpose": "Redoes the guitar with a model trained only on guitar: cleaner, fuller guitar.",
+      "author": "becruily (Mel-Band RoFormer)",
+      "source": "https://huggingface.co/becruily/mel-band-roformer-guitar",
+      "license": "Free for non-commercial use (the author's comment); no licence file",
+      "licenseUrl": "https://huggingface.co/becruily/mel-band-roformer-guitar/discussions/9",
+      "shareable": false,
+      "required": false,
+      "files": [
+        {
+          "name": "guitar_becruily.onnx",
+          "size": 95006163,
+          "sha256": "3764a700d32f9c27f5a521076eb1cd54f3f3d0c32db41b7c746e45262e21cc06"
+        },
+        {
+          "name": "guitar_becruily.json",
+          "size": 24813,
+          "sha256": "a38e9cc3408db861e05e5b7b22a323b47a08e4dedac98fa9427dd630765f1cc0"
+        }
+      ]
+    },
+    {
+      "id": "guitar_lead",
+      "title": "Lead and rhythm guitar",
+      "purpose": "Splits the guitar into lead and rhythm parts.",
+      "author": "listra92 (Mel-Band RoFormer)",
+      "source": "https://huggingface.co/noblebarkrr/mvsepless_resources",
+      "license": "No licence stated",
+      "licenseUrl": null,
+      "shareable": false,
+      "required": false,
+      "files": [
+        {
+          "name": "guitar_lead.onnx",
+          "size": 338787978,
+          "sha256": "afb755c319e4dadf4f64c3e704a5b0349d5c81733e041c17096fef9972f2f6b0"
+        },
+        {
+          "name": "guitar_lead.json",
+          "size": 24792,
+          "sha256": "fa84661a38146d3d4236ad3c5d4afcb0d0f7b00f730ec53c2b3b0f0907aed28f"
+        }
+      ]
+    },
+    {
+      "id": "chords_lvc",
+      "title": "Chords",
+      "purpose": "Works out the chords, including sevenths, suspended chords and inversions.",
+      "author": "Junyan Jiang, Ke Chen, Wei Li, Gus Xia / Music X Lab (Large-Vocabulary Chord Recognition)",
+      "source": "https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition",
+      "license": "MIT (code and the weights published in the repository)",
+      "licenseUrl": "https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition/blob/master/LICENSE",
+      "shareable": true,
+      "required": false,
+      "files": [
+        {
+          "name": "chords_lvc.onnx",
+          "size": 9449912,
+          "sha256": "71f178e0e51aca5dd0771a4f3be31db7ccea81b8916b572b5e906b7540184112"
+        },
+        {
+          "name": "chords_lvc.json",
+          "size": 9659,
+          "sha256": "61a0df0bf7c6716e70049eb6af87284c036d2e96b7d867efbe542dfcf7672052"
+        }
+      ]
+    },
+    {
+      "id": "beat_this",
+      "title": "Beats and key",
+      "purpose": "Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.",
+      "author": "Foscarin, Schlüter, Widmer / JKU Linz (Beat This!)",
+      "source": "https://github.com/CPJKU/beat_this",
+      "license": "MIT (code and published weights)",
+      "licenseUrl": "https://github.com/CPJKU/beat_this/blob/main/LICENSE",
+      "shareable": true,
+      "required": false,
+      "files": [
+        {
+          "name": "beat_this.onnx",
+          "size": 88224484,
+          "sha256": "5636af5159a2e6ce5030602866905bd3ca44d5013beafcf92ae629554fbbaa9f"
+        },
+        {
+          "name": "beat_this.json",
+          "size": 209,
+          "sha256": "14f649e3e82b3d0aa38868b3a8a683d068239effc3be44d105227c77f34e5015"
+        }
+      ]
+    }
+  ]
+}

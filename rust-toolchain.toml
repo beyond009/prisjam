@@ -1,0 +1,4 @@
+[toolchain]
+# ort 2.0.0-rc.15 needs >= 1.92
+channel = "1.95.0"
+profile = "minimal"

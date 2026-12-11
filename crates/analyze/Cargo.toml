@@ -1,0 +1,20 @@
+[package]
+name = "analyze"
+description = "Beats, downbeats, tempo, meter (Beat This! in ONNX) and key (chroma + key profiles)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+audio-io.workspace = true
+infer.workspace = true
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }
+ort.workspace = true
+rayon.workspace = true
+realfft.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+separate.workspace = true

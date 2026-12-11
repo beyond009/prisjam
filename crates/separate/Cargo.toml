@@ -1,0 +1,17 @@
+[package]
+name = "separate"
+description = "HTDemucs source separation: Rust STFT/chunking around an ONNX core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+audio-io.workspace = true
+infer.workspace = true
+ort.workspace = true
+rayon.workspace = true
+realfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
