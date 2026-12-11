@@ -1,52 +1,126 @@
 # Prisjam
 
-A local-first practice app for musicians. Drop in a song, split it into stems
-(drums, bass, vocals, guitar, piano, other) on your own machine, then mute your part and play along.
-It finds the beats, bars, tempo and key, and draws the bar grid over the waves.
-Planned next: chord detection, MIDI and Guitar Pro export, and practice tools
-(A-B loops with gradual speed-up, a metronome that follows the song, score follow, tuner).
+[中文说明](README.zh-CN.md)
 
-Everything except model export is Rust. The ML models run through ONNX Runtime on the CPU, or on
-the Apple GPU through CoreML.
+A local-first practice app for musicians. Add a song, split it into stems (drums, bass, vocals,
+guitar, piano, other) on your own computer, mute your part and play along. Prisjam finds the beats,
+bars, tempo, key, chords and song sections, and draws them over the waveforms, so you can loop a
+passage, slow it down or change its pitch without leaving the app. Nothing is uploaded.
+
+![Prisjam with a song split into six stems, the chord row and the bar ruler](docs/images/screenshot-light-en-US.png)
+
+<details>
+<summary>Dark appearance and Chinese interface</summary>
+
+![Prisjam in the dark appearance](docs/images/screenshot-dark-en-US.png)
+![Prisjam with the interface in Chinese](docs/images/screenshot-light-zh-CN.png)
+
+</details>
+
+## What it does
+
+- **Stems.** Splits a song into six stems with HTDemucs. Optional models redo the bass or the guitar
+  for less bleed, and split the guitar into lead and rhythm.
+- **Beats, bars, tempo and key.** A bar ruler over every lane, with bar numbers and the time
+  signature.
+- **Chords.** A chord row aligned to the bars. Click a chord to correct it. Chords follow the pitch
+  shift and a per-song capo.
+- **Sections.** Finds the parts of the song that repeat and labels them (Part A, Part B and so on).
+  Click one to jump there, double-click to loop it; rename, add and move them as you like.
+- **Practice.** A-B loops, speed and pitch, a count-in, and keyboard shortcuts. A MIDI foot pedal or
+  controller can be bound to any action.
+- **Your choice of appearance and language.** Light, dark or following the system; English or
+  Chinese.
+
+Planned: MIDI and Guitar Pro export, gradual speed-up on loops, a metronome that follows the song,
+score follow, a tuner.
+
+## Status
+
+Early, and there are no downloadable builds yet: build it from source (below). It is developed on
+macOS (Apple Silicon); Windows is built and smoke-tested in CI. Linux has not been tried.
+
+The ML models run through ONNX Runtime, on the CPU or on the Apple GPU through CoreML. Everything
+except model export is Rust; the UI is React in a Tauri v2 shell.
+
+## Build and run
+
+You need Rust (the version is pinned in `rust-toolchain.toml`; rustup picks it up), Node.js 22 and
+pnpm.
+
+```sh
+scripts/dev.sh
+```
+
+That installs the UI dependencies, starts the Vite dev server and runs a debug build of the app.
+On first start the app asks to download its stem splitter (115 MB); the other models are optional
+and live in Settings → Models.
+
+From mainland China, `CARGO_MIRROR=rsproxy scripts/dev.sh` fetches crates through rsproxy.cn, and
+`pnpm config set registry https://registry.npmmirror.com` speeds up the UI dependencies. In the app,
+Settings → Models → Download from can switch the model downloads to hf-mirror.com.
+
+The app keeps its library in `~/Library/Application Support/dev.prisjam.app/library` on macOS.
+
+### UI without Rust
+
+`cd app && pnpm dev`, then open http://localhost:1420 in a browser. Outside Tauri the UI runs on
+fake data (`app/src/devMock.ts`), so layout work does not need a Rust build.
+
+## Models
+
+The app downloads models from [huggingface.co/d0d0d9/prisjam-models](https://huggingface.co/d0d0d9/prisjam-models),
+converted to ONNX with the scripts in `tools/model-lab` (same weights, no retraining). Only models
+whose licence allows sharing them are hosted there. The other two can be added from a file you
+already have, in Settings → Models.
+
+| Model | Used for | Authors | Licence | Downloadable |
+|---|---|---|---|---|
+| [HTDemucs 6s](https://github.com/facebookresearch/demucs) | Stems (required) | Alexandre Défossez / Meta AI | MIT | Yes |
+| [HTDemucs ft, bass](https://github.com/facebookresearch/demucs) | Better bass | Alexandre Défossez / Meta AI | MIT | Yes |
+| [Beat This!](https://github.com/CPJKU/beat_this) | Beats, bars, tempo, key | Foscarin, Schlüter, Widmer / JKU Linz | MIT | Yes |
+| [Large-Vocabulary Chord Recognition](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition) | Chords | Jiang, Chen, Li, Xia / Music X Lab | MIT | Yes |
+| [Mel-Band RoFormer guitar](https://huggingface.co/becruily/mel-band-roformer-guitar) | Better guitar | becruily | Free for non-commercial use, no licence file | No, add from file |
+| Mel-Band RoFormer lead/rhythm guitar | Lead and rhythm guitar | listra92 | None stated | No, add from file |
+
+`docs/model-permission-requests.md` has the requests to the last two authors. Code vendored from
+other projects for model export is under `tools/model-lab/vendor/`, each with its licence and a
+NOTICE.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `crates/audio-io` | Decode mp3/m4a/flac/wav/ogg (symphonia, gapless), resample (rubato), WAV read/write |
-| `crates/infer` | ONNX Runtime sessions with explicit device choice (CPU / CoreML GPU / Neural Engine) |
-| `crates/separate` | HTDemucs separation: Rust STFT/iSTFT and chunking around an ONNX core |
-| `crates/analyze` | Beats + downbeats (Beat This! in ONNX, Rust log-mel and peak picking), tempo, meter, key (chroma + Temperley profiles) |
-| `crates/playback` | Native multi-stem player (cpal): gain, mute and solo per stem, play/pause/seek |
-| `crates/cli` | `prisjam` developer CLI: `separate`, `decode`, `play-check` |
-| `app/` | Desktop app: Tauri v2 shell (`app/src-tauri`) + React UI (`app/src`) |
+| `crates/infer` | ONNX Runtime sessions with explicit device choice (CPU / CoreML GPU / Neural Engine / DirectML) |
+| `crates/separate` | HTDemucs and Mel-Band RoFormer separation: Rust STFT/iSTFT and chunking around an ONNX core |
+| `crates/analyze` | Beats and downbeats (Beat This!, Rust log-mel and peak picking), tempo, meter, key, chords, sections |
+| `crates/playback` | Native multi-stem player (cpal): gain, mute and solo per stem, tempo and pitch, loops, count-in |
+| `crates/cli` | `prisjam` developer CLI: `separate`, `decode`, `analyze`, `play-check` |
+| `app/` | Desktop app: Tauri v2 shell (`app/src-tauri`) and React UI (`app/src`) |
 | `tools/model-lab/` | Python, dev only and never shipped: export models to ONNX, reference outputs, comparisons |
+| `tools/release/` | Builds the model manifest (`app/src-tauri/models.json`) |
 | `spikes/demucs-ort/` | The original feasibility spike and its benchmark notes |
-
-## First-time setup
-
-```sh
-# 1. export the separation models (needs uv; downloads the Demucs weights)
-cd tools/model-lab && uv sync
-uv run export_htdemucs.py --model htdemucs_6s --out ../../models   # 6 stems, the app's default
-uv run export_htdemucs.py --model htdemucs    --out ../../models   # 4 stems, used by the checks
-uv run export_beat_this.py           # beat tracker (needs models/beat_this_final0.ckpt, see vendor/beat_this/NOTICE.md)
-cd ../..
-
-# 2. run the app (Rust 1.95 is pinned in rust-toolchain.toml; needs pnpm)
-scripts/dev.sh                      # or: CARGO_MIRROR=rsproxy scripts/dev.sh
-```
-
-The app keeps its library in `~/Library/Application Support/dev.prisjam.app/library` on macOS.
 
 ## Checks
 
 ```sh
-cargo test --release -p separate -p audio-io              # STFT/resampler unit tests
-cargo run --release -p cli -- play-check data/test.mp3     # opens the audio output, plays silently
-spikes/demucs-ort/bench.sh data/test_3min.wav bench        # Rust vs PyTorch separation, CPU and GPU
+cargo test --release --workspace
 cd app && pnpm typecheck
 ```
+
+The checks below compare the Rust code with PyTorch and need the models exported locally
+(needs [uv](https://docs.astral.sh/uv/)):
+
+```sh
+cd tools/model-lab && uv sync
+uv run export_htdemucs.py --model htdemucs_6s --out ../../models   # 6 stems, the app's default
+uv run export_htdemucs.py --model htdemucs    --out ../../models   # 4 stems, used by the checks
+uv run export_beat_this.py           # beat tracker (needs models/beat_this_final0.ckpt, see vendor/beat_this/NOTICE.md)
+```
+
+Any change to `crates/separate` must keep `tools/model-lab/compare.py` above 40 dB against
+PyTorch. Today it gets 54 dB on CPU and 78 dB on GPU.
 
 Any change to `crates/analyze/src/{mel,beats}.rs` must keep the beat tracker identical to PyTorch:
 
@@ -60,9 +134,6 @@ uv run compare_beats.py ../../data/beats_ref_3min ../../data/beats_rust_3min   #
 Songs shorter than 30 s are zero-padded to the model's fixed 1500 frames, so there a beat can move
 by one frame (20 ms) compared with PyTorch.
 
-Any change to `crates/separate` must keep `tools/model-lab/compare.py` above 40 dB against PyTorch.
-Today it gets 54 dB on CPU and 78 dB on GPU.
-
 ## Measured on an M3 Max (3-minute song)
 
 | | Separation | Model load |
@@ -71,12 +142,16 @@ Today it gets 54 dB on CPU and 78 dB on GPU.
 | Rust CPU | 25.8 s | 0.24 s |
 | Rust CoreML GPU | 6.9 s | ~28 s first time; the app keeps the model loaded |
 
-## UI without Rust
-
-`cd app && pnpm dev`, then open http://localhost:1420 in a browser. Outside Tauri the UI runs on
-fake data (`app/src/devMock.ts`), so layout work does not need a Rust build.
-
 ## Gotchas
 
 - `ort` must stay on feature `api-21`. See `crates/infer/src/lib.rs`.
 - If a proxy is configured in git but not running, Cargo fails. Use `CARGO_HTTP_PROXY=""`.
+
+## Licence
+
+Prisjam's code is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT](LICENSE-MIT), at your option. The models are not part of this repository and keep their own
+licences (see Models).
+
+Unless you say otherwise, any contribution you submit for inclusion is dual-licensed as above,
+without any additional terms.
