@@ -10,9 +10,9 @@
 //! spectrum lives, folded into a small inverse FFT whose samples land exactly on the hop grid.
 //! That leaves out only librosa's own approximations (resampling, sparsified filters, ~1 %).
 
+use rayon::prelude::*;
 use realfft::num_complex::Complex;
 use realfft::RealFftPlanner;
-use rayon::prelude::*;
 use rustfft::FftPlanner;
 use std::f64::consts::PI;
 
@@ -52,7 +52,8 @@ pub fn hybrid_cqt(y: &[f32], p: &CqtParams, tuning: f64) -> Cqt {
     if n_full < p.n_bins {
         let c = pseudo_cqt(y, sr, p.hop, &freqs[n_full..], &lengths[n_full..], frames);
         for t in 0..frames {
-            data[t * p.n_bins + n_full..(t + 1) * p.n_bins].copy_from_slice(&c[t * (p.n_bins - n_full)..(t + 1) * (p.n_bins - n_full)]);
+            data[t * p.n_bins + n_full..(t + 1) * p.n_bins]
+                .copy_from_slice(&c[t * (p.n_bins - n_full)..(t + 1) * (p.n_bins - n_full)]);
         }
     }
     if n_full > 0 {
@@ -230,7 +231,7 @@ fn smooth_size(n: usize) -> usize {
     loop {
         let mut x = m;
         for p in [2, 3, 5] {
-            while x % p == 0 {
+            while x.is_multiple_of(p) {
                 x /= p;
             }
         }
@@ -303,7 +304,8 @@ mod tests {
         for (n, lo) in [(1024usize, -512i64), (1023, -512), (5001, -2501)] {
             let w = hann(n);
             for theta in [0.0, 1e-4, 0.003, 0.02, 1.0] {
-                let direct: Complex<f64> = (0..n).map(|i| Complex::from_polar(w[i], theta * (lo + i as i64) as f64)).sum();
+                let direct: Complex<f64> =
+                    (0..n).map(|i| Complex::from_polar(w[i], theta * (lo + i as i64) as f64)).sum();
                 let fast = filter_response(theta, n, lo);
                 assert!((direct - fast).norm() < 1e-6 * (n as f64), "n {n} θ {theta}: {direct} vs {fast}");
             }
@@ -314,7 +316,9 @@ mod tests {
     #[test]
     fn full_bins_match_direct_correlation() {
         let sr = 22050.0;
-        let y: Vec<f32> = (0..30000).map(|i| ((i as f64 * 0.37).sin() * 0.3 + ((i * 7919) % 1000) as f64 / 3000.0 - 0.17) as f32).collect();
+        let y: Vec<f32> = (0..30000)
+            .map(|i| ((i as f64 * 0.37).sin() * 0.3 + ((i * 7919) % 1000) as f64 / 3000.0 - 0.17) as f32)
+            .collect();
         let freqs = [110.0, 440.0];
         let lengths: Vec<f64> = freqs.iter().map(|f| 51.43 * sr / f).collect();
         let frames = 1 + y.len() / 512;
@@ -330,13 +334,17 @@ mod tests {
                     .filter_map(|i| {
                         let j = c + lo + i as i64;
                         (j >= 0 && (j as usize) < y.len()).then(|| {
-                            Complex::from_polar(w[i] * y[j as usize] as f64, -2.0 * PI * f / sr * (lo + i as i64) as f64)
+                            Complex::from_polar(
+                                w[i] * y[j as usize] as f64,
+                                -2.0 * PI * f / sr * (lo + i as i64) as f64,
+                            )
                         })
                     })
                     .sum();
                 let want = z.norm() * l.sqrt() / norm;
                 let have = got[k][t] as f64;
-                assert!((want - have).abs() <= 1e-3 * want.max(1e-3), "bin {k} frame {t}: {want} vs {have}"); // band truncation
+                assert!((want - have).abs() <= 1e-3 * want.max(1e-3), "bin {k} frame {t}: {want} vs {have}");
+                // band truncation
             }
         }
     }

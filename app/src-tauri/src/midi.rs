@@ -30,7 +30,9 @@ pub fn spawn(app: AppHandle) {
                         continue;
                     }
                     let Ok(input) = midir::MidiInput::new("prisjam") else { continue };
-                    let Some(port) = input.ports().into_iter().find(|p| input.port_name(p).ok().as_deref() == Some(&name)) else {
+                    let Some(port) =
+                        input.ports().into_iter().find(|p| input.port_name(p).ok().as_deref() == Some(&name))
+                    else {
                         continue;
                     };
                     let (app2, port_name) = (app.clone(), name.clone());

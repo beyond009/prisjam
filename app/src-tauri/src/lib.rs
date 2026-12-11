@@ -34,12 +34,22 @@ impl Specialist {
         })
     }
 
-    fn run(&mut self, stem: &str, mix: &[Vec<f32>; 2], progress: impl FnMut(usize, usize), cancel: &AtomicBool) -> Result<[Vec<f32>; 2]> {
+    fn run(
+        &mut self,
+        stem: &str,
+        mix: &[Vec<f32>; 2],
+        progress: impl FnMut(usize, usize),
+        cancel: &AtomicBool,
+    ) -> Result<[Vec<f32>; 2]> {
         let stems = match self {
             Self::Demucs(s) => s.separate(mix, progress, cancel)?,
             Self::Roformer(r) => r.separate(mix, progress, cancel)?,
         };
-        stems.into_iter().find(|s| s.name == stem).map(|s| s.channels).with_context(|| format!("the {stem} model gave no {stem}"))
+        stems
+            .into_iter()
+            .find(|s| s.name == stem)
+            .map(|s| s.channels)
+            .with_context(|| format!("the {stem} model gave no {stem}"))
     }
 }
 
@@ -338,10 +348,7 @@ fn analysis_get(state: State<'_, AppState>, id: String) -> CmdResult<Option<anal
 /// from the song without drums once it has been split, otherwise from the full mix.
 #[tauri::command]
 async fn analyze_track(app: tauri::AppHandle, id: String) -> CmdResult<analyze::Analysis> {
-    tauri::async_runtime::spawn_blocking(move || run_analysis(&app, &id))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(err)
+    tauri::async_runtime::spawn_blocking(move || run_analysis(&app, &id)).await.map_err(|e| e.to_string())?.map_err(err)
 }
 
 fn run_analysis(app: &tauri::AppHandle, id: &str) -> Result<analyze::Analysis> {
@@ -394,16 +401,23 @@ async fn improve_stem(app: tauri::AppHandle, id: String, stem: String, device: O
     let (app2, id2) = (app.clone(), id.clone());
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<Track> {
         let state = app2.state::<AppState>();
-        let (stem, model) = *SPECIALISTS.iter().find(|(s, _)| *s == stem).with_context(|| format!("no better model for {stem}"))?;
+        let (stem, model) =
+            *SPECIALISTS.iter().find(|(s, _)| *s == stem).with_context(|| format!("no better model for {stem}"))?;
         let job = if stem == "bass" { "bass" } else { "guitar-stem" };
         let emit = |phase, done, total| {
             let _ = app2.emit("separate-progress", Progress { id: id2.clone(), job, phase, done, total });
         };
         emit("loading-model", 0, 0);
         let mix = state.library.read_mix(&id2)?;
-        let better = run_specialist(&app2, stem, model, &mix, infer::Device::parse(device.as_deref().unwrap_or("auto"))?, &cancel, |d, n| {
-            emit("separating", d, n)
-        })?;
+        let better = run_specialist(
+            &app2,
+            stem,
+            model,
+            &mix,
+            infer::Device::parse(device.as_deref().unwrap_or("auto"))?,
+            &cancel,
+            |d, n| emit("separating", d, n),
+        )?;
         emit("writing", 0, 0);
         let t = state.library.replace_stem(&id2, stem, better, model)?;
         if stem == "guitar" && t.stems.iter().any(|n| n == "guitar-lead") {
@@ -437,7 +451,11 @@ fn models_list(state: State<'_, AppState>) -> Vec<models::ModelStatus> {
 
 /// Downloads a model, with "model-progress" events (at most one per percent).
 #[tauri::command]
-async fn model_download(app: tauri::AppHandle, id: String, source: Option<models::Source>) -> CmdResult<Vec<models::ModelStatus>> {
+async fn model_download(
+    app: tauri::AppHandle,
+    id: String,
+    source: Option<models::Source>,
+) -> CmdResult<Vec<models::ModelStatus>> {
     let source = source.unwrap_or_default();
     let key = format!("model:{id}");
     let cancel = Arc::new(AtomicBool::new(false));
@@ -570,17 +588,26 @@ fn prefs_set(state: State<'_, AppState>, id: String, prefs: Prefs) -> CmdResult<
 
 #[tauri::command]
 fn player_play(state: State<'_, AppState>) -> CmdResult<()> {
-    with_player(&state, |p| Ok(p.play()))
+    with_player(&state, |p| {
+        p.play();
+        Ok(())
+    })
 }
 
 #[tauri::command]
 fn player_pause(state: State<'_, AppState>) -> CmdResult<()> {
-    with_player(&state, |p| Ok(p.pause()))
+    with_player(&state, |p| {
+        p.pause();
+        Ok(())
+    })
 }
 
 #[tauri::command]
 fn player_seek(state: State<'_, AppState>, seconds: f64) -> CmdResult<()> {
-    with_player(&state, |p| Ok(p.seek(seconds)))
+    with_player(&state, |p| {
+        p.seek(seconds);
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -592,7 +619,13 @@ fn player_set_stem(state: State<'_, AppState>, index: usize, gain: f32, mute: bo
 fn player_status(state: State<'_, AppState>) -> CmdResult<PlayerStatus> {
     with_player(&state, |p| {
         let s = p.status();
-        Ok(PlayerStatus { position: s.position, duration: s.duration, playing: s.playing, counting: s.counting, passes: s.passes })
+        Ok(PlayerStatus {
+            position: s.position,
+            duration: s.duration,
+            playing: s.playing,
+            counting: s.counting,
+            passes: s.passes,
+        })
     })
 }
 
@@ -609,13 +642,19 @@ fn player_tempo_pitch(state: State<'_, AppState>, speed: f32, semitones: f32) ->
 /// Loop between `start` and `end` seconds; both `None` stops looping.
 #[tauri::command]
 fn player_loop(state: State<'_, AppState>, start: Option<f64>, end: Option<f64>) -> CmdResult<()> {
-    with_player(&state, |p| Ok(p.set_loop(start.zip(end))))
+    with_player(&state, |p| {
+        p.set_loop(start.zip(end));
+        Ok(())
+    })
 }
 
 /// Count-in clicks at `bpm` (`None`: off).
 #[tauri::command]
 fn player_count_in(state: State<'_, AppState>, bpm: Option<f32>, beats: u32) -> CmdResult<()> {
-    with_player(&state, |p| Ok(p.set_count_in(bpm, beats)))
+    with_player(&state, |p| {
+        p.set_count_in(bpm, beats);
+        Ok(())
+    })
 }
 
 /// Models: $PRISJAM_MODELS, else the repo's models/ (development), else <app data>/models.

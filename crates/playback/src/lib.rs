@@ -210,7 +210,11 @@ fn open_stream(shared: Arc<Shared>) -> Result<(cpal::Stream, u32, String)> {
     Ok((stream, rate, name))
 }
 
-fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: cpal::StreamConfig, shared: Arc<Shared>) -> Result<cpal::Stream> {
+fn build<T: SizedSample + FromSample<f32>>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    shared: Arc<Shared>,
+) -> Result<cpal::Stream> {
     let out_ch = config.channels as usize;
     let mut engine = Engine::new(shared, config.sample_rate);
     let mut buf: Vec<f32> = Vec::with_capacity(8192);

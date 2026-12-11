@@ -196,7 +196,9 @@ mod tests {
 
     #[test]
     fn finds_major_and_minor_keys() {
-        for (tonic_midi, minor, want) in [(60.0, false, "C major"), (57.0, true, "A minor"), (66.0, false, "F# major"), (62.0, true, "D minor")] {
+        for (tonic_midi, minor, want) in
+            [(60.0, false, "C major"), (57.0, true, "A minor"), (66.0, false, "F# major"), (62.0, true, "D minor")]
+        {
             let c = chroma(&cadence(tonic_midi, minor, 0.0), 22050);
             let best = rank_keys(&c.bins)[0];
             assert_eq!(best.name(), want, "chroma {:?}", c.bins);

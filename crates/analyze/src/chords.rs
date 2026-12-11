@@ -150,7 +150,11 @@ impl ChordRecognizer {
         let mut start = 0;
         for i in 0..path.len() {
             if i + 1 == path.len() || path[i + 1] != path[i] {
-                out.push(ChordSpan { start: start as f64 * dt, end: (i + 1) as f64 * dt, chord: self.meta.chords[path[i]].clone() });
+                out.push(ChordSpan {
+                    start: start as f64 * dt,
+                    end: (i + 1) as f64 * dt,
+                    chord: self.meta.chords[path[i]].clone(),
+                });
                 start = i + 1;
             }
         }
@@ -184,7 +188,8 @@ mod tests {
     fn matches_the_python_reference() {
         let dir = PathBuf::from(std::env::var("PRISJAM_LVC_REF").unwrap_or("/tmp/pj_lvc_ref".into()));
         let model = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/chords_lvc.onnx"));
-        let reference: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ref.json")).unwrap()).unwrap();
+        let reference: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("ref.json")).unwrap()).unwrap();
         let mut r = ChordRecognizer::open(&model, Device::Cpu, None).unwrap();
         let audio = read_f32(&dir.join("audio_22050.f32"));
         let params = r.cqt_params();
@@ -224,7 +229,11 @@ mod tests {
                 s += b * b;
                 ra += a * a;
             }
-            eprintln!("  bin {k:>3}: rel err {:.4}, energy ratio ours/librosa {:.4}", (e / s.max(1e-20)).sqrt(), (ra / s.max(1e-20)).sqrt());
+            eprintln!(
+                "  bin {k:>3}: rel err {:.4}, energy ratio ours/librosa {:.4}",
+                (e / s.max(1e-20)).sqrt(),
+                (ra / s.max(1e-20)).sqrt()
+            );
         }
         eprintln!("cqt: overall relative error {overall:.4}, worst bin {} at {:.4}", worst.1, worst.0);
         assert!(overall < 0.02);

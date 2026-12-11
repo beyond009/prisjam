@@ -74,7 +74,8 @@ pub fn find_sections(mono: &[f32], beats: &[f64], downbeats: &[f64]) -> Vec<Part
 /// librosa `chroma_cqt`: CQT from C1, 84 bins, folded to 12 pitch classes, each frame scaled
 /// to a maximum of 1.
 fn chroma(y: &[f32]) -> Rows {
-    let p = CqtParams { sample_rate: SAMPLE_RATE, hop: HOP, fmin: 32.703_195_662_574_83, n_bins: 84, bins_per_octave: 12 };
+    let p =
+        CqtParams { sample_rate: SAMPLE_RATE, hop: HOP, fmin: 32.703_195_662_574_83, n_bins: 84, bins_per_octave: 12 };
     let c = hybrid_cqt(y, &p, estimate_tuning(y, SAMPLE_RATE, 12));
     let mut v = vec![0f64; c.frames * 12];
     for t in 0..c.frames {
@@ -130,7 +131,9 @@ fn mfcc(y: &[f32]) -> Rows {
     let basis: Vec<Vec<f64>> = (1..=KEEP)
         .map(|k| {
             let s = (2.0 / MELS as f64).sqrt();
-            (0..MELS).map(|n| s * (std::f64::consts::PI * k as f64 * (2 * n + 1) as f64 / (2 * MELS) as f64).cos()).collect()
+            (0..MELS)
+                .map(|n| s * (std::f64::consts::PI * k as f64 * (2 * n + 1) as f64 / (2 * MELS) as f64).cos())
+                .collect()
         })
         .collect();
     let mut v = vec![0f64; frames * KEEP];
@@ -178,7 +181,11 @@ fn median(v: &mut [f64]) -> f64 {
     }
     v.sort_unstable_by(|a, b| a.total_cmp(b));
     let n = v.len();
-    if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) }
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        0.5 * (v[n / 2 - 1] + v[n / 2])
+    }
 }
 
 fn zscore(x: &Rows) -> Rows {
@@ -225,16 +232,20 @@ fn cluster(both: &Rows, mfcc: &Rows) -> Vec<usize> {
     let r = path_enhance(&recurrence(&x, 3), n);
 
     // neighbouring beats, as alike as their timbre
-    let step: Vec<f64> = (0..n - 1)
-        .map(|i| mfcc.row(i + 1).iter().zip(mfcc.row(i)).map(|(a, b)| (a - b).powi(2)).sum())
-        .collect();
+    let step: Vec<f64> =
+        (0..n - 1).map(|i| mfcc.row(i + 1).iter().zip(mfcc.row(i)).map(|(a, b)| (a - b).powi(2)).sum()).collect();
     let sigma = {
         let mut s = step.clone();
         let m = median(&mut s);
-        if m > 0.0 { m } else { 1.0 }
+        if m > 0.0 {
+            m
+        } else {
+            1.0
+        }
     };
     let path: Vec<f64> = step.iter().map(|d| (-d / sigma).exp()).collect();
-    let deg_path: Vec<f64> = (0..n).map(|i| if i > 0 { path[i - 1] } else { 0.0 } + if i + 1 < n { path[i] } else { 0.0 }).collect();
+    let deg_path: Vec<f64> =
+        (0..n).map(|i| if i > 0 { path[i - 1] } else { 0.0 } + if i + 1 < n { path[i] } else { 0.0 }).collect();
     let deg_rec: Vec<f64> = (0..n).map(|i| r[i * n..(i + 1) * n].iter().sum()).collect();
     let num: f64 = deg_path.iter().zip(&deg_rec).map(|(p, q)| p * (p + q)).sum();
     let den: f64 = deg_path.iter().zip(&deg_rec).map(|(p, q)| (p + q).powi(2)).sum();
@@ -246,7 +257,8 @@ fn cluster(both: &Rows, mfcc: &Rows) -> Vec<usize> {
         a[(i + 1, i)] += (1.0 - mu) * path[i];
     }
     let deg: Vec<f64> = (0..n).map(|i| a.row(i).sum()).map(|d| if d > 0.0 { d } else { 1.0 }).collect();
-    let lap = DMatrix::<f64>::from_fn(n, n, |i, j| if i == j { 1.0 } else { 0.0 } - a[(i, j)] / (deg[i] * deg[j]).sqrt());
+    let lap =
+        DMatrix::<f64>::from_fn(n, n, |i, j| if i == j { 1.0 } else { 0.0 } - a[(i, j)] / (deg[i] * deg[j]).sqrt());
     let eig = SymmetricEigen::new(lap);
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&p, &q| eig.eigenvalues[p].total_cmp(&eig.eigenvalues[q]));
@@ -324,7 +336,8 @@ fn recurrence(x: &Rows, width: usize) -> Vec<f64> {
 /// the largest response, so that repeated passages played a little faster or slower still line up.
 fn path_enhance(r: &[f64], n: usize) -> Vec<f64> {
     const LEN: usize = 7;
-    let hann: Vec<f64> = (0..LEN).map(|m| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * m as f64 / (LEN - 1) as f64).cos()).collect();
+    let hann: Vec<f64> =
+        (0..LEN).map(|m| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * m as f64 / (LEN - 1) as f64).cos()).collect();
     let kernels: Vec<Vec<(i64, i64, f64)>> = (0..7)
         .map(|f| {
             let slope = 2f64.powf(-1.0 + 2.0 * f as f64 / 6.0);
@@ -348,7 +361,7 @@ fn path_enhance(r: &[f64], n: usize) -> Vec<f64> {
         })
         .collect();
     let links: Vec<(usize, usize, f64)> =
-        (0..n).flat_map(|i| (0..n).filter_map(move |j| Some((i, j)))).filter_map(|(i, j)| (r[i * n + j] > 0.0).then(|| (i, j, r[i * n + j]))).collect();
+        (0..n).flat_map(|i| (0..n).map(move |j| (i, j, r[i * n + j]))).filter(|&(_, _, v)| v > 0.0).collect();
     let smoothed: Vec<Vec<f64>> = kernels
         .par_iter()
         .map(|kern| {
@@ -403,7 +416,8 @@ fn kmeans(x: &[f64], n: usize, d: usize, k: usize) -> Vec<usize> {
     for _ in 0..10 {
         let mut centres: Vec<Vec<f64>> = vec![row((rand() * n as f64) as usize % n).to_vec()];
         while centres.len() < k {
-            let d2: Vec<f64> = (0..n).map(|i| centres.iter().map(|c| dist(row(i), c)).fold(f64::MAX, f64::min)).collect();
+            let d2: Vec<f64> =
+                (0..n).map(|i| centres.iter().map(|c| dist(row(i), c)).fold(f64::MAX, f64::min)).collect();
             let total: f64 = d2.iter().sum();
             let mut pick = rand() * total;
             let mut chosen = n - 1;
@@ -419,10 +433,11 @@ fn kmeans(x: &[f64], n: usize, d: usize, k: usize) -> Vec<usize> {
         let mut labels = vec![0usize; n];
         for _ in 0..300 {
             let mut changed = false;
-            for i in 0..n {
-                let l = (0..k).min_by(|&a, &b| dist(row(i), &centres[a]).total_cmp(&dist(row(i), &centres[b]))).unwrap();
-                if l != labels[i] {
-                    labels[i] = l;
+            for (i, label) in labels.iter_mut().enumerate() {
+                let l =
+                    (0..k).min_by(|&a, &b| dist(row(i), &centres[a]).total_cmp(&dist(row(i), &centres[b]))).unwrap();
+                if l != *label {
+                    *label = l;
                     changed = true;
                 }
             }
@@ -485,7 +500,9 @@ fn novelty_bounds(both: &Rows) -> Vec<usize> {
     let top = nov.iter().cloned().fold(0.0, f64::max) + 1e-9;
     nov.iter_mut().for_each(|v| *v /= top);
     let thr = median_filter(&nov, size + 1);
-    let mut peaks: Vec<usize> = (1..n.saturating_sub(1)).filter(|&i| nov[i] >= nov[i - 1] && nov[i] > nov[i + 1] && nov[i] > thr[i] + 0.05).collect();
+    let mut peaks: Vec<usize> = (1..n.saturating_sub(1))
+        .filter(|&i| nov[i] >= nov[i - 1] && nov[i] > nov[i + 1] && nov[i] > thr[i] + 0.05)
+        .collect();
     peaks.sort_by(|&a, &b| nov[b].total_cmp(&nov[a]));
     let mut chosen: Vec<usize> = Vec::new();
     for p in peaks {
@@ -499,7 +516,8 @@ fn novelty_bounds(both: &Rows) -> Vec<usize> {
 
 /// Each part (between boundaries) gets its commonest cluster.
 fn majority(bounds: &[usize], labels: &[usize]) -> Vec<usize> {
-    let edges: Vec<usize> = std::iter::once(0).chain(bounds.iter().copied()).chain(std::iter::once(labels.len())).collect();
+    let edges: Vec<usize> =
+        std::iter::once(0).chain(bounds.iter().copied()).chain(std::iter::once(labels.len())).collect();
     let mut out = labels.to_vec();
     for w in edges.windows(2) {
         let mut count = [0usize; KINDS];

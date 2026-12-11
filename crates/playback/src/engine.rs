@@ -360,7 +360,11 @@ impl Engine {
                 self.wrapped = true;
                 self.shared.passes.fetch_add(1, Relaxed);
             }
-            let (mut l, mut r) = if gap && self.read >= b && self.heard <= b { (0.0, 0.0) } else { self.mix(tracks, self.read, Some(&g)) };
+            let (mut l, mut r) = if gap && self.read >= b && self.heard <= b {
+                (0.0, 0.0)
+            } else {
+                self.mix(tracks, self.read, Some(&g))
+            };
             if let Some((tail, left)) = self.xfade {
                 let w = left as f32 / xf_len as f32;
                 let (tl, tr) = self.mix(tracks, tail, Some(&g));

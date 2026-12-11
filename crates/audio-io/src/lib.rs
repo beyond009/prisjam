@@ -63,11 +63,8 @@ pub fn decode(path: &Path) -> Result<Audio> {
         .format(&hint, mss, &fmt_opts, &MetadataOptions::default())
         .with_context(|| format!("unsupported or corrupt audio file {}", path.display()))?;
     let mut format = probed.format;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .context("file has no audio track")?;
+    let track =
+        format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).context("file has no audio track")?;
     let track_id = track.id;
     let mut sample_rate = track.codec_params.sample_rate;
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
@@ -197,9 +194,8 @@ pub fn write_flac(path: &Path, channels: &[Vec<f32>], sample_rate: u32, headroom
             inter.push((c[i] * scale).round().clamp(-32768.0, 32767.0) as i32);
         }
     }
-    let config = flacenc::config::Encoder::default()
-        .into_verified()
-        .map_err(|e| anyhow::anyhow!("flac config: {e:?}"))?;
+    let config =
+        flacenc::config::Encoder::default().into_verified().map_err(|e| anyhow::anyhow!("flac config: {e:?}"))?;
     let source = flacenc::source::MemSource::from_samples(&inter, ch, 16, sample_rate as usize);
     let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
         .map_err(|e| anyhow::anyhow!("flac encode {}: {e:?}", path.display()))?;
@@ -290,7 +286,12 @@ mod tests {
         let a = read_flac(&p, 0.5).unwrap();
         assert_eq!(a.sample_rate, 44_100);
         assert_eq!(a.channels[0].len(), l.len());
-        let err = a.channels[0].iter().zip(&l).chain(a.channels[1].iter().zip(&r)).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+        let err = a.channels[0]
+            .iter()
+            .zip(&l)
+            .chain(a.channels[1].iter().zip(&r))
+            .map(|(x, y)| (x - y).abs())
+            .fold(0f32, f32::max);
         // one 16-bit step at -6 dB headroom is 2/32768
         assert!(err <= 1.01 / 16384.0, "max error {err}");
         std::fs::remove_dir_all(dir).ok();

@@ -295,8 +295,8 @@ fn main() -> Result<()> {
             let mut rest = mix.clone();
             for s in &stems {
                 audio_io::write_wav(&out.join(format!("{}.wav", s.name)), &s.channels, 44_100)?;
-                for c in 0..2 {
-                    rest[c].iter_mut().zip(&s.channels[c]).for_each(|(r, x)| *r -= x);
+                for (rc, sc) in rest.iter_mut().zip(&s.channels) {
+                    rc.iter_mut().zip(sc).for_each(|(r, x)| *r -= x);
                 }
             }
             audio_io::write_wav(&out.join("rest.wav"), &rest, 44_100)?;

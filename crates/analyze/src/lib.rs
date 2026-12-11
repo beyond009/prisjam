@@ -4,18 +4,18 @@
 pub mod beats;
 pub mod chords;
 pub mod cqt;
-pub mod sections;
 pub mod key;
 mod mel;
+pub mod sections;
 
 use anyhow::Result;
 use std::path::Path;
 
 pub use beats::{BeatMeta, BeatTracker, Logits};
 pub use chords::{ChordRecognizer, ChordSpan};
-pub use sections::{find_sections, Part};
 pub use key::{key_name, rank_keys, Chroma, KeyScore};
 pub use mel::LogMel;
+pub use sections::{find_sections, Part};
 
 /// Bump when the stored result changes meaning, so old analyses are redone.
 pub const VERSION: u32 = 1;

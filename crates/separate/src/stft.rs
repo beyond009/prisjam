@@ -10,7 +10,13 @@ pub fn reflect_pad(x: &[f32], left: usize, right: usize) -> Vec<f32> {
     let n = x.len() as isize;
     (-(left as isize)..n + right as isize)
         .map(|i| {
-            let j = if i < 0 { -i } else if i >= n { 2 * (n - 1) - i } else { i };
+            let j = if i < 0 {
+                -i
+            } else if i >= n {
+                2 * (n - 1) - i
+            } else {
+                i
+            };
             x[j as usize]
         })
         .collect()
@@ -187,7 +193,8 @@ mod tests {
         let x: Vec<f32> = (0..len)
             .map(|i| {
                 let t = i as f32 / 44_100.0;
-                0.5 * (2.0 * std::f32::consts::PI * 220.0 * t).sin() + 0.2 * (2.0 * std::f32::consts::PI * 3_000.0 * t).cos()
+                0.5 * (2.0 * std::f32::consts::PI * 220.0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 3_000.0 * t).cos()
             })
             .collect();
         let spec = stft.spec(&x);

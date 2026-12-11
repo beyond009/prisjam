@@ -81,10 +81,11 @@ impl BeatTracker {
             let left = (-start).max(0) as usize;
             let right = (start + cs - ti).clamp(0, b) as usize;
             let len = left + (hi - lo) + right; // == chunk, except for pieces shorter than one chunk
-            // the export has a fixed length: zero-pad short pieces (log-mel 0 is silence)
+                                                // the export has a fixed length: zero-pad short pieces (log-mel 0 is silence)
             let mut x = vec![0f32; chunk * nm];
             x[left * nm..(left + hi - lo) * nm].copy_from_slice(&mel[lo * nm..hi * nm]);
-            let out = self.session.run(infer::ort::inputs!["spect" => Tensor::from_array(([1usize, chunk, nm], x))?])?;
+            let out =
+                self.session.run(infer::ort::inputs!["spect" => Tensor::from_array(([1usize, chunk, nm], x))?])?;
             let (_, pb) = out["beat"].try_extract_tensor::<f32>()?;
             let (_, pd) = out["downbeat"].try_extract_tensor::<f32>()?;
             // aggregate_prediction: drop `border` frames at both ends of the chunk; earlier chunks win
@@ -121,11 +122,14 @@ pub fn postprocess(l: &Logits, fps: f64) -> (Vec<f64>, Vec<f64>) {
         .map(|f| f / fps)
         .map(|d| {
             // nearest beat; the first one on ties, like np.argmin
-            beats.iter().copied().fold(None::<f64>, |best, b| match best {
-                Some(x) if (x - d).abs() <= (b - d).abs() => Some(x),
-                _ => Some(b),
-            })
-            .unwrap_or(d)
+            beats
+                .iter()
+                .copied()
+                .fold(None::<f64>, |best, b| match best {
+                    Some(x) if (x - d).abs() <= (b - d).abs() => Some(x),
+                    _ => Some(b),
+                })
+                .unwrap_or(d)
         })
         .collect();
     downbeats.sort_by(f64::total_cmp);

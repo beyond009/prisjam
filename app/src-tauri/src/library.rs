@@ -79,7 +79,7 @@ impl Library {
                 }
             }
         }
-        tracks.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+        tracks.sort_by_key(|t| std::cmp::Reverse(t.added_at));
         Ok(tracks)
     }
 
@@ -190,7 +190,12 @@ impl Library {
         let dir = self.dir(id)?.join("stems");
         std::fs::create_dir_all(&dir)?;
         par_map(stems, |s| {
-            audio_io::write_flac(&dir.join(format!("{}.flac", s.name)), &s.channels, separate::SAMPLE_RATE, STEM_HEADROOM)?;
+            audio_io::write_flac(
+                &dir.join(format!("{}.flac", s.name)),
+                &s.channels,
+                separate::SAMPLE_RATE,
+                STEM_HEADROOM,
+            )?;
             remove_if_exists(&dir.join(format!("{}.wav", s.name)))
         })?;
         let mut t = self.get(id)?;
@@ -225,7 +230,12 @@ impl Library {
     pub fn add_stems(&self, id: &str, after: &str, stems: &[separate::Stem]) -> Result<Track> {
         let dir = self.dir(id)?.join("stems");
         par_map(stems, |s| {
-            audio_io::write_flac(&dir.join(format!("{}.flac", s.name)), &s.channels, separate::SAMPLE_RATE, STEM_HEADROOM)
+            audio_io::write_flac(
+                &dir.join(format!("{}.flac", s.name)),
+                &s.channels,
+                separate::SAMPLE_RATE,
+                STEM_HEADROOM,
+            )
         })?;
         let mut t = self.get(id)?;
         t.stems.retain(|n| !stems.iter().any(|s| &s.name == n));
@@ -239,7 +249,10 @@ impl Library {
 
     /// One stem of a separated song, stereo at 44.1 kHz.
     pub fn read_stem(&self, id: &str, name: &str) -> Result<[Vec<f32>; 2]> {
-        anyhow::ensure!(self.get(id)?.stems.iter().any(|n| n == name), "this song has no {name} stem; split it into stems first");
+        anyhow::ensure!(
+            self.get(id)?.stems.iter().any(|n| n == name),
+            "this song has no {name} stem; split it into stems first"
+        );
         read_stem(&self.dir(id)?.join("stems"), name)?.into_stereo()
     }
 
@@ -264,7 +277,8 @@ impl Library {
         let mut freed = 0u64;
         for entry in std::fs::read_dir(&self.root)? {
             let dir = entry?.path();
-            let Ok(t) = serde_json::from_str::<Track>(&std::fs::read_to_string(dir.join("track.json")).unwrap_or_default())
+            let Ok(t) =
+                serde_json::from_str::<Track>(&std::fs::read_to_string(dir.join("track.json")).unwrap_or_default())
             else {
                 continue;
             };
@@ -272,7 +286,11 @@ impl Library {
 
             let stems = dir.join("stems");
             let wavs: Vec<PathBuf> = std::fs::read_dir(&stems)
-                .map(|it| it.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "wav")).collect())
+                .map(|it| {
+                    it.filter_map(|e| e.ok().map(|e| e.path()))
+                        .filter(|p| p.extension().is_some_and(|x| x == "wav"))
+                        .collect()
+                })
                 .unwrap_or_default();
             par_map(&wavs, |wav| {
                 let a = audio_io::read_wav(wav)?;
@@ -287,7 +305,8 @@ impl Library {
                     // keep the original file if it is still there and still the same audio
                     let original = Path::new(&t.source_path);
                     let same = original.is_file()
-                        && audio_io::load_stereo(original, separate::SAMPLE_RATE).is_ok_and(|o| o[0].len() == mix.frames());
+                        && audio_io::load_stereo(original, separate::SAMPLE_RATE)
+                            .is_ok_and(|o| o[0].len() == mix.frames());
                     if same {
                         copy_source(original, &dir)?;
                     } else {
@@ -312,16 +331,22 @@ fn read_stem(dir: &Path, name: &str) -> Result<audio_io::Audio> {
         audio_io::read_flac(&flac, STEM_HEADROOM)
     } else {
         // the background conversion may swap the wav for a flac between our check and the read
-        audio_io::read_wav(&dir.join(format!("{name}.wav")))
-            .or_else(|e| if flac.exists() { audio_io::read_flac(&flac, STEM_HEADROOM) } else { Err(e) })
+        audio_io::read_wav(&dir.join(format!("{name}.wav"))).or_else(|e| {
+            if flac.exists() {
+                audio_io::read_flac(&flac, STEM_HEADROOM)
+            } else {
+                Err(e)
+            }
+        })
     }
 }
 
 /// `source.<ext>` in a track folder, if present.
 fn find_source(dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok().map(|e| e.path())).find(|p| {
-        p.file_stem().is_some_and(|s| s == "source") && p.extension().is_some_and(|x| x != "part")
-    })
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.file_stem().is_some_and(|s| s == "source") && p.extension().is_some_and(|x| x != "part"))
 }
 
 fn copy_source(original: &Path, dir: &Path) -> Result<()> {

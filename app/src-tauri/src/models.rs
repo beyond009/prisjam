@@ -85,7 +85,9 @@ pub enum Source {
     /// hf-mirror.com only.
     Mirror,
     /// The user's own server: files are fetched as `{url}/{file name}`.
-    Custom { url: String },
+    Custom {
+        url: String,
+    },
 }
 
 fn mirror_of(b: &str) -> String {
@@ -109,7 +111,11 @@ fn bases(source: &Source) -> Result<Vec<String>> {
         Source::Mirror => vec![mirror_of(&b)],
         _ => {
             let m = mirror_of(&b);
-            if m == b { vec![b] } else { vec![b, m] }
+            if m == b {
+                vec![b]
+            } else {
+                vec![b, m]
+            }
         }
     })
 }
@@ -136,9 +142,19 @@ pub fn status(dir: &Path) -> Vec<ModelStatus> {
 
 /// Downloads every file of a model, checking each against its SHA-256 before it takes its place.
 /// `progress(done, total)` in bytes.
-pub fn download(dir: &Path, id: &str, source: &Source, mut progress: impl FnMut(u64, u64), cancel: &AtomicBool) -> Result<()> {
+pub fn download(
+    dir: &Path,
+    id: &str,
+    source: &Source,
+    mut progress: impl FnMut(u64, u64),
+    cancel: &AtomicBool,
+) -> Result<()> {
     let e = entry(id)?;
-    ensure!(e.shareable, "{} can't be downloaded: its licence doesn't allow sharing it. Add it from a file instead.", e.title);
+    ensure!(
+        e.shareable,
+        "{} can't be downloaded: its licence doesn't allow sharing it. Add it from a file instead.",
+        e.title
+    );
     let bases = bases(source)?;
     std::fs::create_dir_all(dir)?;
     let agent = ureq::Agent::new_with_config(
@@ -223,7 +239,8 @@ pub fn import(dir: &Path, id: &str, onnx: &Path) -> Result<()> {
     ensure!(onnx.extension().is_some_and(|x| x == "onnx"), "choose the model's .onnx file");
     let meta = onnx.with_extension("json");
     ensure!(meta.is_file(), "{} must be next to the model: the export script writes both", meta.display());
-    let m: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta)?).context("the .json next to the model is not valid")?;
+    let m: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&meta)?).context("the .json next to the model is not valid")?;
     ensure!(m.get("sample_rate").is_some(), "{} doesn't look like a Prisjam model description", meta.display());
     std::fs::create_dir_all(dir)?;
     for f in &e.files {
