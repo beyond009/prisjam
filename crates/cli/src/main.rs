@@ -484,6 +484,14 @@ fn main() -> Result<()> {
             let key = analyze::estimate_key(&key_audio, sr, if opts.contains_key("drums") { "stems" } else { "mix" });
             eprintln!("key in {:.2?}", t.elapsed());
             println!("tempo: {:?} BPM, beats per bar: {:?}", analyze::tempo(&beats), analyze::beats_per_bar(&beats, &downbeats));
+            let (sb, sd) = analyze::beats::steady(&beats, &downbeats);
+            println!(
+                "steady (as the app): {} beats, {} downbeats, {:?} BPM, beats per bar: {:?}",
+                sb.len(),
+                sd.len(),
+                analyze::tempo(&sb),
+                analyze::beats_per_bar(&sb, &sd)
+            );
             if let Some(k) = &key {
                 let others: Vec<String> = k.candidates[1..].iter().map(|c| format!("{} {:.3}", c.name(), c.score)).collect();
                 println!("key: {} (score {:.3}, margin {:.3}, tuning {:+.0} cents; then {})", k.name, k.candidates[0].score, k.margin, k.tuning_cents, others.join(", "));
@@ -495,7 +503,7 @@ fn main() -> Result<()> {
                 std::fs::write(dir.join("mel.f32"), raw(&mel))?;
                 std::fs::write(dir.join("beat.f32"), raw(&l.beat))?;
                 std::fs::write(dir.join("downbeat.f32"), raw(&l.downbeat))?;
-                std::fs::write(dir.join("beats.json"), serde_json::to_string(&serde_json::json!({"beats": beats, "downbeats": downbeats}))?)?;
+                std::fs::write(dir.join("beats.json"), serde_json::to_string(&serde_json::json!({"beats": beats, "downbeats": downbeats, "steadyBeats": sb, "steadyDownbeats": sd}))?)?;
                 eprintln!("wrote {}", dir.display());
             }
         }

@@ -137,6 +137,51 @@ pub fn postprocess(l: &Logits, fps: f64) -> (Vec<f64>, Vec<f64>) {
     (beats, downbeats)
 }
 
+/// Beats at one metrical level throughout. The model sometimes follows a fast song at half speed
+/// for a while (a beat every other beat) or doubles up in a fill; `postprocess` keeps whatever it
+/// says. Taking the median interval as the song's beat: beats closer than 0.6 of it to the last
+/// one kept are dropped, gaps of 2 to 4 beats (each within 15%) are filled evenly, and bars that
+/// now hold a whole number of bars of the usual length are split.
+pub fn steady(beats: &[f64], downbeats: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let Some(bpm) = crate::tempo(beats) else { return (beats.to_vec(), downbeats.to_vec()) };
+    let p = 60.0 / bpm;
+    let mut out: Vec<f64> = Vec::with_capacity(beats.len());
+    for &b in beats {
+        match out.last() {
+            Some(&last) if b - last < 0.6 * p => {}
+            Some(&last) => {
+                let gap = b - last;
+                let k = (gap / p).round();
+                if (2.0..=4.0).contains(&k) && (gap / k - p).abs() <= 0.15 * p {
+                    out.extend((1..k as usize).map(|i| last + gap * i as f64 / k));
+                }
+                out.push(b);
+            }
+            None => out.push(b),
+        }
+    }
+    // each downbeat on the nearest beat kept
+    let near = |d: f64| out.iter().copied().min_by(|a, b| (a - d).abs().total_cmp(&(b - d).abs())).unwrap_or(d);
+    let mut down: Vec<f64> = downbeats.iter().map(|&d| near(d)).collect();
+    down.dedup();
+    if let Some(n) = crate::beats_per_bar(&out, &down) {
+        let n = n as usize;
+        let idx = |t: f64| out.partition_point(|&b| b < t - 1e-6);
+        let mut split = Vec::with_capacity(down.len());
+        for (i, &d) in down.iter().enumerate() {
+            split.push(d);
+            if let Some(&next) = down.get(i + 1) {
+                let (a, z) = (idx(d), idx(next));
+                if z - a > n && (z - a) % n == 0 {
+                    split.extend((a + n..z).step_by(n).map(|j| out[j]));
+                }
+            }
+        }
+        down = split;
+    }
+    (out, down)
+}
+
 /// Frames that are the maximum within ±3 frames and above 0 (probability 0.5).
 fn peaks(x: &[f32]) -> Vec<usize> {
     (0..x.len())
@@ -178,6 +223,22 @@ mod tests {
         assert_eq!(dedup(&[10, 11, 12, 20]), vec![10.5, 12.0, 20.0]);
         assert_eq!(dedup(&[10, 11, 11]), vec![10.0 + 2.0 / 3.0]);
         assert_eq!(dedup(&[]), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn steady_keeps_one_level() {
+        // 0.25 s beats, 4 to a bar; from 4 s to 8 s at half speed (bars still 4 beats of the model,
+        // so 2 s long), and a fill of 0.1 s doubles at 10 s
+        let mut beats: Vec<f64> = (0..16).map(|i| i as f64 * 0.25).collect();
+        beats.extend((0..8).map(|i| 4.0 + i as f64 * 0.5));
+        beats.extend((0..8).map(|i| 8.0 + i as f64 * 0.25));
+        beats.extend([10.0, 10.1, 10.25, 10.35, 10.5]);
+        beats.extend((0..14).map(|i| 10.75 + i as f64 * 0.25));
+        let downbeats: Vec<f64> = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0].to_vec();
+        let (b, d) = steady(&beats, &downbeats);
+        let want: Vec<f64> = (0..57).map(|i| i as f64 * 0.25).collect();
+        assert_eq!(b, want);
+        assert_eq!(d, (0..14).map(|i| i as f64).collect::<Vec<_>>());
     }
 
     #[test]

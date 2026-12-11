@@ -23,7 +23,7 @@ pub use sections::{find_sections, Part};
 pub use tab::{FretCost, Grid, Instrument, Tab, TabNote, Tuning};
 
 /// Bump when the stored result changes meaning, so old analyses are redone.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,6 +124,7 @@ impl Analyzer {
         let sr = self.tracker.meta().sample_rate;
         let mono = mono_at(mix, rate, sr)?;
         let (_, beats, downbeats) = self.tracker.track(&mono)?;
+        let (beats, downbeats) = beats::steady(&beats, &downbeats);
         let key = match pitched {
             Some(p) => estimate_key(&mono_at(p, rate, sr)?, sr, "stems"),
             None => estimate_key(&mono, sr, "mix"),
