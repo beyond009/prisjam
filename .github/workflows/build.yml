@@ -100,10 +100,20 @@ jobs:
             song.wav
             smoke/
 
+      # The exe imports DirectML.dll, so the installer must ship it. ort leaves it in target/release
+      # as a link into its download cache; tauri-build copies resources to target/release too, so
+      # the resource must come from elsewhere (a resource inside target/release is copied onto
+      # itself and fails with "file in use"). Only the installer build sees this config.
       - name: Build the installers (Windows)
         if: runner.os == 'Windows'
         working-directory: app
-        run: pnpm tauri build
+        shell: bash
+        run: |
+          mkdir -p src-tauri/dlls
+          cp -L ../target/release/DirectML.dll src-tauri/dlls/DirectML.dll
+          rm ../target/release/DirectML.dll
+          cp src-tauri/dlls/DirectML.dll ../target/release/DirectML.dll
+          pnpm tauri build --config src-tauri/tauri.bundle.windows.json
 
       # The exe imports DLLs (onnxruntime, DirectML) that must ship in the installer: a missing one
       # only shows when the installed app starts, as exit code 0xC0000135.

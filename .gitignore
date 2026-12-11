@@ -9,3 +9,6 @@ __pycache__/
 node_modules/
 app/dist/
 app/dist-mock/
+
+# DirectML.dll staged for the Windows installer (see build.yml)
+app/src-tauri/dlls/
