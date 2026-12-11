@@ -506,6 +506,59 @@ fn notes_export_midi(state: State<'_, AppState>, id: String, stem: String, path:
     analyze::notes::write_midi(Path::new(&path), &notes, bpm, program).map_err(err)
 }
 
+/// Stems written as tablature, and their name in a Guitar Pro file.
+fn tab_settings(stem: &str) -> Option<(analyze::Instrument, &'static str, u8)> {
+    match stem {
+        "guitar" => Some((analyze::Instrument::Guitar, "Guitar", 27)),
+        "guitar-lead" => Some((analyze::Instrument::Guitar, "Lead guitar", 27)),
+        "guitar-rhythm" => Some((analyze::Instrument::Guitar, "Rhythm guitar", 27)),
+        "bass" => Some((analyze::Instrument::Bass, "Bass", 33)),
+        _ => None,
+    }
+}
+
+/// A stem's saved notes as tablature on the song's beat grid.
+fn stem_tab(state: &AppState, id: &str, stem: &str) -> Result<(analyze::Grid, analyze::Tab)> {
+    let (instrument, _, _) = tab_settings(stem).with_context(|| format!("no tablature for the {stem} stem"))?;
+    let notes = state.library.notes(id)?.and_then(|mut n| n.stems.remove(stem));
+    let notes = notes.with_context(|| format!("no notes for the {stem} stem yet"))?.notes;
+    let a = state.library.analysis(id)?.context("the beats haven't been found yet")?;
+    let until = notes.iter().map(|n| n.end).fold(0.0, f64::max);
+    let grid = analyze::Grid::new(&a.beats, &a.downbeats, a.beats_per_bar, until);
+    let tuning = analyze::Tuning::choose(&notes, instrument);
+    let tab = analyze::Tab::new(&notes, &grid, instrument, tuning);
+    Ok((grid, tab))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StemTab {
+    tuning: analyze::Tuning,
+    notes: Vec<analyze::TabNote>,
+}
+
+/// Tablature of a guitar or bass stem for drawing: each note on the beat grid with its string and fret.
+#[tauri::command]
+fn notes_tab(state: State<'_, AppState>, id: String, stem: String) -> CmdResult<StemTab> {
+    let (grid, tab) = stem_tab(&state, &id, &stem).map_err(err)?;
+    Ok(StemTab { notes: tab.notes(&grid), tuning: tab.tuning })
+}
+
+/// Writes a guitar or bass stem's tablature as a Guitar Pro 5 file.
+#[tauri::command]
+fn notes_export_gp5(state: State<'_, AppState>, id: String, stem: String, path: String) -> CmdResult<()> {
+    let (grid, tab) = stem_tab(&state, &id, &stem).map_err(err)?;
+    let (_, name, program) = tab_settings(&stem).unwrap();
+    let title = state.library.get(&id).map(|t| t.title).unwrap_or_default();
+    let song = analyze::gp5::Song {
+        title: &title,
+        artist: "",
+        grid: &grid,
+        tracks: vec![analyze::gp5::Track { name, tab: &tab, program }],
+    };
+    analyze::gp5::write(Path::new(&path), &song).map_err(err)
+}
+
 /// The saved analysis, if there is a current one.
 #[tauri::command]
 fn analysis_get(state: State<'_, AppState>, id: String) -> CmdResult<Option<analyze::Analysis>> {
@@ -931,6 +984,8 @@ pub fn run() {
             chords_set,
             analyze_notes,
             notes_export_midi,
+            notes_tab,
+            notes_export_gp5,
             find_sections,
             player_load,
             player_play,

@@ -25,6 +25,9 @@ passage, slow it down or change its pitch without leaving the app. Nothing is up
   signature.
 - **Chords.** A chord row aligned to the bars. Click a chord to correct it. Chords follow the pitch
   shift and a per-song capo.
+- **Notes and tablature.** Writes out the notes of the guitar, bass and piano stems (Basic Pitch) as
+  a piano roll in their lane; guitar and bass also as tablature, with a string and fret for each
+  note. Save them as MIDI or as a Guitar Pro 5 file.
 - **Sections.** Finds the parts of the song that repeat and labels them (Part A, Part B and so on).
   Click one to jump there, double-click to loop it; rename, add and move them as you like.
 - **Practice.** A-B loops, speed and pitch, a count-in, and keyboard shortcuts. A MIDI foot pedal or
@@ -32,7 +35,7 @@ passage, slow it down or change its pitch without leaving the app. Nothing is up
 - **Your choice of appearance and language.** Light, dark or following the system; English or
   Chinese.
 
-Planned: MIDI and Guitar Pro export, gradual speed-up on loops, a metronome that follows the song,
+Planned: gradual speed-up on loops, a metronome that follows the song,
 score follow, a tuner.
 
 ## Status

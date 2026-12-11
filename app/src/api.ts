@@ -18,6 +18,11 @@ export type Track = {
 export type Note = { start: number; end: number; pitch: number; amplitude: number };
 /** Notes per stem (guitar, bass, piano), from Basic Pitch. */
 export type SongNotes = { model: string; stems: Record<string, { stamp: string; notes: Note[] }> };
+/** A guitar or bass stem as tablature: strings from the highest, notes on the beat grid. */
+export type StemTab = {
+  tuning: { name: string; strings: number[]; frets: number };
+  notes: { start: number; end: number; string: number; fret: number }[];
+};
 
 /** peaks: per stem, `peakRate` values per second of audio, 0..255 on one scale across stems. */
 /** Where models are downloaded from (Settings → Models). */
@@ -120,6 +125,8 @@ export const api = {
   /** Saved notes, transcribing any stem that is new or was split again (about 1 s per stem). */
   analyzeNotes: (id: string) => invoke<SongNotes>("analyze_notes", { id }),
   exportMidi: (id: string, stem: string, path: string) => invoke<void>("notes_export_midi", { id, stem, path }),
+  notesTab: (id: string, stem: string) => invoke<StemTab>("notes_tab", { id, stem }),
+  exportGp5: (id: string, stem: string, path: string) => invoke<void>("notes_export_gp5", { id, stem, path }),
   prefsGet: (id: string) => invoke<Prefs>("prefs_get", { id }),
   prefsSet: (id: string, prefs: Prefs) => invoke<void>("prefs_set", { id, prefs }),
   models: () => invoke<ModelStatus[]>("models_list"),

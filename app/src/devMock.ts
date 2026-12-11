@@ -87,10 +87,30 @@ export function installDevMock() {
     model("guitar_becruily", "Better guitar", 51, { shareable: false, upstream: true, purpose: "Redoes the guitar with a model trained only on guitar: cleaner, fuller guitar.", author: "becruily (Mel-Band RoFormer)", license: "Free for non-commercial use (the author's comment); no licence file" }),
     model("guitar_lead", "Lead and rhythm guitar", 337, { shareable: false, upstream: true, purpose: "Splits the guitar into lead and rhythm parts.", author: "listra92 (Mel-Band RoFormer)", license: "OpenRAIL++ (as the author's Hugging Face repository states)" }),
     model("chords_lvc", "Chords", 9, { installed: true, purpose: "Works out the chords, including sevenths, suspended chords and inversions.", author: "Jiang, Chen, Li, Xia / Music X Lab (Large-Vocabulary Chord Recognition)", license: "MIT (code and the weights published in the repository)" }),
-    model("basic_pitch", "Note finder", 0.23, { installed: true, purpose: "Writes out the notes of the guitar, bass and piano stems: shown as a piano roll, saved as MIDI.", author: "Bittner et al. / Spotify (Basic Pitch)", license: "Apache-2.0 (code and model)" }),
+    model("basic_pitch", "Note finder", 0.23, { installed: true, purpose: "Writes out the notes of the guitar, bass and piano stems: shown as a piano roll or tablature, saved as MIDI or Guitar Pro.", author: "Bittner et al. / Spotify (Basic Pitch)", license: "Apache-2.0 (code and model)" }),
     model("beat_this", "Beats and key", 88, { installed: true, purpose: "Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.", author: "Foscarin, Schlüter, Widmer / JKU Linz (Beat This!)", license: "MIT (code and published weights)" }),
   ];
   const cancelled = new Set<string>();
+  // made-up notes: a bar each of E, C, G, D, bass on the beat, guitar alternating notes and chords
+  const mockNotes = (id: unknown) => {
+    const tr = tracks.find((x) => x.id === id)!;
+    const beat = 60 / 96;
+    const roots = [40, 36, 43, 38]; // E C G D, a bar each
+    const make = (fn: (bar: number, b: number, root: number) => number[], len: number) => {
+      const notes: { start: number; end: number; pitch: number; amplitude: number }[] = [];
+      for (let t = 0.42, i = 0; t < tr.duration - 1; t += beat, i++) {
+        const bar = Math.floor(i / 4);
+        for (const p of fn(bar, i % 4, roots[bar % 4]))
+          notes.push({ start: t, end: t + beat * len, pitch: p, amplitude: 0.35 + 0.4 * ((i * 7) % 5) / 5 });
+      }
+      return { stamp: "mock", notes };
+    };
+    const stems: Record<string, ReturnType<typeof make>> = {};
+    if (tr.stems.includes("bass")) stems.bass = make((_, b, r) => [r - 12 + (b === 3 ? 7 : 0)], 0.85);
+    if (tr.stems.includes("guitar")) stems.guitar = make((_, b, r) => (b % 2 ? [r + 12, r + 19, r + 24] : [r + 7 + 12 * (b % 3)]), 0.45);
+    if (tr.stems.includes("piano")) stems.piano = make((_, b, r) => (b === 0 ? [r + 24, r + 28, r + 31] : []), 3.6);
+    return { model: "basic_pitch/1", stems };
+  };
   mockIPC((cmd, args) => {
     const a = args as Record<string, unknown>;
     switch (cmd) {
@@ -133,29 +153,30 @@ export function installDevMock() {
           }, 1200),
         );
       case "analyze_notes":
-        return new Promise((ok) =>
-          setTimeout(() => {
-            const tr = tracks.find((x) => x.id === a.id)!;
-            const beat = 60 / 96;
-            const roots = [40, 36, 43, 38]; // E C G D, a bar each
-            const make = (fn: (bar: number, b: number, root: number) => number[], len: number) => {
-              const notes: { start: number; end: number; pitch: number; amplitude: number }[] = [];
-              for (let t = 0.42, i = 0; t < tr.duration - 1; t += beat, i++) {
-                const bar = Math.floor(i / 4);
-                for (const p of fn(bar, i % 4, roots[bar % 4]))
-                  notes.push({ start: t, end: t + beat * len, pitch: p, amplitude: 0.35 + 0.4 * ((i * 7) % 5) / 5 });
-              }
-              return { stamp: "mock", notes };
-            };
-            const stems: Record<string, ReturnType<typeof make>> = {};
-            if (tr.stems.includes("bass")) stems.bass = make((_, b, r) => [r - 12 + (b === 3 ? 7 : 0)], 0.85);
-            if (tr.stems.includes("guitar")) stems.guitar = make((_, b, r) => (b % 2 ? [r + 12, r + 19, r + 24] : [r + 7 + 12 * (b % 3)]), 0.45);
-            if (tr.stems.includes("piano")) stems.piano = make((_, b, r) => (b === 0 ? [r + 24, r + 28, r + 31] : []), 3.6);
-            ok({ model: "basic_pitch/1", stems });
-          }, 900),
-        );
+        return new Promise((ok) => setTimeout(() => ok(mockNotes(a.id)), 900));
       case "notes_export_midi":
+      case "notes_export_gp5":
         return null;
+      case "notes_tab": {
+        // the mock notes on the lowest frets that fit, a string each (the real one is in Rust)
+        const all = mockNotes(a.id);
+        const strings = a.stem === "bass" ? [43, 38, 33, 28] : [64, 59, 55, 50, 45, 40];
+        const notes: { start: number; end: number; string: number; fret: number }[] = [];
+        const used = new Map<number, Set<number>>();
+        for (const n of all.stems[a.stem as string]?.notes ?? []) {
+          const taken = used.get(n.start) ?? new Set<number>();
+          used.set(n.start, taken);
+          let best = -1;
+          strings.forEach((open, i) => {
+            const fret = n.pitch - open;
+            if (fret >= 0 && fret <= 22 && !taken.has(i + 1) && (best < 0 || fret < n.pitch - strings[best - 1])) best = i + 1;
+          });
+          if (best < 0) continue;
+          taken.add(best);
+          notes.push({ start: n.start, end: n.end, string: best, fret: n.pitch - strings[best - 1] });
+        }
+        return { tuning: { name: "Standard", strings, frets: 22 }, notes };
+      }
       case "chords_set":
         savedChords.set(a.id as string, { model: "chords_lvc", edited: true, spans: a.spans });
         return null;

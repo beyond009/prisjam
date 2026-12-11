@@ -1,11 +1,12 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { formatTick, type Analysis, type Loaded, type Note, type StemPref } from "./api";
+import { formatTick, type Analysis, type Loaded, type Note, type StemPref, type StemTab } from "./api";
 import { fmtPrecise } from "./PracticeBar";
 import { snap, type Loop, type Section } from "./practice";
 import { ChordsRow, type ChordsStatus } from "./Chords";
 import type { ChordSpan } from "./chordSymbols";
 import { SectionsRow } from "./Sections";
 import { NoteRoll, hasNotes } from "./Notes";
+import { TabRoll, hasTab } from "./Tab";
 import { t, useLang } from "./i18n";
 import { useThemeVersion } from "./theme";
 import { cssVar, tickStep, zoomAt, clampView, type View } from "./view";
@@ -73,8 +74,11 @@ type Props = {
     status: "working" | "ready" | "no-model" | "failed";
     /** Stems showing their notes instead of the waveform. */
     shown: string[];
+    /** Of those, the guitar and bass stems shown as tablature, and their tabs once worked out. */
+    tabShown: string[];
+    tabs: Record<string, StemTab>;
     onToggle: (stem: string) => void;
-    onExport: (stem: string) => void;
+    onExport: (stem: string, as: "midi" | "gp5") => void;
     onOpenModels: () => void;
   };
 };
@@ -248,6 +252,8 @@ export function Lanes(props: Props) {
           const nt = props.notes;
           const stemNotes = nt.byStem[name];
           const showNotes = !!stemNotes && nt.shown.includes(name);
+          const asTab = showNotes && hasTab(name) && nt.tabShown.includes(name);
+          const stemTab = asTab ? nt.tabs[name] : undefined;
           return (
             <div
               className={`lane${audible ? "" : " silent"}${showNotes ? " with-notes" : ""}`}
@@ -286,12 +292,20 @@ export function Lanes(props: Props) {
                     <button
                       className={`toggle notes${showNotes ? " on" : ""}${!stemNotes && nt.status === "working" ? " busy" : ""}`}
                       aria-pressed={showNotes}
-                      aria-label={showNotes ? t("Hide the notes of {label}", { label }) : t("Show the notes of {label}", { label })}
+                      aria-label={
+                        !showNotes
+                          ? t("Show the notes of {label}", { label })
+                          : hasTab(name) && !asTab
+                            ? t("Show the tablature of {label}", { label })
+                            : t("Hide the notes of {label}", { label })
+                      }
                       title={
                         stemNotes
-                          ? showNotes
-                            ? t("Show the waveform")
-                            : t("Show the notes")
+                          ? !showNotes
+                            ? t("Show the notes")
+                            : hasTab(name) && !asTab
+                              ? t("Show as tablature")
+                              : t("Show the waveform")
                           : nt.status === "no-model"
                             ? t("The note finder isn't installed. Click to add it in Settings.")
                             : nt.status === "failed"
@@ -318,8 +332,12 @@ export function Lanes(props: Props) {
                   onChange={(e) => onControl(i, { ...c, gain: Number(e.target.value) })}
                   onDoubleClick={() => onControl(i, { ...c, gain: 1 })}
                 />
-                {showNotes ? (
-                  <button className="link midi-export" title={t("Save these notes as a MIDI file")} onClick={() => nt.onExport(name)}>
+                {asTab ? (
+                  <button className="link midi-export" title={t("Save as a Guitar Pro file")} onClick={() => nt.onExport(name, "gp5")}>
+                    {t("GP5")}
+                  </button>
+                ) : showNotes ? (
+                  <button className="link midi-export" title={t("Save these notes as a MIDI file")} onClick={() => nt.onExport(name, "midi")}>
                     {t("MIDI")}
                   </button>
                 ) : (
@@ -328,7 +346,9 @@ export function Lanes(props: Props) {
               </div>
               <div className="wave-cell" {...scrub}>
                 {analysis && <BeatGrid analysis={analysis} view={view} width={width} />}
-                {showNotes ? (
+                {stemTab ? (
+                  <TabRoll tab={stemTab} view={view} position={position} color={color} dim={!audible} />
+                ) : showNotes ? (
                   <NoteRoll notes={stemNotes} view={view} position={position} color={color} dim={!audible} />
                 ) : (
                   <Wave

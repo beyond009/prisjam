@@ -47,7 +47,7 @@ MODELS = [
          license="MIT (code and the weights published in the repository)",
          license_url="https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition/blob/master/LICENSE"),
     dict(id="basic_pitch", title="Note finder", required=False, shareable=True,
-         purpose="Writes out the notes of the guitar, bass and piano stems: shown as a piano roll, saved as MIDI.",
+         purpose="Writes out the notes of the guitar, bass and piano stems: shown as a piano roll or tablature, saved as MIDI or Guitar Pro.",
          author="Bittner, Bosch, Rubinstein, Meseguer-Brocal, Ewert / Spotify (Basic Pitch)",
          source="https://github.com/spotify/basic-pitch",
          license="Apache-2.0 (code and the model published in the repository)",

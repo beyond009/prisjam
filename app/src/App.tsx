@@ -13,9 +13,11 @@ import {
   type Prefs,
   type Progress,
   type SongNotes,
+  type StemTab,
   type Track,
 } from "./api";
 import { hasNotes, loadShown, saveShown } from "./Notes";
+import { hasTab, loadTabShown, saveTabShown } from "./Tab";
 import type { ChordSpan, SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
 import { Logo } from "./Logo";
@@ -82,6 +84,8 @@ export default function App() {
   const hasNoteModel = models.has("basic_pitch");
   const [notes, setNotes] = useState<{ id: string; n: SongNotes | null; working: boolean; failed: boolean } | null>(null);
   const [notesShown, setNotesShown] = useState<string[]>(loadShown);
+  const [tabShown, setTabShown] = useState<string[]>(loadTabShown);
+  const [tabs, setTabs] = useState<{ id: string; of: SongNotes | null; byStem: Record<string, StemTab> } | null>(null);
   const [chords, setChords] = useState<{ id: string; c: SongChords | null; working: boolean; failed: boolean } | null>(null);
   const [analyzing, setAnalyzing] = useState<string | null>(null);
   const [practice, setPractice] = useState<Practice>(DEFAULT_PRACTICE);
@@ -301,13 +305,42 @@ export default function App() {
     };
   }, [loadedId, selected, loadedStems, hasNoteModel]);
   const songNotes = notes && notes.id === selected ? notes : null;
-  const toggleNotes = useCallback((stem: string) => {
-    setNotesShown((shown) => {
-      const next = shown.includes(stem) ? shown.filter((s) => s !== stem) : [...shown, stem];
-      saveShown(next);
-      return next;
-    });
-  }, []);
+  // waveform -> notes -> (guitar and bass) tablature -> waveform
+  const toggleNotes = useCallback(
+    (stem: string) => {
+      const shown = notesShown.includes(stem);
+      const asTab = tabShown.includes(stem);
+      const nextShown = !shown ? [...notesShown, stem] : hasTab(stem) && !asTab ? notesShown : notesShown.filter((s) => s !== stem);
+      const nextTab = shown && hasTab(stem) && !asTab ? [...tabShown, stem] : tabShown.filter((s) => s !== stem);
+      saveShown(nextShown);
+      saveTabShown(nextTab);
+      setNotesShown(nextShown);
+      setTabShown(nextTab);
+    },
+    [notesShown, tabShown],
+  );
+
+  // Tablature of the stems shown as tab: worked out from the saved notes and beats (quick), again
+  // whenever the notes or the beats change.
+  const tabKey = tabShown.join("|");
+  useEffect(() => {
+    const id = songNotes?.id;
+    const n = songNotes?.n ?? null;
+    if (!id || !n || !songAnalysis) return;
+    const want = tabKey.split("|").filter((s) => n.stems[s] && hasTab(s));
+    let stale = false;
+    setTabs((t) => (t && t.id === id && t.of === n ? t : { id, of: n, byStem: {} }));
+    for (const stem of want) {
+      api.notesTab(id, stem).then(
+        (tab) => !stale && setTabs((t) => (t && t.id === id && t.of === n ? { ...t, byStem: { ...t.byStem, [stem]: tab } } : t)),
+        (e) => console.warn("tablature", stem, e),
+      );
+    }
+    return () => {
+      stale = true;
+    };
+  }, [songNotes?.id, songNotes?.n, songAnalysis, tabKey]);
+  const songTabs = tabs && songNotes && tabs.id === songNotes.id && tabs.of === songNotes.n ? tabs.byStem : {};
   const exportMidi = useCallback(async (id: string, title: string, stem: string) => {
     const label = stemInfo(stem).label;
     const path = await save({
@@ -320,6 +353,20 @@ export default function App() {
       setToast(t("Saved the {label} notes as MIDI.", { label }));
     } catch (e) {
       setError(t("Could not save the MIDI file: {msg}", { msg: errorText(e) }));
+    }
+  }, []);
+  const exportGp5 = useCallback(async (id: string, title: string, stem: string) => {
+    const label = stemInfo(stem).label;
+    const path = await save({
+      defaultPath: `${title} - ${label}.gp5`.replace(/[\\/:*?"<>|]/g, "_"),
+      filters: [{ name: "Guitar Pro", extensions: ["gp5"] }],
+    });
+    if (!path) return;
+    try {
+      await api.exportGp5(id, stem, path);
+      setToast(t("Saved the {label} tablature as a Guitar Pro file.", { label }));
+    } catch (e) {
+      setError(t("Could not save the Guitar Pro file: {msg}", { msg: errorText(e) }));
     }
   }, []);
 
@@ -1020,8 +1067,11 @@ export default function App() {
                         : "no-model"
                       : "ready",
                   shown: notesShown,
+                  tabShown,
+                  tabs: songTabs,
                   onToggle: toggleNotes,
-                  onExport: (stem) => exportMidi(loaded.trackId, track?.title ?? "Prisjam", stem),
+                  onExport: (stem, as) =>
+                    (as === "gp5" ? exportGp5 : exportMidi)(loaded.trackId, track?.title ?? "Prisjam", stem),
                   onOpenModels: () => setShowSettings(true),
                 }}
               />
