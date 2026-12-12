@@ -135,6 +135,7 @@ export const api = {
    * how many dB the export was turned down so nothing clips. */
   exportAudio: (id: string, files: { path: string; gains: Record<string, number> }[]) =>
     invoke<number>("export_audio", { id, files }),
+  filesExisting: (paths: string[]) => invoke<string[]>("files_existing", { paths }),
   prefsGet: (id: string) => invoke<Prefs>("prefs_get", { id }),
   prefsSet: (id: string, prefs: Prefs) => invoke<void>("prefs_set", { id, prefs }),
   models: () => invoke<ModelStatus[]>("models_list"),

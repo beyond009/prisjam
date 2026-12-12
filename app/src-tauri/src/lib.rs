@@ -502,6 +502,12 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
     .map_err(err)
 }
 
+/// Which of `paths` already exist, so the UI can ask before replacing them.
+#[tauri::command]
+fn files_existing(paths: Vec<String>) -> Vec<String> {
+    paths.into_iter().filter(|p| Path::new(p).exists()).collect()
+}
+
 /// Writes stems, or mixes of them, as WAV or FLAC files (see `export`). Returns how many dB the
 /// export was turned down to keep it from clipping, 0 if not at all.
 #[tauri::command]
@@ -1048,6 +1054,7 @@ pub fn run() {
             analyze_notes,
             notes_export_midi,
             export_audio,
+            files_existing,
             notes_tab,
             notes_export_gp5,
             find_sections,

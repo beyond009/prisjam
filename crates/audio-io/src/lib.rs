@@ -67,6 +67,8 @@ pub fn decode(path: &Path) -> Result<Audio> {
         format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).context("file has no audio track")?;
     let track_id = track.id;
     let mut sample_rate = track.codec_params.sample_rate;
+    // the length, when the container says, so the buffers needn't grow (growing doubles them)
+    let expected = track.codec_params.n_frames.map_or(0, |n| n.min(1 << 32) as usize);
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
 
     let mut channels: Vec<Vec<f32>> = Vec::new();
@@ -93,7 +95,7 @@ pub fn decode(path: &Path) -> Result<Audio> {
         }
         let ch = spec.channels.count();
         if channels.is_empty() {
-            channels = vec![Vec::new(); ch];
+            channels = (0..ch).map(|_| Vec::with_capacity(expected)).collect();
             sample_rate = Some(spec.rate);
         }
         let sb = match &mut sbuf {
@@ -204,35 +206,60 @@ pub fn read_wav(path: &Path) -> Result<Audio> {
 /// Samples are multiplied by `headroom` before quantising (and divided by it in `read_flac`):
 /// separated stems can peak above full scale, and 0.5 (−6 dB) keeps them from clipping.
 pub fn write_flac(path: &Path, channels: &[Vec<f32>], sample_rate: u32, headroom: f32) -> Result<()> {
-    use flacenc::component::BitRepr;
+    use flacenc::bitsink::ByteSink;
+    use flacenc::component::{BitRepr, Stream};
     use flacenc::error::Verify;
+    use flacenc::source::{Context, Fill, FrameBuf};
+    use std::io::{Seek, Write};
     let ch = channels.len();
     anyhow::ensure!(ch > 0, "no channels");
     let frames = channels[0].len();
-    let scale = headroom * 32768.0;
-    let mut inter = Vec::with_capacity(frames * ch);
-    for i in 0..frames {
-        for c in channels {
-            inter.push((c[i] * scale).round().clamp(-32768.0, 32767.0) as i32);
-        }
-    }
     let config =
         flacenc::config::Encoder::default().into_verified().map_err(|e| anyhow::anyhow!("flac config: {e:?}"))?;
-    let source = flacenc::source::MemSource::from_samples(&inter, ch, 16, sample_rate as usize);
-    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
-        .map_err(|e| anyhow::anyhow!("flac encode {}: {e:?}", path.display()))?;
-    let mut sink = flacenc::bitsink::ByteSink::new();
-    stream.write(&mut sink).map_err(|e| anyhow::anyhow!("flac write: {e:?}"))?;
-    let mut bytes = sink.as_slice().to_vec();
-    // flacenc puts the short final block's length in STREAMINFO's "minimum block size". The spec
-    // excludes the last block from that field, and symphonia refuses such files ("end of stream").
-    // For a fixed-block-size stream the right value is the block size itself.
-    if bytes.len() >= 12 && &bytes[..4] == b"fLaC" && bytes[4] & 0x7f == 0 {
-        let max = [bytes[10], bytes[11]];
-        bytes[8..10].copy_from_slice(&max);
-    }
+    let block = config.block_size;
+    let flac_err = |e: &dyn std::fmt::Debug| anyhow::anyhow!("flac encode {}: {e:?}", path.display());
+    let mut stream = Stream::new(sample_rate as usize, ch, 16).map_err(|e| flac_err(&e))?;
+    // "fLaC" and STREAMINFO: written as a placeholder now, for real once the frames are known
+    let header = |stream: &Stream| -> Result<Vec<u8>> {
+        let mut sink = ByteSink::new();
+        stream.write(&mut sink).map_err(|e| anyhow::anyhow!("flac write: {e:?}"))?;
+        Ok(sink.as_slice().to_vec())
+    };
+
+    // Frame by frame, straight to the file: encoding the whole song first held about 1 GB for a
+    // 4-minute stem.
     let tmp = path.with_extension("flac.part");
-    std::fs::write(&tmp, &bytes).with_context(|| format!("write {}", tmp.display()))?;
+    let mut file =
+        std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?);
+    file.write_all(&header(&stream)?)?;
+    let mut buf = (FrameBuf::with_size(ch, block).map_err(|e| flac_err(&e))?, Context::new(16, ch));
+    let mut inter = Vec::with_capacity(block * ch);
+    let mut sink = ByteSink::new();
+    let scale = headroom * 32768.0;
+    for start in (0..frames).step_by(block) {
+        inter.clear();
+        for i in start..(start + block).min(frames) {
+            for c in channels {
+                inter.push((c[i] * scale).round().clamp(-32768.0, 32767.0) as i32);
+            }
+        }
+        buf.fill_interleaved(&inter).map_err(|e| flac_err(&e))?;
+        let n = buf.1.current_frame_number().context("flac frame number")?;
+        let frame =
+            flacenc::encode_fixed_size_frame(&config, &buf.0, n, stream.stream_info()).map_err(|e| flac_err(&e))?;
+        stream.stream_info_mut().update_frame_info(&frame);
+        sink.clear();
+        frame.write(&mut sink).map_err(|e| anyhow::anyhow!("flac write: {e:?}"))?;
+        file.write_all(sink.as_slice())?;
+    }
+    let info = stream.stream_info_mut();
+    info.set_md5_digest(&buf.1.md5_digest());
+    // The minimum block size excludes the short last block (symphonia refuses a file whose
+    // minimum is that block's: "end of stream"); for fixed-size blocks both are the block size.
+    info.set_block_sizes(block, block).map_err(|e| flac_err(&e))?;
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.write_all(&header(&stream)?)?;
+    file.into_inner().map_err(|e| e.into_error())?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -293,6 +320,34 @@ mod tests {
         let both = read_wavs(&[p.clone(), p.clone()]).unwrap();
         assert_eq!(both.len(), 2);
         assert_eq!(both[1].channels, fast.channels);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn flac_written_frame_by_frame_is_what_flacenc_writes_for_the_whole_song() {
+        use flacenc::component::BitRepr;
+        use flacenc::error::Verify;
+        let dir = std::env::temp_dir().join(format!("audio-io-flac-frames-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // several blocks and a short last one
+        let l: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.013).sin() * 0.7).collect();
+        let r: Vec<f32> = (0..20_000).map(|i| ((i * i) % 977) as f32 / 977.0 - 0.5).collect();
+        let p = dir.join("x.flac");
+        write_flac(&p, &[l.clone(), r.clone()], 44_100, 0.5).unwrap();
+
+        let inter: Vec<i32> = (0..l.len())
+            .flat_map(|i| [l[i], r[i]])
+            .map(|v| (v * 0.5 * 32768.0).round().clamp(-32768.0, 32767.0) as i32)
+            .collect();
+        let config = flacenc::config::Encoder::default().into_verified().unwrap();
+        let src = flacenc::source::MemSource::from_samples(&inter, 2, 16, 44_100);
+        let stream = flacenc::encode_with_fixed_block_size(&config, src, config.block_size).unwrap();
+        let mut sink = flacenc::bitsink::ByteSink::new();
+        stream.write(&mut sink).unwrap();
+        let mut want = sink.as_slice().to_vec();
+        let max = [want[10], want[11]];
+        want[8..10].copy_from_slice(&max);
+        assert!(std::fs::read(&p).unwrap() == want, "bytes differ");
         std::fs::remove_dir_all(dir).ok();
     }
 

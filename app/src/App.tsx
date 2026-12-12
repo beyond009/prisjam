@@ -741,8 +741,10 @@ export default function App() {
 
   // ---------- keyboard and pedals ----------
 
-  const keys = useRef({ togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
-  keys.current = { togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
+  const canExport = !!track && track.stems.length > 0 && ready && !running;
+  const openExport = () => canExport && setShowExport(true);
+  const keys = useRef({ openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
+  keys.current = { openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -755,6 +757,11 @@ export default function App() {
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
         k.addSongs();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "e" && !k.showSettings) {
+        e.preventDefault();
+        k.openExport();
         return;
       }
       if (mod || e.altKey || k.showSettings) return;
@@ -1006,7 +1013,7 @@ export default function App() {
                           {track.stems.includes("guitar-lead") ? t("Split guitar again") : t("Split guitar into lead and rhythm")}
                         </button>
                       )}
-                      {track.stems.length > 0 && ready && (
+                      {canExport && (
                         <button
                           className="quiet"
                           onClick={() => {
@@ -1460,6 +1467,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["+  −", "Zoom in or out"],
       ["F", "Show the whole song"],
       ["⌘O", "Add songs"],
+      ["⌘E", "Export audio"],
     ],
   ],
 ];

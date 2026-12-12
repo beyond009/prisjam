@@ -154,6 +154,8 @@ export function installDevMock() {
         );
       case "analyze_notes":
         return new Promise((ok) => setTimeout(() => ok(mockNotes(a.id)), 900));
+      case "files_existing":
+        return [];
       case "export_audio":
         return new Promise((ok) => setTimeout(() => ok(0), 700));
       case "notes_export_midi":

@@ -457,7 +457,9 @@ const ZH: Record<string, string> = {
   "Every stem is muted: unmute what you want to hear first.": "所有音轨都静音了：先取消静音你想要的音轨。",
   "The stems you hear, at their volumes, in one file. Speed, pitch and the loop are not applied.":
     "把正在播放的音轨按当前音量混成一个文件。不包含变速、变调和循环。",
-  "Choose a folder for the stems": "选择存放分轨的文件夹",
+  "Choose where to put the stems": "选择分轨存放的位置",
+  Replace: "替换",
+  "{n} of these files are already in the folder “{folder}”. Replace them?": "文件夹“{folder}”里已有其中 {n} 个文件。要替换吗？",
   "Exporting…": "正在导出…",
   "Export…": "导出…",
   "Export {n} files…": "导出 {n} 个文件…",

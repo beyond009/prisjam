@@ -1,6 +1,6 @@
 // "Export audio": stems (one file each) or the mix as it plays, as WAV or FLAC.
 import { useState } from "react";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { join } from "@tauri-apps/api/path";
 import { api } from "./api";
 import { stemInfo, type StemControl } from "./Lanes";
@@ -61,11 +61,23 @@ export function ExportSheet({ id, title, stems, controls, onClose, onDone, onErr
       const path = await save({ defaultPath: fileName(`${title} - ${label}.${format}`), filters: [filter] });
       return path ? [{ path, gains: { [picked[0]]: 1 } }] : null;
     }
-    const dir = await open({ directory: true, title: t("Choose a folder for the stems") });
+    // into a folder named after the song, made if needed; each file named after its stem
+    const dir = await open({ directory: true, title: t("Choose where to put the stems") });
     if (typeof dir !== "string") return null;
-    return Promise.all(
-      picked.map(async (s) => ({ path: await join(dir, fileName(`${title} - ${stemInfo(s).label}.${format}`)), gains: { [s]: 1 } })),
+    const files = await Promise.all(
+      picked.map(async (s) => ({ path: await join(dir, fileName(title), fileName(`${stemInfo(s).label}.${format}`)), gains: { [s]: 1 } })),
     );
+    const existing = await api.filesExisting(files.map((f) => f.path));
+    if (existing.length > 0) {
+      const replace = await ask(t("{n} of these files are already in the folder “{folder}”. Replace them?", { n: existing.length, folder: title }), {
+        title: t("Export audio"),
+        kind: "warning",
+        okLabel: t("Replace"),
+        cancelLabel: t("Cancel"),
+      });
+      if (!replace) return null;
+    }
+    return files;
   };
 
   const run = async () => {
