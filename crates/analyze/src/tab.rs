@@ -89,6 +89,16 @@ impl Grid {
     /// bars after the last one, and bars much longer than usual (a missed downbeat), are cut
     /// every `beats_per_bar` beats.
     pub fn new(beats: &[f64], downbeats: &[f64], beats_per_bar: Option<u32>, until: f64) -> Grid {
+        Grid::with_bar_cost(beats, downbeats, beats_per_bar, until, &BarCost::default())
+    }
+
+    pub fn with_bar_cost(
+        beats: &[f64],
+        downbeats: &[f64],
+        beats_per_bar: Option<u32>,
+        until: f64,
+        bar_cost: &BarCost,
+    ) -> Grid {
         let mut b: Vec<f64> = beats.iter().copied().filter(|t| t.is_finite()).collect();
         b.sort_by(f64::total_cmp);
         b.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
@@ -104,16 +114,7 @@ impl Grid {
         }
         let per_bar = beats_per_bar.unwrap_or(4).clamp(1, 12) as usize;
         let found: Vec<usize> = (0..b.len()).filter(|&i| downbeats.iter().any(|d| (d - b[i]).abs() < 0.03)).collect();
-        // a stray downbeat inside a bar (bars of 1 + 3 beats in 4/4) is dropped when there is
-        // one a whole bar on
-        let mut downs = Vec::with_capacity(found.len());
-        let mut i = 0;
-        while i < found.len() {
-            let s = found[i];
-            downs.push(s);
-            let within = found[i + 1..].iter().take_while(|&&d| d <= s + per_bar);
-            i += 1 + within.clone().position(|&d| d == s + per_bar).unwrap_or(0);
-        }
+        let tracked = b.len();
 
         // beats back to the start of the song
         let mut front = Vec::new();
@@ -126,37 +127,24 @@ impl Grid {
         front.reverse();
         front.extend(b);
         let mut b = front;
-        downs.iter_mut().for_each(|d| *d += pre);
-        let first = downs.first().copied().unwrap_or(pre);
-
-        let mut bars: Vec<usize> = Vec::new();
-        if first > 0 {
-            bars.push(0);
-        }
-        let mut k = first % per_bar;
-        if k == 0 {
-            k = per_bar;
-        }
-        while k < first {
-            bars.push(k);
-            k += per_bar;
-        }
-        // downbeats, with over-long bars cut up
-        if downs.is_empty() {
-            downs.push(first);
-        }
-        for (i, &d) in downs.iter().enumerate() {
-            bars.push(d);
-            if let Some(&next) = downs.get(i + 1) {
-                if next - d > per_bar + per_bar / 2 {
-                    let mut s = d + per_bar;
-                    while s + per_bar / 2 < next {
-                        bars.push(s);
-                        s += per_bar;
-                    }
-                }
+        let mut down = vec![false; b.len()];
+        found.iter().for_each(|&d| down[d + pre] = true);
+        let mut bars = if found.is_empty() {
+            // no downbeats at all: bars from the first beat the tracker found
+            let mut v: Vec<usize> = (0..=pre).rev().step_by(per_bar).collect();
+            v.reverse();
+            if v[0] > 0 {
+                v.insert(0, 0);
             }
-        }
+            let mut k = pre + per_bar;
+            while k < b.len() {
+                v.push(k);
+                k += per_bar;
+            }
+            v
+        } else {
+            bar_starts(&down, pre..pre + tracked, per_bar, bar_cost)
+        };
 
         // beats on to the end, then whole bars after the last downbeat
         while *b.last().unwrap() < until {
@@ -199,6 +187,17 @@ impl Grid {
         (k, f.clamp(0.0, 1.0))
     }
 
+    /// Seconds from beat `k` to the next.
+    pub fn beat_len(&self, k: usize) -> f64 {
+        self.beats[k + 1] - self.beats[k]
+    }
+
+    /// The tick nearest `t`, on the finest grid (twelfths of a beat).
+    pub fn tick_at(&self, t: f64) -> u64 {
+        let (k, f) = self.locate(t);
+        k as u64 * TICKS_PER_BEAT + (f * TICKS_PER_BEAT as f64).round() as u64
+    }
+
     /// Seconds at a grid tick.
     pub fn time(&self, tick: u64) -> f64 {
         let k = (tick / TICKS_PER_BEAT) as usize;
@@ -208,6 +207,97 @@ impl Grid {
         let f = (tick % TICKS_PER_BEAT) as f64 / TICKS_PER_BEAT as f64;
         self.beats[k] + f * (self.beats[k + 1] - self.beats[k])
     }
+}
+
+/// What bar lines cost, for `bar_starts`.
+#[derive(Debug, Clone)]
+pub struct BarCost {
+    /// A bar of another length than the meter's, plus `per_beat` for each beat it is off (so a
+    /// phase moved by a beat reads as one bar of 5 rather than one of 1).
+    pub odd: f64,
+    pub per_beat: f64,
+    /// A downbeat the tracker found that is not made a bar line, and a bar line where it found
+    /// none.
+    pub miss: f64,
+    pub extra: f64,
+}
+
+impl Default for BarCost {
+    fn default() -> Self {
+        BarCost { odd: 3.0, per_beat: 0.25, miss: 1.0, extra: 1.0 }
+    }
+}
+
+/// Bar lines as beat indices: the cheapest sequence of bars, each `per_bar` beats long unless
+/// the downbeats found (`down`, per beat) show over a few bars that the phase has moved. The
+/// tracker's downbeats only count over `tracked` beats; before and after them bars just run on.
+/// (Taking every downbeat found at its word gives a bar of one or two beats wherever it finds a
+/// stray one, and shifts all the bars after it.)
+pub fn bar_starts(down: &[bool], tracked: std::ops::Range<usize>, per_bar: usize, k: &BarCost) -> Vec<usize> {
+    let n = down.len();
+    // state: beats into the bar, up to two beats past the meter's length
+    let states = per_bar + 2;
+    let emit = |i: usize, s: usize| -> f64 {
+        if !tracked.contains(&i) {
+            return 0.0;
+        }
+        match (s == 0, down[i]) {
+            (true, false) => k.extra,
+            (false, true) => k.miss,
+            _ => 0.0,
+        }
+    };
+    let mut cost: Vec<f64> = (0..states).map(|s| emit(0, s)).collect();
+    let mut from = vec![vec![0usize; states]; n];
+    for (i, back) in from.iter_mut().enumerate().skip(1) {
+        let mut next = vec![f64::INFINITY; states];
+        for (s, &c) in cost.iter().enumerate() {
+            if !c.is_finite() {
+                continue;
+            }
+            // on in the bar
+            if s + 1 < states {
+                let c2 = c + if s + 1 == per_bar {
+                    k.odd + k.per_beat
+                } else if s + 1 > per_bar {
+                    k.per_beat
+                } else {
+                    0.0
+                };
+                if c2 < next[s + 1] {
+                    next[s + 1] = c2;
+                    back[s + 1] = s;
+                }
+            }
+            // a new bar (a long one paid on the way)
+            let c2 = c + if s + 1 < per_bar { k.odd + k.per_beat * (per_bar - s - 1) as f64 } else { 0.0 };
+            if c2 < next[0] {
+                next[0] = c2;
+                back[0] = s;
+            }
+        }
+        for (s, c) in next.iter_mut().enumerate() {
+            *c += emit(i, s);
+        }
+        cost = next;
+    }
+    // the last bar may be cut short by the song's end: no cost for where it stops
+    let mut s = (0..states).min_by(|&a, &b| cost[a].total_cmp(&cost[b])).unwrap();
+    let mut starts = Vec::new();
+    for i in (0..n).rev() {
+        if s == 0 {
+            starts.push(i);
+        }
+        if i > 0 {
+            s = from[i][s];
+        }
+    }
+    starts.reverse();
+    if starts.first() != Some(&0) {
+        // the beats before the first bar line: a pickup
+        starts.insert(0, 0);
+    }
+    starts
 }
 
 /// One note on the neck.
@@ -262,13 +352,23 @@ impl Tab {
     }
 
     pub fn with_cost(notes: &[Note], grid: &Grid, instrument: Instrument, tuning: Tuning, cost: &FretCost) -> Tab {
+        Tab::with_costs(notes, grid, instrument, tuning, cost, &RhythmCost::default())
+    }
+
+    pub fn with_costs(
+        notes: &[Note],
+        grid: &Grid,
+        instrument: Instrument,
+        tuning: Tuning,
+        cost: &FretCost,
+        rhythm: &RhythmCost,
+    ) -> Tab {
         let mut notes: Vec<&Note> = notes.iter().collect();
         notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-        let subs = subdivisions(&notes, grid);
+        let subs = subdivisions(&notes, grid, rhythm);
         let quant = |t: f64| {
             let (k, f) = grid.locate(t);
-            let s = subs[k] as u64;
-            k as u64 * TICKS_PER_BEAT + (f * s as f64).round() as u64 * (TICKS_PER_BEAT / s)
+            k as u64 * TICKS_PER_BEAT + place(f, grid.beat_len(k), subs[k] == 3, rhythm).0
         };
         let next = |tick: u64| {
             let k = ((tick / TICKS_PER_BEAT) as usize).min(subs.len() - 1);
@@ -312,7 +412,10 @@ impl Tab {
             .enumerate()
             .zip(shapes)
             .map(|((i, g), notes)| {
-                let stop = groups.get(i + 1).map_or(g.end, |n| g.end.min(n.tick));
+                // held on to the next note unless there's a real pause before it: tab is read
+                // for where notes start, and a note let go a little early shouldn't add a rest
+                let stop =
+                    groups.get(i + 1).map_or(g.end, |n| if n.tick <= g.end + rhythm.legato { n.tick } else { g.end });
                 Event { tick: g.tick, len: stop - g.tick, notes }
             })
             .collect();
@@ -329,8 +432,66 @@ impl Tab {
     }
 }
 
-/// Each beat in sixteenths, unless its onsets sit clearly closer to eighth-note triplets.
-fn subdivisions(notes: &[&Note], grid: &Grid) -> Vec<u8> {
+/// How onsets are put on the beat grid. Each goes to the position that best trades how far it is
+/// from it, in seconds, against how fine the position is: on the beat costs nothing, the off-beat
+/// eighth a little, sixteenths and triplets more. So an onset takes a fine position only when it
+/// is clearly nearer to it than timing wobble explains, and fast songs, where a sixteenth is a
+/// few tens of milliseconds, read in eighths.
+#[derive(Debug, Clone)]
+pub struct RhythmCost {
+    /// Timing wobble, seconds: an onset this far from a position costs 1 (the cost grows with
+    /// the square).
+    pub sigma: f64,
+    /// Cost of an onset on the off-beat eighth...
+    pub eighth: f64,
+    /// ...on the second or fourth sixteenth...
+    pub sixteenth: f64,
+    /// ...on a triplet eighth.
+    pub triplet: f64,
+    /// A beat is in triplets when they are cheaper for it, and cheaper by this much over the
+    /// beats around it, `feel_beats` either side.
+    pub triplet_beat: f64,
+    pub feel_beats: usize,
+    /// A note is written held until the next one when that starts at most this many ticks after
+    /// it ends; only longer gaps become rests.
+    pub legato: u64,
+}
+
+impl Default for RhythmCost {
+    fn default() -> Self {
+        // tuned on GuitarSet players 00-03 with `prisjam rhythm-eval`, checked on 04-05
+        RhythmCost {
+            sigma: 0.02,
+            eighth: 0.5,
+            sixteenth: 2.0,
+            triplet: 2.0,
+            triplet_beat: 0.0,
+            feel_beats: 4,
+            legato: TICKS_PER_BEAT,
+        }
+    }
+}
+
+/// Where in its beat an onset `f` (0..1 of the beat, `len` seconds long) goes: ticks from the
+/// beat's start (12 = the next beat), and what that costs.
+fn place(f: f64, len: f64, triplet: bool, k: &RhythmCost) -> (u64, f64) {
+    let straight = [(0, 0.0), (3, k.sixteenth), (6, k.eighth), (9, k.sixteenth), (12, 0.0)];
+    let triplets = [(0, 0.0), (4, k.triplet), (8, k.triplet), (12, 0.0)];
+    let options: &[(u64, f64)] = if triplet { &triplets } else { &straight };
+    options
+        .iter()
+        .map(|&(tick, prior)| {
+            let off = (f - tick as f64 / TICKS_PER_BEAT as f64) * len / k.sigma;
+            (tick, off * off + prior)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+}
+
+/// Each beat in sixteenths (4), or in eighth-note triplets (3) where its onsets cost less so and
+/// so do the beats around it: triplets are a feel that lasts (swing, a shuffle, a fill), and one
+/// note a little late among straight eighths is not one.
+fn subdivisions(notes: &[&Note], grid: &Grid, k: &RhythmCost) -> Vec<u8> {
     let n = grid.n_beats();
     let mut fracs: Vec<Vec<f64>> = vec![Vec::new(); n];
     let mut last = f64::NEG_INFINITY;
@@ -340,13 +501,29 @@ fn subdivisions(notes: &[&Note], grid: &Grid) -> Vec<u8> {
             continue;
         }
         last = note.start;
-        let (k, f) = grid.locate(note.start);
-        if (f * 4.0).round() < 4.0 {
-            fracs[k].push(f);
-        }
+        let (b, f) = grid.locate(note.start);
+        fracs[b].push(f);
     }
-    let err = |f: &[f64], s: f64| f.iter().map(|x| (x * s - (x * s).round()).abs() / s).sum::<f64>();
-    fracs.iter().map(|f| if f.len() >= 2 && err(f, 3.0) < 0.4 * err(f, 4.0) { 3 } else { 4 }).collect()
+    // how much cheaper triplets are than straight, per beat
+    let gain: Vec<f64> = fracs
+        .iter()
+        .enumerate()
+        .map(|(b, fs)| {
+            let len = grid.beat_len(b);
+            let cost = |triplet| fs.iter().map(|&f| place(f, len, triplet, k).1).sum::<f64>();
+            cost(false) - cost(true)
+        })
+        .collect();
+    (0..n)
+        .map(|b| {
+            let around: f64 = gain[b.saturating_sub(k.feel_beats)..(b + k.feel_beats + 1).min(n)].iter().sum();
+            if gain[b] > 0.0 && around > k.triplet_beat {
+                3
+            } else {
+                4
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -614,10 +791,14 @@ mod tests {
     #[test]
     fn stray_downbeats() {
         let b: Vec<f64> = (0..21).map(|i| i as f64 * 0.5).collect();
-        // bars of 4, then 1 + 3, then 2 + 2, then a real 3
-        let d: Vec<f64> = [0, 4, 5, 8, 10, 12, 15].iter().map(|&i| b[i]).collect();
+        // bars of 4 with stray downbeats at 5 and 10, then a 3 that the next bar confirms
+        let d: Vec<f64> = [0, 4, 5, 8, 10, 12, 15, 19].iter().map(|&i| b[i]).collect();
         let g = Grid::new(&b, &d, Some(4), 0.0);
-        assert_eq!(g.bars[..5], [0, 4, 8, 12, 15]);
+        assert_eq!(g.bars[..6], [0, 4, 8, 12, 15, 19]);
+        // one stray downbeat alone moves nothing
+        let d: Vec<f64> = [0, 4, 8, 11, 16].iter().map(|&i| b[i]).collect();
+        let g = Grid::new(&b, &d, Some(4), 0.0);
+        assert_eq!(g.bars[..5], [0, 4, 8, 12, 16]);
     }
 
     #[test]

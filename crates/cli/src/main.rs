@@ -26,7 +26,7 @@
 //!   prisjam play-check INPUT            (opens the audio output and plays INPUT at gain 0: silent)
 
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -242,10 +242,12 @@ fn main() -> Result<()> {
             }
             let until = all.iter().flat_map(|p| p.2.iter().map(|n| n.end)).fold(0.0, f64::max);
             let grid = analyze::Grid::new(&analysis.beats, &analysis.downbeats, analysis.beats_per_bar, until);
+            let rhythm = rhythm_cost(&opts)?;
             let tabs: Vec<analyze::Tab> = all
                 .iter()
                 .map(|(_, instrument, notes)| {
-                    analyze::Tab::new(notes, &grid, *instrument, analyze::Tuning::choose(notes, *instrument))
+                    let tuning = analyze::Tuning::choose(notes, *instrument);
+                    analyze::Tab::with_costs(notes, &grid, *instrument, tuning, &Default::default(), &rhythm)
                 })
                 .collect();
             // chords from a .lab as `prisjam chords` writes it (start end Harte), named plainly
@@ -290,7 +292,173 @@ fn main() -> Result<()> {
                     path.display(), notes.len(), tab.events.len(), tab.tuning.name, triplets, tab.dropped
                 );
             }
-            eprintln!("{} bars at {:.0} bpm, {} chord names -> {}", grid.bars.len(), grid.bpm(), song.chords.len(), out.display());
+            let mut lens: std::collections::BTreeMap<usize, usize> = Default::default();
+            for m in 0..grid.bars.len() {
+                *lens.entry(grid.bar(m).len()).or_default() += 1;
+            }
+            eprintln!(
+                "{} bars at {:.0} bpm (beats per bar: {lens:?}), {} chord names -> {}",
+                grid.bars.len(),
+                grid.bpm(),
+                song.chords.len(),
+                out.display()
+            );
+        }
+        "rhythm-eval" => {
+            // How well the written rhythm matches GuitarSet: onsets on the grid of the take's beats
+            // (--beats truth, the default) or of the beats we find in its audio (--beats ours).
+            let usage = "rhythm-eval TRUTH_DIR AUDIO_DIR CACHE_DIR [--beats truth|ours] [--only NAME_PART]";
+            let truth_dir = PathBuf::from(pos.first().context(usage)?);
+            let audio_dir = PathBuf::from(pos.get(1).context(usage)?);
+            let cache = PathBuf::from(pos.get(2).context(usage)?);
+            std::fs::create_dir_all(&cache)?;
+            let ours_beats = opts.get("beats").is_some_and(|b| b == "ours");
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Take {
+                notes: Vec<analyze::Note>,
+                beats: Vec<f64>,
+                downbeats: Vec<f64>,
+                beats_per_bar: u32,
+            }
+            let mut files: Vec<_> = std::fs::read_dir(&truth_dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            files.sort();
+            if let Some(only) = opts.get("only") {
+                // file names starting with any of the comma-separated prefixes
+                files.retain(|p| {
+                    let n = p.file_name().unwrap().to_string_lossy().into_owned();
+                    only.split(',').any(|o| n.starts_with(o))
+                });
+            }
+            let rhythm = rhythm_cost(&opts)?;
+            let mut tr: Option<analyze::NoteTranscriber> = None;
+            let mut beater: Option<analyze::Analyzer> = None;
+            // [comp, solo] x (truth onsets, ours, ticks right, beats written right, beats, onsets
+            // within 50 ms before quantising, rests)
+            let mut tally = [[0usize; 11]; 2];
+            for path in &files {
+                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                let take: Take = serde_json::from_slice(&std::fs::read(path)?)?;
+                let audio = audio_dir.join(format!("{name}_mic.wav"));
+                let notes_path = cache.join(format!("{name}.notes.json"));
+                let notes: Vec<analyze::Note> = if notes_path.exists() {
+                    serde_json::from_slice(&std::fs::read(&notes_path)?)?
+                } else {
+                    let tr = match &mut tr {
+                        Some(t) => t,
+                        None => tr.insert(analyze::NoteTranscriber::open(
+                            Path::new("models/basic_pitch.onnx"),
+                            infer::Device::Cpu,
+                            None,
+                        )?),
+                    };
+                    let a = audio_io::decode(&audio)?;
+                    let rate = a.sample_rate;
+                    let mono = analyze::mono_at(&a.into_stereo()?, rate, tr.meta().sample_rate)?;
+                    // as the app does for a guitar stem
+                    let n = analyze::notes::power_chords(
+                        tr.transcribe(&mono, &analyze::NoteParams::range(35, 90))?,
+                        &mono,
+                        tr.meta().sample_rate,
+                    );
+                    std::fs::write(&notes_path, serde_json::to_vec(&n)?)?;
+                    n
+                };
+                let until = notes.iter().chain(&take.notes).map(|n| n.end).fold(0.0, f64::max);
+                let grid = if ours_beats {
+                    let beats_path = cache.join(format!("{name}.beats.json"));
+                    let (beats, downbeats, per_bar): (Vec<f64>, Vec<f64>, Option<u32>) = if beats_path.exists() {
+                        serde_json::from_slice(&std::fs::read(&beats_path)?)?
+                    } else {
+                        let an = match &mut beater {
+                            Some(b) => b,
+                            None => beater.insert(analyze::Analyzer::open(
+                                Path::new("models/beat_this.onnx"),
+                                infer::Device::Cpu,
+                                None,
+                            )?),
+                        };
+                        let a = audio_io::decode(&audio)?;
+                        let r = a.sample_rate;
+                        let res = an.analyze(&a.into_stereo()?, None, r)?;
+                        let v = (res.beats, res.downbeats, res.beats_per_bar);
+                        std::fs::write(&beats_path, serde_json::to_vec(&v)?)?;
+                        v
+                    };
+                    let mut bc = analyze::BarCost::default();
+                    for kv in opts.get("bars").map(|s| s.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+                        let (k, v) = kv.split_once('=').context("--bars odd=3,miss=1,extra=1")?;
+                        let v: f64 = v.parse()?;
+                        match k {
+                            "odd" => bc.odd = v,
+                            "miss" => bc.miss = v,
+                            "extra" => bc.extra = v,
+                            "per_beat" => bc.per_beat = v,
+                            other => bail!("no bar cost {other}"),
+                        }
+                    }
+                    analyze::Grid::with_bar_cost(&beats, &downbeats, per_bar, until, &bc)
+                } else {
+                    analyze::Grid::new(&take.beats, &take.downbeats, Some(take.beats_per_bar), until)
+                };
+                let truth_grid = analyze::Grid::new(&take.beats, &take.downbeats, Some(take.beats_per_bar), until);
+                let truth = rhythm_truth(&take.notes, &truth_grid);
+                let tab = analyze::Tab::with_costs(
+                    &notes,
+                    &grid,
+                    analyze::Instrument::Guitar,
+                    analyze::Tuning::guitar(),
+                    &analyze::FretCost::default(),
+                    &rhythm,
+                );
+                // our onsets as times on our grid, then as ticks on the truth grid (the same grid
+                // unless --beats ours)
+                let ours: std::collections::BTreeSet<u64> = tab
+                    .events
+                    .iter()
+                    .filter(|e| !e.notes.is_empty())
+                    .map(|e| truth_grid.tick_at(grid.time(e.tick)))
+                    .collect();
+                let t = &mut tally[name.contains("_solo") as usize];
+                t[0] += truth.len();
+                t[1] += ours.len();
+                t[2] += truth.intersection(&ours).count();
+                let per_beat = |s: &std::collections::BTreeSet<u64>, k: u64| -> Vec<u64> {
+                    s.range(k * 12..(k + 1) * 12).copied().collect()
+                };
+                let beats: std::collections::BTreeSet<u64> = truth.iter().chain(&ours).map(|x| x / 12).collect();
+                t[3] += beats.iter().filter(|&&k| per_beat(&truth, k) == per_beat(&ours, k)).count();
+                t[4] += beats.len();
+                let onsets = onset_groups(&take.notes);
+                let mine = onset_groups(&notes);
+                t[5] += onsets.iter().filter(|&&x| mine.iter().any(|&y| (x - y).abs() <= 0.05)).count();
+                t[7] += onsets.len();
+                // bar lines: true downbeats with one of ours within 70 ms, and ours
+                let lines: Vec<f64> = grid.bars.iter().map(|&k| grid.beats[k]).collect();
+                let (first, last) = (take.beats[0] - 0.1, *take.beats.last().unwrap() + 0.1);
+                let lines: Vec<f64> = lines.into_iter().filter(|&x| x >= first && x <= last).collect();
+                t[8] += take.downbeats.len();
+                t[9] += lines.len();
+                t[10] += take.downbeats.iter().filter(|&&d| lines.iter().any(|&x| (x - d).abs() <= 0.07)).count();
+                t[6] += tab.events.windows(2).filter(|w| w[0].tick + w[0].len < w[1].tick).count();
+            }
+            eprintln!("{rhythm:?}");
+            for (label, t) in ["comp", "solo"].iter().zip(&tally) {
+                let (p, r) = (t[2] as f64 / t[1].max(1) as f64, t[2] as f64 / t[0].max(1) as f64);
+                println!(
+                    "{label}: onsets on the right tick P {:.1} R {:.1} F {:.1} | beats written right {:.1}% | \
+                     onsets within 50 ms (unquantised) {:.1}% | rests {} ({} truth onsets) | bar lines P {:.1} R {:.1}",
+                    100.0 * p,
+                    100.0 * r,
+                    200.0 * p * r / (p + r).max(1e-9),
+                    100.0 * t[3] as f64 / t[4].max(1) as f64,
+                    100.0 * t[5] as f64 / t[7].max(1) as f64,
+                    t[6],
+                    t[0],
+                    100.0 * t[10] as f64 / t[9].max(1) as f64,
+                    100.0 * t[10] as f64 / t[8].max(1) as f64,
+                );
+            }
         }
         "tab-eval" => {
             // DIR of takes from guitarset_tabs.py: how often each note gets the string it was played on
@@ -598,4 +766,67 @@ fn main() -> Result<()> {
         _ => bail!("usage: prisjam separate INPUT [--out DIR] [--model M] [--device auto|cpu|gpu|ane] | prisjam decode INPUT OUT.wav"),
     }
     Ok(())
+}
+
+/// Onset times, notes starting within 30 ms counted once.
+fn onset_groups(notes: &[analyze::Note]) -> Vec<f64> {
+    let mut t: Vec<f64> = notes.iter().map(|n| n.start).collect();
+    t.sort_by(f64::total_cmp);
+    let mut out: Vec<f64> = Vec::new();
+    for x in t {
+        if out.last().is_none_or(|&l| x - l >= 0.03) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// The rhythm as played, on the grid of the take's beats. The feel is the take's: if many of its
+/// beats sit nearer to triplets than to sixteenths it swings, and its beats are in triplets where
+/// they fit them better; otherwise it is straight, and a beat is in triplets only with two or more
+/// onsets on triplet eighths. (Deciding beat by beat would call a slightly late sixteenth a
+/// triplet: 13-19% of the rock, funk and bossa nova beats, nearly all with a single such onset.)
+fn rhythm_truth(notes: &[analyze::Note], grid: &analyze::Grid) -> std::collections::BTreeSet<u64> {
+    let onsets = onset_groups(notes);
+    let mut by_beat: std::collections::BTreeMap<usize, Vec<f64>> = Default::default();
+    for &t in &onsets {
+        let (k, f) = grid.locate(t);
+        by_beat.entry(k).or_default().push(f);
+    }
+    let err = |fs: &[f64], s: f64| fs.iter().map(|x| (x * s - (x * s).round()).abs() / s).sum::<f64>();
+    let nearer_triplets = by_beat.values().filter(|fs| err(fs, 3.0) < err(fs, 4.0)).count();
+    let swings = nearer_triplets as f64 > 0.3 * by_beat.len() as f64;
+    let mut out = std::collections::BTreeSet::new();
+    for (k, fs) in by_beat {
+        let on_triplets = fs
+            .iter()
+            .filter(|&&f| (f * 3.0 - (f * 3.0).round()).abs() < 0.15 && (f * 3.0).round() as i64 % 3 != 0)
+            .count();
+        let triplet = err(&fs, 3.0) < err(&fs, 4.0) && (swings || on_triplets >= 2);
+        let s: u64 = if triplet { 3 } else { 4 };
+        for f in fs {
+            out.insert(k as u64 * 12 + (f * s as f64).round() as u64 * (12 / s));
+        }
+    }
+    out
+}
+
+/// `--rhythm sigma=0.02,eighth=0.5,...` over the defaults.
+fn rhythm_cost(opts: &std::collections::HashMap<String, String>) -> Result<analyze::RhythmCost> {
+    let mut rhythm = analyze::RhythmCost::default();
+    for kv in opts.get("rhythm").map(|s| s.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+        let (k, v) = kv.split_once('=').context("--rhythm name=value,...")?;
+        let v: f64 = v.parse()?;
+        match k {
+            "sigma" => rhythm.sigma = v,
+            "eighth" => rhythm.eighth = v,
+            "sixteenth" => rhythm.sixteenth = v,
+            "triplet" => rhythm.triplet = v,
+            "legato" => rhythm.legato = v as u64,
+            "triplet_beat" => rhythm.triplet_beat = v,
+            "feel_beats" => rhythm.feel_beats = v as usize,
+            other => bail!("no rhythm cost {other}"),
+        }
+    }
+    Ok(rhythm)
 }
