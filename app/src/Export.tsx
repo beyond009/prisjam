@@ -1,14 +1,15 @@
-// "Export audio": stems (one file each) or the mix as it plays, as WAV or FLAC.
+// "Export": stems or the mix as it plays (WAV or FLAC), tablature (Guitar Pro 5), or notes (MIDI).
 import { useState } from "react";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { join } from "@tauri-apps/api/path";
-import { api } from "./api";
+import { api, errorText, type Mark } from "./api";
 import { stemInfo, type StemControl } from "./Lanes";
+import { hasTab } from "./Tab";
 import { t, useLang } from "./i18n";
 import { CloseIcon, Segmented, Sheet } from "./ui";
 
 type Format = "wav" | "flac";
-type What = "stems" | "mix";
+type What = "stems" | "mix" | "gp5" | "midi";
 const FORMAT_KEY = "prisjam.exportFormat";
 const loadFormat = (): Format => (localStorage.getItem(FORMAT_KEY) === "flac" ? "flac" : "wav");
 
@@ -25,80 +26,133 @@ export function heardGains(stems: string[], controls: StemControl[]): Record<str
   return gains;
 }
 
+export type NotesStatus = "ready" | "working" | "no-model" | "failed";
+
 type Props = {
   id: string;
   title: string;
   stems: string[];
   controls: StemControl[];
+  /** Stems whose notes have been found, and how finding them is going. */
+  notes: { stems: string[]; status: NotesStatus };
+  /** Sections and chord names as shown, for the Guitar Pro file. */
+  marks: () => { sections: Mark[]; chords: Mark[] };
+  onOpenModels: () => void;
   onClose: () => void;
   onDone: (message: string) => void;
   onError: (message: string) => void;
 };
 
-export function ExportSheet({ id, title, stems, controls, onClose, onDone, onError }: Props) {
+export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenModels, onClose, onDone, onError }: Props) {
   useLang();
   const [what, setWhat] = useState<What>("stems");
   const [format, setFormatState] = useState<Format>(loadFormat);
-  const [chosen, setChosen] = useState<string[]>(stems);
+  const [chosen, setChosen] = useState<Record<What, string[]>>(() => ({
+    stems,
+    mix: [],
+    gp5: stems.filter(hasTab),
+    midi: stems.filter((s) => notes.stems.includes(s)),
+  }));
   const [busy, setBusy] = useState(false);
   const setFormat = (f: Format) => {
     localStorage.setItem(FORMAT_KEY, f);
     setFormatState(f);
   };
-  const heard = heardGains(stems, controls);
-  const silent = what === "mix" && Object.keys(heard).length === 0;
-  const picked = stems.filter((s) => chosen.includes(s));
-  const filter = format === "wav" ? { name: "WAV", extensions: ["wav"] } : { name: "FLAC", extensions: ["flac"] };
 
-  // where to write: a save dialog for one file, a folder for several
-  const choosePaths = async (): Promise<{ path: string; gains: Record<string, number> }[] | null> => {
-    if (what === "mix") {
-      const path = await save({ defaultPath: fileName(`${title} - ${t("Mix")}.${format}`), filters: [filter] });
-      return path ? [{ path, gains: heard }] : null;
-    }
-    if (picked.length === 1) {
-      const label = stemInfo(picked[0]).label;
-      const path = await save({ defaultPath: fileName(`${title} - ${label}.${format}`), filters: [filter] });
-      return path ? [{ path, gains: { [picked[0]]: 1 } }] : null;
-    }
-    // into a folder named after the song, made if needed; each file named after its stem
-    const dir = await open({ directory: true, title: t("Choose where to put the stems") });
+  // the stems each choice lists, and which of them can be ticked
+  const listed = what === "stems" ? stems : what === "gp5" ? stems.filter((s) => hasTab(s) && notes.stems.includes(s)) : what === "midi" ? stems.filter((s) => notes.stems.includes(s)) : [];
+  const picked = listed.filter((s) => chosen[what].includes(s));
+  const heard = heardGains(stems, controls);
+  const ext = what === "gp5" ? "gp5" : what === "midi" ? "mid" : format;
+  const filter =
+    what === "gp5"
+      ? { name: "Guitar Pro", extensions: ["gp5"] }
+      : what === "midi"
+        ? { name: "MIDI", extensions: ["mid"] }
+        : format === "wav"
+          ? { name: "WAV", extensions: ["wav"] }
+          : { name: "FLAC", extensions: ["flac"] };
+  const noNotes = (what === "gp5" || what === "midi") && listed.length === 0;
+  const blocked = noNotes || (what === "mix" ? Object.keys(heard).length === 0 : picked.length === 0);
+  const severalFiles = (what === "stems" || what === "midi") && picked.length > 1;
+
+  // one file: a save dialog; several: a folder named after the song, in a place the user picks
+  const savePath = (name: string) => save({ defaultPath: fileName(`${name}.${ext}`), filters: [filter] });
+  const folderPaths = async (names: string[]): Promise<string[] | null> => {
+    const dir = await open({ directory: true, title: t("Choose where to put the files") });
     if (typeof dir !== "string") return null;
-    const files = await Promise.all(
-      picked.map(async (s) => ({ path: await join(dir, fileName(title), fileName(`${stemInfo(s).label}.${format}`)), gains: { [s]: 1 } })),
-    );
-    const existing = await api.filesExisting(files.map((f) => f.path));
+    const paths = await Promise.all(names.map((n) => join(dir, fileName(title), fileName(`${n}.${ext}`))));
+    const existing = await api.filesExisting(paths);
     if (existing.length > 0) {
       const replace = await ask(t("{n} of these files are already in the folder “{folder}”. Replace them?", { n: existing.length, folder: title }), {
-        title: t("Export audio"),
+        title: t("Export"),
         kind: "warning",
         okLabel: t("Replace"),
         cancelLabel: t("Cancel"),
       });
       if (!replace) return null;
     }
-    return files;
+    return paths;
   };
+  const label = (s: string) => stemInfo(s).label;
 
   const run = async () => {
-    const files = await choosePaths();
-    if (!files) return;
-    setBusy(true);
     try {
-      const down = await api.exportAudio(id, files);
-      const saved = what === "mix" ? t("Saved the mix.") : files.length === 1 ? t("Saved the stem.") : t("Saved {n} stems.", { n: files.length });
-      onDone(down > 0.05 ? `${saved} ${t("Turned down {db} dB so it doesn't clip.", { db: down.toFixed(1) })}` : saved);
+      if (what === "gp5") {
+        const path = await savePath(title);
+        if (!path) return;
+        setBusy(true);
+        const { sections, chords } = marks();
+        await api.exportGp5(id, picked, path, sections, chords);
+        onDone(t("Saved the tablature as a Guitar Pro file."));
+      } else if (what === "midi") {
+        const paths = picked.length === 1 ? await savePath(`${title} - ${label(picked[0])}`).then((p) => (p ? [p] : null)) : await folderPaths(picked.map(label));
+        if (!paths) return;
+        setBusy(true);
+        for (const [i, s] of picked.entries()) await api.exportMidi(id, s, paths[i]);
+        onDone(paths.length === 1 ? t("Saved the notes as MIDI.") : t("Saved {n} MIDI files.", { n: paths.length }));
+      } else {
+        let files: { path: string; gains: Record<string, number> }[];
+        if (what === "mix") {
+          const path = await savePath(`${title} - ${t("Mix")}`);
+          if (!path) return;
+          files = [{ path, gains: heard }];
+        } else if (picked.length === 1) {
+          const path = await savePath(`${title} - ${label(picked[0])}`);
+          if (!path) return;
+          files = [{ path, gains: { [picked[0]]: 1 } }];
+        } else {
+          const paths = await folderPaths(picked.map(label));
+          if (!paths) return;
+          files = picked.map((s, i) => ({ path: paths[i], gains: { [s]: 1 } }));
+        }
+        setBusy(true);
+        const down = await api.exportAudio(id, files);
+        const saved = what === "mix" ? t("Saved the mix.") : files.length === 1 ? t("Saved the stem.") : t("Saved {n} stems.", { n: files.length });
+        onDone(down > 0.05 ? `${saved} ${t("Turned down {db} dB so it doesn't clip.", { db: down.toFixed(1) })}` : saved);
+      }
       onClose();
     } catch (e) {
-      onError(t("Could not export the audio: {msg}", { msg: String(e) }));
+      onError(t("Could not export: {msg}", { msg: errorText(e) }));
       setBusy(false);
     }
   };
 
+  const notesHint =
+    notes.status === "working"
+      ? t("Finding the notes… They're ready a moment after the song is split.")
+      : notes.status === "no-model"
+        ? t("Tablature and MIDI need the note finder.")
+        : notes.status === "failed"
+          ? t("Could not find the notes of this song.")
+          : what === "gp5"
+            ? t("This song has no guitar or bass stem.")
+            : t("This song has no stem with notes (guitar, bass or piano).");
+
   return (
-    <Sheet label={t("Export audio")} onClose={busy ? () => {} : onClose} className="export-sheet">
+    <Sheet label={t("Export")} onClose={busy ? () => {} : onClose} className="export-sheet">
       <header className="sheet-head">
-        <h2>{t("Export audio")}</h2>
+        <h2>{t("Export")}</h2>
         <button className="quiet icon close" onClick={onClose} disabled={busy} aria-label={t("Close")} title={t("Close (Esc)")}>
           <CloseIcon />
         </button>
@@ -110,43 +164,60 @@ export function ExportSheet({ id, title, stems, controls, onClose, onDone, onErr
         options={[
           ["stems", t("Stems")],
           ["mix", t("Mix as heard")],
+          ["gp5", t("Tab (GP5)")],
+          ["midi", t("MIDI")],
         ]}
       />
-      {what === "stems" ? (
-        <div className="export-stems">
-          {stems.map((s) => (
-            <label key={s} className="check">
-              <input
-                type="checkbox"
-                checked={chosen.includes(s)}
-                onChange={(e) => setChosen((c) => (e.target.checked ? [...c, s] : c.filter((x) => x !== s)))}
-              />
-              {stemInfo(s).label}
-            </label>
-          ))}
-        </div>
-      ) : (
+      {what === "mix" ? (
         <p className="note">
-          {silent
+          {Object.keys(heard).length === 0
             ? t("Every stem is muted: unmute what you want to hear first.")
             : t("The stems you hear, at their volumes, in one file. Speed, pitch and the loop are not applied.")}
         </p>
+      ) : noNotes ? (
+        <p className="note">
+          {notesHint}{" "}
+          {notes.status === "no-model" && (
+            <button className="link" onClick={onOpenModels}>
+              {t("Add it in Settings")}
+            </button>
+          )}
+        </p>
+      ) : (
+        <>
+          <div className="export-stems">
+            {listed.map((s) => (
+              <label key={s} className="check">
+                <input
+                  type="checkbox"
+                  checked={chosen[what].includes(s)}
+                  onChange={(e) => setChosen((c) => ({ ...c, [what]: e.target.checked ? [...c[what], s] : c[what].filter((x) => x !== s) }))}
+                />
+                {label(s)}
+              </label>
+            ))}
+          </div>
+          {what === "gp5" && <p className="note">{t("One Guitar Pro 5 file with a track per stem, the chord names and the sections.")}</p>}
+          {what === "midi" && <p className="note">{t("A MIDI file per stem, at the song's tempo.")}</p>}
+        </>
       )}
-      <div className="export-format">
-        <span>{t("Format")}</span>
-        <Segmented<Format>
-          label={t("Format")}
-          value={format}
-          onChange={setFormat}
-          options={[
-            ["wav", t("WAV, 24-bit")],
-            ["flac", t("FLAC, smaller")],
-          ]}
-        />
-      </div>
+      {(what === "stems" || what === "mix") && (
+        <div className="export-format">
+          <span>{t("Format")}</span>
+          <Segmented<Format>
+            label={t("Format")}
+            value={format}
+            onChange={setFormat}
+            options={[
+              ["wav", t("WAV, 24-bit")],
+              ["flac", t("FLAC, smaller")],
+            ]}
+          />
+        </div>
+      )}
       <div className="export-actions">
-        <button className="primary" disabled={busy || silent || (what === "stems" && picked.length === 0)} onClick={run}>
-          {busy ? t("Exporting…") : what === "stems" && picked.length > 1 ? t("Export {n} files…", { n: picked.length }) : t("Export…")}
+        <button className="primary" disabled={busy || blocked} onClick={run}>
+          {busy ? t("Exporting…") : severalFiles ? t("Export {n} files…", { n: picked.length }) : t("Export…")}
         </button>
       </div>
     </Sheet>

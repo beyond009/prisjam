@@ -78,7 +78,6 @@ type Props = {
     tabShown: string[];
     tabs: Record<string, StemTab>;
     onToggle: (stem: string) => void;
-    onExport: (stem: string, as: "midi" | "gp5") => void;
     onOpenModels: () => void;
   };
 };
@@ -332,17 +331,7 @@ export function Lanes(props: Props) {
                   onChange={(e) => onControl(i, { ...c, gain: Number(e.target.value) })}
                   onDoubleClick={() => onControl(i, { ...c, gain: 1 })}
                 />
-                {asTab ? (
-                  <button className="link midi-export" title={t("Save the guitar and bass as a Guitar Pro file")} onClick={() => nt.onExport(name, "gp5")}>
-                    {t("GP5")}
-                  </button>
-                ) : showNotes ? (
-                  <button className="link midi-export" title={t("Save these notes as a MIDI file")} onClick={() => nt.onExport(name, "midi")}>
-                    {t("MIDI")}
-                  </button>
-                ) : (
-                  <span className="gain-value">{Math.abs(c.gain - 1) < 0.005 ? "" : gainText(c.gain)}</span>
-                )}
+                <span className="gain-value">{Math.abs(c.gain - 1) < 0.005 ? "" : gainText(c.gain)}</span>
               </div>
               <div className="wave-cell" {...scrub}>
                 {analysis && <BeatGrid analysis={analysis} view={view} width={width} />}

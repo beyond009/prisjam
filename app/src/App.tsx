@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ask, open, save } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import {
   api,
   errorText,
@@ -12,7 +12,6 @@ import {
   type MidiInput,
   type Prefs,
   type Progress,
-  type Mark,
   type SongNotes,
   type StemTab,
   type Track,
@@ -21,7 +20,7 @@ import { hasNotes, loadShown, saveShown } from "./Notes";
 import { hasTab, loadTabShown, saveTabShown } from "./Tab";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
-import { ExportSheet } from "./Export";
+import { ExportSheet, type NotesStatus } from "./Export";
 import { Logo } from "./Logo";
 import { Overview } from "./Overview";
 import { PracticeBar } from "./PracticeBar";
@@ -344,34 +343,6 @@ export default function App() {
     };
   }, [songNotes?.id, songNotes?.n, songAnalysis, tabKey]);
   const songTabs = tabs && songNotes && tabs.id === songNotes.id && tabs.of === songNotes.n ? tabs.byStem : {};
-  const exportMidi = useCallback(async (id: string, title: string, stem: string) => {
-    const label = stemInfo(stem).label;
-    const path = await save({
-      defaultPath: `${title} - ${label}.mid`.replace(/[\\/:*?"<>|]/g, "_"),
-      filters: [{ name: "MIDI", extensions: ["mid"] }],
-    });
-    if (!path) return;
-    try {
-      await api.exportMidi(id, stem, path);
-      setToast(t("Saved the {label} notes as MIDI.", { label }));
-    } catch (e) {
-      setError(t("Could not save the MIDI file: {msg}", { msg: errorText(e) }));
-    }
-  }, []);
-  const exportGp5 = useCallback(async (id: string, title: string, stem: string, sections: Mark[], chords: Mark[]) => {
-    const path = await save({
-      defaultPath: `${title}.gp5`.replace(/[\\/:*?"<>|]/g, "_"),
-      filters: [{ name: "Guitar Pro", extensions: ["gp5"] }],
-    });
-    if (!path) return;
-    try {
-      await api.exportGp5(id, stem, path, sections, chords);
-      setToast(t("Saved the guitar and bass tablature as a Guitar Pro file."));
-    } catch (e) {
-      setError(t("Could not save the Guitar Pro file: {msg}", { msg: errorText(e) }));
-    }
-  }, []);
-
   // ---------- practice: keep the player in step ----------
 
   const bpm = songAnalysis?.bpm ?? null;
@@ -741,6 +712,24 @@ export default function App() {
 
   // ---------- keyboard and pedals ----------
 
+  const notesStatus: NotesStatus = !songNotes || songNotes.working
+                    ? "working"
+                    : songNotes.failed
+                      ? hasNoteModel
+                        ? "failed"
+                        : "no-model"
+                      : "ready";
+  // sections and chords as shown, chords at the recording's pitch
+  const gp5Marks = () => {
+    const spelling = spellingFor(songAnalysis?.key, 0);
+    const spans = songChords?.c ? tidy(songChords.c.spans, songAnalysis, !songChords.c.edited) : [];
+    const chords = spans
+      .map((s) => ({ t: s.start, c: parseHarte(s.chord) }))
+      .filter((s) => s.c)
+      .map((s) => ({ t: s.t, name: chordName(s.c, 0, spelling) }));
+    const sections = practice.sections.map((s) => ({ t: s.t, name: s.label }));
+    return { sections, chords };
+  };
   const canExport = !!track && track.stems.length > 0 && ready && !running;
   const openExport = () => canExport && setShowExport(true);
   const keys = useRef({ openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
@@ -1022,7 +1011,7 @@ export default function App() {
                           }}
                         >
                           <ExportIcon />
-                          {t("Export audio…")}
+                          {t("Export…")}
                         </button>
                       )}
                       <button
@@ -1080,30 +1069,11 @@ export default function App() {
                 }}
                 notes={{
                   byStem: Object.fromEntries(Object.entries(songNotes?.n?.stems ?? {}).map(([k, v]) => [k, v.notes])),
-                  status: !songNotes || songNotes.working
-                    ? "working"
-                    : songNotes.failed
-                      ? hasNoteModel
-                        ? "failed"
-                        : "no-model"
-                      : "ready",
+                  status: notesStatus,
                   shown: notesShown,
                   tabShown,
                   tabs: songTabs,
                   onToggle: toggleNotes,
-                  onExport: (stem, as) => {
-                    const title = track?.title ?? "Prisjam";
-                    if (as === "midi") return exportMidi(loaded.trackId, title, stem);
-                    // sections and chords as shown, chords at the recording's pitch
-                    const spelling = spellingFor(songAnalysis?.key, 0);
-                    const spans = songChords?.c ? tidy(songChords.c.spans, songAnalysis, !songChords.c.edited) : [];
-                    const chords = spans
-                      .map((s) => ({ t: s.start, c: parseHarte(s.chord) }))
-                      .filter((s) => s.c)
-                      .map((s) => ({ t: s.t, name: chordName(s.c, 0, spelling) }));
-                    const sections = practice.sections.map((s) => ({ t: s.t, name: s.label }));
-                    return exportGp5(loaded.trackId, title, stem, sections, chords);
-                  },
                   onOpenModels: () => setShowSettings(true),
                 }}
               />
@@ -1200,6 +1170,12 @@ export default function App() {
           title={track.title}
           stems={loaded.stems}
           controls={controls}
+          notes={{ stems: Object.keys(songNotes?.n?.stems ?? {}), status: notesStatus }}
+          marks={gp5Marks}
+          onOpenModels={() => {
+            setShowExport(false);
+            setShowSettings(true);
+          }}
           onClose={() => setShowExport(false)}
           onDone={setToast}
           onError={setError}
@@ -1467,7 +1443,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["+  −", "Zoom in or out"],
       ["F", "Show the whole song"],
       ["⌘O", "Add songs"],
-      ["⌘E", "Export audio"],
+      ["⌘E", "Export audio, tablature or MIDI"],
     ],
   ],
 ];

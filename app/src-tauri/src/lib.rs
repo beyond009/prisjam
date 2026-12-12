@@ -589,13 +589,13 @@ struct Mark {
     name: String,
 }
 
-/// Writes the song's guitar and bass stems as tablature in one Guitar Pro 5 file, a track each
-/// (`first` leading, with the chord names over it), with the sections as markers.
+/// Writes guitar and bass stems as tablature in one Guitar Pro 5 file, a track each, guitars
+/// before bass (the first track has the chord names over it), with the sections as markers.
 #[tauri::command]
 fn notes_export_gp5(
     state: State<'_, AppState>,
     id: String,
-    first: String,
+    stems: Vec<String>,
     path: String,
     sections: Vec<Mark>,
     chords: Vec<Mark>,
@@ -603,9 +603,10 @@ fn notes_export_gp5(
     let run = || -> Result<()> {
         let notes = state.library.notes(&id)?.context("no notes yet")?;
         let grid = song_grid(&state, &id, &notes)?;
-        let mut stems: Vec<&String> = notes.stems.keys().filter(|s| tab_settings(s).is_some()).collect();
-        // the chosen stem first, then guitars before bass, as the stems are ordered
-        stems.sort_by_key(|s| (**s != first, *s == "bass", (*s).clone()));
+        let mut stems: Vec<&String> =
+            stems.iter().filter(|s| tab_settings(s).is_some() && notes.stems.contains_key(*s)).collect();
+        anyhow::ensure!(!stems.is_empty(), "no guitar or bass notes to write");
+        stems.sort_by_key(|s| (*s == "bass", (*s).clone()));
         let tabs: Vec<(&String, analyze::Tab)> =
             stems.into_iter().map(|s| Ok((s, stem_tab(s, &notes, &grid)?))).collect::<Result<_>>()?;
         let title = state.library.get(&id).map(|t| t.title).unwrap_or_default();

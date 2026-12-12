@@ -745,16 +745,6 @@ kbd {
   flex-basis: 260px;
   min-height: 150px;
 }
-button.link.midi-export {
-  font-size: 11px;
-  text-decoration: none;
-  min-width: 52px;
-  text-align: right;
-  color: var(--muted);
-}
-button.link.midi-export:hover {
-  color: var(--bone);
-}
 
 /* volume: a hairline track with a small stem-coloured knob; quiet until touched */
 .gain {

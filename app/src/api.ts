@@ -128,9 +128,9 @@ export const api = {
   analyzeNotes: (id: string) => invoke<SongNotes>("analyze_notes", { id }),
   exportMidi: (id: string, stem: string, path: string) => invoke<void>("notes_export_midi", { id, stem, path }),
   notesTab: (id: string, stem: string) => invoke<StemTab>("notes_tab", { id, stem }),
-  /** All guitar and bass stems, `first` leading; sections and chords as shown. */
-  exportGp5: (id: string, first: string, path: string, sections: Mark[], chords: Mark[]) =>
-    invoke<void>("notes_export_gp5", { id, first, path, sections, chords }),
+  /** Guitar and bass stems as tablature, guitars first; sections and chords as shown. */
+  exportGp5: (id: string, stems: string[], path: string, sections: Mark[], chords: Mark[]) =>
+    invoke<void>("notes_export_gp5", { id, stems, path, sections, chords }),
   /** Writes each file from the stems at the given gains (WAV, or FLAC by extension); returns
    * how many dB the export was turned down so nothing clips. */
   exportAudio: (id: string, files: { path: string; gains: Record<string, number> }[]) =>
