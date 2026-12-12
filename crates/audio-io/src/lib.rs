@@ -140,6 +140,28 @@ pub fn write_wav(path: &Path, channels: &[Vec<f32>], sample_rate: u32) -> Result
     Ok(())
 }
 
+/// Writes 24-bit integer WAV, the samples multiplied by `gain` first; anything still past full
+/// scale is clipped. For files people take elsewhere: every program reads it.
+pub fn write_wav24(path: &Path, channels: &[Vec<f32>], sample_rate: u32, gain: f32) -> Result<()> {
+    let spec = hound::WavSpec {
+        channels: channels.len() as u16,
+        sample_rate,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let tmp = path.with_extension("wav.part");
+    let mut w = hound::WavWriter::new(std::io::BufWriter::new(std::fs::File::create(&tmp)?), spec)?;
+    let scale = gain * 8_388_608.0;
+    for i in 0..channels.first().map_or(0, Vec::len) {
+        for c in channels {
+            w.write_sample((c[i] * scale).round().clamp(-8_388_608.0, 8_388_607.0) as i32)?;
+        }
+    }
+    w.finalize()?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Reads a WAV (float or int PCM) as planar f32.
 pub fn read_wav(path: &Path) -> Result<Audio> {
     let r = hound::WavReader::open(path).with_context(|| format!("open {}", path.display()))?;

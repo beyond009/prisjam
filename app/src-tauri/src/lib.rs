@@ -1,6 +1,7 @@
 //! Tauri shell: thin commands over the engines. All heavy work runs on blocking threads;
 //! progress is pushed to the UI as `separate-progress` events.
 
+mod export;
 mod library;
 mod midi;
 mod models;
@@ -495,6 +496,19 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
         eprintln!("notes for {id} in {:.1}s", t.elapsed().as_secs_f32());
         state.library.save_notes(&id, &out)?;
         Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+/// Writes stems, or mixes of them, as WAV or FLAC files (see `export`). Returns how many dB the
+/// export was turned down to keep it from clipping, 0 if not at all.
+#[tauri::command]
+async fn export_audio(app: tauri::AppHandle, id: String, files: Vec<export::ExportFile>) -> CmdResult<f32> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        export::export(&files, separate::SAMPLE_RATE, |name| state.library.read_stem(&id, name))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1033,6 +1047,7 @@ pub fn run() {
             chords_set,
             analyze_notes,
             notes_export_midi,
+            export_audio,
             notes_tab,
             notes_export_gp5,
             find_sections,

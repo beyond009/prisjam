@@ -131,6 +131,10 @@ export const api = {
   /** All guitar and bass stems, `first` leading; sections and chords as shown. */
   exportGp5: (id: string, first: string, path: string, sections: Mark[], chords: Mark[]) =>
     invoke<void>("notes_export_gp5", { id, first, path, sections, chords }),
+  /** Writes each file from the stems at the given gains (WAV, or FLAC by extension); returns
+   * how many dB the export was turned down so nothing clips. */
+  exportAudio: (id: string, files: { path: string; gains: Record<string, number> }[]) =>
+    invoke<number>("export_audio", { id, files }),
   prefsGet: (id: string) => invoke<Prefs>("prefs_get", { id }),
   prefsSet: (id: string, prefs: Prefs) => invoke<void>("prefs_set", { id, prefs }),
   models: () => invoke<ModelStatus[]>("models_list"),

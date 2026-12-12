@@ -21,6 +21,7 @@ import { hasNotes, loadShown, saveShown } from "./Notes";
 import { hasTab, loadTabShown, saveTabShown } from "./Tab";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
+import { ExportSheet } from "./Export";
 import { Logo } from "./Logo";
 import { Overview } from "./Overview";
 import { PracticeBar } from "./PracticeBar";
@@ -41,7 +42,7 @@ import {
 } from "./practice";
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings } from "./Settings";
 import { NeedsModelBanner, useModels } from "./Models";
-import { CloseIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, Sheet, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
+import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, Sheet, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
@@ -73,6 +74,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showKeys, setShowKeys] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [showExport, setShowExport] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
@@ -1004,6 +1006,18 @@ export default function App() {
                           {track.stems.includes("guitar-lead") ? t("Split guitar again") : t("Split guitar into lead and rhythm")}
                         </button>
                       )}
+                      {track.stems.length > 0 && ready && (
+                        <button
+                          className="quiet"
+                          onClick={() => {
+                            setShowMenu(false);
+                            setShowExport(true);
+                          }}
+                        >
+                          <ExportIcon />
+                          {t("Export audio…")}
+                        </button>
+                      )}
                       <button
                         className="quiet danger"
                         disabled={!!running}
@@ -1173,6 +1187,17 @@ export default function App() {
       </main>
 
       {showKeys && <ShortcutSheet onClose={() => setShowKeys(false)} />}
+      {showExport && track && loaded && loaded.trackId === track.id && (
+        <ExportSheet
+          id={track.id}
+          title={track.title}
+          stems={loaded.stems}
+          controls={controls}
+          onClose={() => setShowExport(false)}
+          onDone={setToast}
+          onError={setError}
+        />
+      )}
       {showSettings && <SettingsSheet settings={settings} onChange={setSettings} midi={midi} models={models} onClose={() => setShowSettings(false)} />}
 
       {dragging && (

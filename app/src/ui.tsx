@@ -222,6 +222,12 @@ export const SplitIcon = () => (
   </svg>
 );
 
+export const ExportIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
+    <path d="M8 2.5v7.5M4.75 6.75 8 10l3.25-3.25M3 13.5h10" />
+  </svg>
+);
+
 /** Six little level bars in the stem colours. They bob while `live`. */
 export function StemBars({ live = true }: { live?: boolean }) {
   return (
