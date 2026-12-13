@@ -44,7 +44,7 @@ import {
   type Practice,
 } from "./practice";
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings, type SettingsTab } from "./Settings";
-import { NeedsModelBanner, useModels } from "./Models";
+import { NeedsModelBanner, splitterMissing, useModels } from "./Models";
 import { useSounds } from "./Sounds";
 import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, FoldIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
@@ -91,10 +91,16 @@ export default function App() {
   const [mode, setMode] = useState<"songs" | "tabs">("songs");
   /** The song list folded away, for more room to practise. */
   const [listHidden, setListHiddenState] = useState(() => localStorage.getItem("prisjam.listHidden") === "1");
+  /** A narrow window: the song list opens over the page as a drawer, closed until asked for. */
+  const narrow = useNarrow();
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [narrow]);
   const setListHidden = (h: boolean) => {
+    if (narrow) return setDrawer(!h);
     localStorage.setItem("prisjam.listHidden", h ? "1" : "0");
     setListHiddenState(h);
   };
+  const listGone = narrow ? !drawer : listHidden;
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
@@ -118,6 +124,8 @@ export default function App() {
   const follow = useRef(true);
 
   const track = useMemo(() => tracks.find((t) => t.id === selected) ?? null, [tracks, selected]);
+  /** With no song open the list is the page: kept open beside it, however narrow. */
+  const docked = narrow && !track && tracks.length > 0;
   const running = selected ? progress[selected] : undefined;
   const ready = !!loaded && loaded.trackId === selected;
   const dur = loaded?.duration ?? 0;
@@ -785,8 +793,11 @@ export default function App() {
   };
   const canExport = !!track && track.stems.length > 0 && ready && !running;
   const openExport = () => canExport && setShowExport(true);
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
   const toggleList = () => {
     setMode("songs");
+    if (narrowRef.current) return setDrawer((d) => !d);
     setListHiddenState((h) => {
       localStorage.setItem("prisjam.listHidden", h ? "0" : "1");
       return !h;
@@ -836,6 +847,7 @@ export default function App() {
       } else if (key === "Escape") {
         setShowKeys(false);
         setShowMenu(false);
+        setDrawer(false);
       } else if (!k.dur) {
         return;
       } else if (!isSlider && (key === "ArrowLeft" || key === "ArrowRight")) {
@@ -914,7 +926,7 @@ export default function App() {
   const atMaxZoom = dur ? view.span <= Math.min(MIN_SPAN, dur) + 0.01 : true;
 
   return (
-    <div className={`shell${mode === "tabs" || listHidden ? " no-list" : ""}`}>
+    <div className={`shell${mode === "tabs" || (listGone && !docked) ? " no-list" : ""}${narrow && !docked ? " narrow" : ""}`}>
       <nav className="rail" aria-label={t("Sections of the app")}>
         <div className="rail-logo">
           <Logo />
@@ -922,8 +934,8 @@ export default function App() {
         <button
           className={mode === "songs" ? "on" : ""}
           aria-current={mode === "songs"}
-          onClick={() => (mode === "songs" ? setListHidden(!listHidden) : setMode("songs"))}
-          title={mode === "songs" ? (listHidden ? t("Show the song list (⌘\\)") : t("Hide the song list (⌘\\)")) : undefined}
+          onClick={() => (mode === "songs" ? setListHidden(!listGone) : setMode("songs"))}
+          title={mode === "songs" ? (listGone ? t("Show the song list (⌘\\)") : t("Hide the song list (⌘\\)")) : undefined}
         >
           <SongsIcon />
           <span>{t("Songs")}</span>
@@ -933,12 +945,17 @@ export default function App() {
           <span>{t("Tabs")}</span>
         </button>
         <div className="rail-spacer" />
-        <button onClick={() => openSettings()}>
+        <button
+          onClick={() => openSettings(splitterMissing(models) ? "models" : undefined)}
+          title={splitterMissing(models) ? t("The stem splitter isn't downloaded yet") : undefined}
+        >
+          {splitterMissing(models) && <span className="rail-dot" aria-label={t("The stem splitter isn't downloaded yet")} />}
           <GearIcon />
           <span>{t("Settings")}</span>
         </button>
       </nav>
-      <aside className="library" hidden={mode === "tabs" || listHidden}>
+      {narrow && drawer && !docked && mode !== "tabs" && <div className="drawer-scrim" onClick={() => setDrawer(false)} />}
+      <aside className="library" hidden={mode === "tabs" || (listGone && !docked)}>
         <header className="library-head">
           <h2>{t("Songs")}</h2>
           <button className="add" onClick={addSongs} title={t("Add songs (⌘O)")}>
@@ -965,6 +982,7 @@ export default function App() {
                 onClick={() => {
                   setSelected(song.id);
                   setMode("songs");
+                  setDrawer(false);
                 }}
               >
                 <span className="song-title" title={song.title}>
@@ -983,7 +1001,7 @@ export default function App() {
       </aside>
 
       <main className="stage">
-        {mode !== "tabs" && <NeedsModelBanner models={models} onOpenSettings={() => openSettings("models")} />}
+        {mode !== "tabs" && <NeedsModelBanner models={models} needed={!track || track.stems.length === 0} onOpenSettings={() => openSettings("models")} />}
         {error && (
           <div className="error" role="alert">
             <span>{error}</span>
@@ -1744,4 +1762,17 @@ function ShortcutSheet({ onClose }: { onClose: () => void }) {
       </p>
     </Sheet>
   );
+}
+
+/** True while the window is too narrow to keep the song list open beside the page. */
+function useNarrow(): boolean {
+  const q = "(max-width: 1199px)";
+  const [narrow, setNarrow] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const on = () => setNarrow(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return narrow;
 }

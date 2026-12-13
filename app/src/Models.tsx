@@ -182,14 +182,22 @@ export function ModelsGroup({ models }: { models: Models }) {
 }
 
 /** Shown above the stage while the stem splitter is missing. */
-export function NeedsModelBanner({ models, onOpenSettings }: { models: Models; onOpenSettings: () => void }) {
+/** The stem splitter isn't installed yet (and no download of it is under way). */
+export function splitterMissing(models: Models): boolean {
+  const main = models.list?.find((m) => m.required && !m.installed);
+  return !!main && !models.progress[main.id];
+}
+
+/** Asks for the stem splitter where it's needed: with no song open, or on a song not yet split.
+ * A download under way shows wherever it is. */
+export function NeedsModelBanner({ models, onOpenSettings, needed = true }: { models: Models; onOpenSettings: () => void; needed?: boolean }) {
   useLang();
   // "later" hides it until the next start; a download under way still shows
   const [later, setLater] = useState(() => sessionStorage.getItem("prisjam.splitterLater") === "1");
   const main = models.list?.find((m) => m.required && !m.installed);
   if (!main) return null;
   const p = models.progress[main.id];
-  if (later && !p) return null;
+  if ((later || !needed) && !p) return null;
   return (
     <div className="model-banner" role="status">
       <span>

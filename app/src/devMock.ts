@@ -307,7 +307,16 @@ export function installDevMock() {
         const sc = mockScore("a") as { tracks: { instrument: string }[]; drums?: unknown[] };
         const parts = [...sc.tracks, ...((sc.drums ?? []) as { instrument: string }[])];
         const voices = parts.map((x) => (x.instrument === "drums" ? { kind: "font", pack: "basic", bank: 128, preset: 0 } : { kind: "font", pack: "basic", bank: 0, preset: 27 }));
-        return { tracks: parts.map(() => "part"), voices, duration: 60, timeline: [] };
+        // bars one after another at the score's tempo (repeats not written out)
+        const full = sc as unknown as { tempo: number; bars: { num: number; den: number }[] };
+        let at = 0;
+        const timeline = full.bars.map((b, bar) => {
+          const beat = (60 / (full.tempo || 120)) * (4 / b.den);
+          const times = Array.from({ length: b.num + 1 }, (_, k) => at + k * beat);
+          at = times[b.num];
+          return { bar, times };
+        });
+        return { tracks: parts.map(() => "part"), voices, duration: Math.max(1, at), timeline };
       }
       case "tablib_voice":
         return null;

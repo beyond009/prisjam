@@ -6252,4 +6252,91 @@ button.tablib-by:hover {
   font-size: 11px;
   color: var(--faint);
   letter-spacing: 0.04em;
+
+/* a narrow window: the song list is a drawer over the page, and the practice chips show
+   their values and icons, their names left to the tooltip and screen readers */
+@media (max-width: 1199px) {
+  .shell.narrow,
+  .shell.narrow.no-list {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+  .shell.narrow .library {
+    position: fixed;
+    z-index: 40;
+    top: 0;
+    bottom: 0;
+    left: 72px;
+    width: 264px;
+    overflow-y: auto;
+    border-right: 1px solid var(--line);
+    box-shadow: 8px 0 28px var(--shadow);
+  }
+  .drawer-scrim {
+    position: fixed;
+    z-index: 39;
+    inset: 0 0 0 72px;
+    background: color-mix(in srgb, var(--ground) 40%, transparent);
+  }
+  .transport .chip-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* something in Settings wants attention: the stem splitter isn't downloaded */
+.rail > button {
+  position: relative;
+}
+.rail-dot {
+  position: absolute;
+  top: 6px;
+  right: 14px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--panel) 70%, var(--ground));
+}
+
+/* the fretboard folds away to a line, and back */
+.fretboard {
+  position: relative;
+}
+.fretboard-hide {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0;
+}
+.fretboard:hover .fretboard-hide,
+.fretboard-hide:focus-visible {
+  opacity: 1;
+}
+.fretboard-show {
+  flex-shrink: 0;
+  align-self: flex-start;
+  font-size: var(--t-xs);
+  color: var(--muted);
+  padding: 4px 10px;
+}
+@media (hover: none) {
+  .fretboard-hide {
+    opacity: 1;
+  }
+}
+
+/* bars looped on a tab page: the loop's violet, as on the song page */
+.sp-loop {
+  fill: color-mix(in srgb, var(--loop) 11%, transparent);
+  stroke: none;
 }
