@@ -46,6 +46,8 @@ export function useTabEdit({ id, onScore, onError }: Options) {
   /** Where a Shift-click selection started. */
   const [anchor, setAnchor] = useState<Sel | null>(null);
   const [hasClip, setHasClip] = useState(!!clipboard);
+  /** Moving a part down failed (a note below the lowest string): offer tuning it down instead. */
+  const [offerTune, setOfferTune] = useState<{ track: number; by: number } | null>(null);
   const live = useRef({ id, onScore, onError, sel, bars: 0 });
   live.current = { id, onScore, onError, sel, bars: view?.score.bars.length ?? 0 };
 
@@ -58,6 +60,7 @@ export function useTabEdit({ id, onScore, onError }: Options) {
 
   const take = useCallback((v: ScoreView, track: number | null, relayout = false) => {
     setView(v);
+    setOfferTune(null);
     live.current.onScore(v.score, track, relayout);
     // the place stays on the score as it is now
     const last = v.score.bars.length - 1;
@@ -167,7 +170,27 @@ export function useTabEdit({ id, onScore, onError }: Options) {
     run({ op: "paste", at: { track: sel.track, bar: sp.bar, beat: sp.beat, string: sel.string }, clip: clipboard });
   }, [score, sel, span, run]);
   const clear = useCallback(() => range && run({ op: "clearRange", range }), [range, run]);
-  const transpose = useCallback((semitones: number) => range && run({ op: "transpose", range, semitones }), [range, run]);
+  const transpose = useCallback(
+    (semitones: number) => {
+      const id = live.current.id;
+      if (!id || !range) return;
+      api.tabeditEdit(id, { op: "transpose", range, semitones }).then(
+        (v) => take(v, range.track),
+        (e) => {
+          live.current.onError(errorText(e));
+          if (semitones < 0) setOfferTune({ track: range.track, by: semitones });
+        },
+      );
+    },
+    [range, take],
+  );
+  /** The whole part down by retuning its strings, frets kept: how players drop a song. */
+  const tuneDown = useCallback(() => {
+    const tr = offerTune && score?.tracks[offerTune.track];
+    if (!offerTune || !tr) return;
+    run({ op: "setTuning", track: offerTune.track, strings: tr.strings.map((p) => p + offerTune.by), capo: tr.capo ?? 0 });
+    setOfferTune(null);
+  }, [offerTune, score, run]);
   const insertBars = useCallback((after: boolean) => bars && run({ op: "insertBars", at: after ? bars[1] + 1 : bars[0], count: 1 }), [bars, run]);
   const deleteBars = useCallback(() => bars && run({ op: "deleteBars", from: bars[0], count: bars[1] - bars[0] + 1 }), [bars, run]);
 
@@ -207,6 +230,9 @@ export function useTabEdit({ id, onScore, onError }: Options) {
     span: on && span ? { from: span[0], to: span[1] } : null,
     bars,
     hasClip,
+    offerTune,
+    tuneDown,
+    dismissTune: () => setOfferTune(null),
     select,
     start,
     stop,
@@ -521,6 +547,16 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
           ♯
         </button>
       </div>
+      {ed.offerTune && (
+        <span className="tabedit-offer">
+          <button className="primary" onClick={ed.tuneDown}>
+            {t("Tune the whole part down {n}", { n: -ed.offerTune.by })}
+          </button>
+          <button className="quiet icon" onClick={ed.dismissTune} aria-label={t("Close")}>
+            ×
+          </button>
+        </span>
+      )}
       <span className="tabedit-hint">
         {drums
           ? t("Drum parts can't be edited yet.")

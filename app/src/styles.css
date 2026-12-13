@@ -5984,3 +5984,12 @@ button.tablib-by:hover {
   stroke: color-mix(in srgb, var(--focus) 45%, transparent);
   stroke-width: 1;
 }
+.tabedit-offer {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.tabedit-offer .primary {
+  height: 28px;
+  font-size: var(--t-xs);
+}

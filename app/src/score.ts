@@ -85,6 +85,7 @@ export type Edit =
   | { op: "moveString"; at: Cursor; by: number }
   | { op: "toggle"; at: Cursor; effect: Effect }
   | { op: "setText"; at: Cursor; text: string }
+  | { op: "setTuning"; track: number; strings: number[]; capo: number }
   | { op: "insertBars"; at: number; count: number }
   | { op: "deleteBars"; from: number; count: number }
   | { op: "setTimeSignature"; bar: number; num: number; den: number }

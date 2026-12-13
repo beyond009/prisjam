@@ -631,6 +631,7 @@ const ZH: Record<string, string> = {
   "Down a semitone (⌥↓ with a range)": "降半音（选中范围时 ⌥↓）",
   "Up a semitone (⌥↑ with a range)": "升半音（选中范围时 ⌥↑）",
   "A range is picked: copy, cut, clear or transpose it. Esc lets go.": "已选中一段：可以复制、剪切、清除或移调。按 Esc 取消选择。",
+  "Tune the whole part down {n}": "改为整个声部降 {n} 个半音调弦",
   "Chorus pedal": "合唱",
   Blend: "混合",
   Ambience: "空间",
