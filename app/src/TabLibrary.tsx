@@ -36,6 +36,18 @@ type Tab = "popular" | "recent" | "artists" | "mine" | "found" | "artist";
 
 /** The pages of the site's artist index: names starting with a digit, then a .. z. */
 const LETTERS = ["09", ..."abcdefghijklmnopqrstuvwxyz"];
+const NOTE_NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
+const noteName = (p: number) => NOTE_NAMES[((p % 12) + 12) % 12];
+/** Common tunings by open strings (highest first), named. English text, translated where shown. */
+const TUNING_NAMES: [string, string][] = [
+  ["64,59,55,50,45,40", "Standard"],
+  ["64,59,55,50,45,38", "Drop D"],
+  ["63,58,54,49,44,39", "Half step down"],
+  ["62,57,53,48,43,38", "Whole step down"],
+  ["62,57,53,48,43,36", "Drop C"],
+  ["43,38,33,28", "Standard"],
+  ["43,38,33,26", "Drop D"],
+];
 const letterOf = (name: string) => {
   const c = name.trim().toLowerCase()[0] ?? "";
   return /[0-9]/.test(c) ? "09" : /[a-z]/.test(c) ? c : null;
@@ -580,6 +592,26 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                     {t("From {site}", { site: src.site })}
                   </button>
                 )}
+                {(() => {
+                  // the part shown: its tuning (named when it's a common one) and capo
+                  const tr = viewing.score.tracks[viewing.track];
+                  if (!tr) return null;
+                  const notes = tr.strings.slice().reverse().map(noteName).join(" ");
+                  const named = TUNING_NAMES.find((x) => x[0] === tr.strings.join(","))?.[1];
+                  return (
+                    <>
+                      <span title={t("Tuning of {part}", { part: tr.name || t("Part {n}", { n: viewing.track + 1 }) })}>
+                        {t("Tuning")} <b>{named ? t(named) : notes}</b>
+                        {named && <small className="facts-sub">{notes}</small>}
+                      </span>
+                      {!!tr.capo && (
+                        <span>
+                          <b>{t("Capo {n}", { n: tr.capo })}</b>
+                        </span>
+                      )}
+                    </>
+                  );
+                })()}
                 {(ed.view?.edited ?? viewing.tab.edited ?? mine.find((m) => m.id === viewing.tab.id)?.edited) && <span className="tag">{t("Edited")}</span>}
               </p>
             </div>

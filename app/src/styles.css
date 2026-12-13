@@ -6247,3 +6247,9 @@ button.tablib-by:hover {
 .tabedit-key.note {
   min-width: 26px;
 }
+.facts .facts-sub {
+  margin-left: 5px;
+  font-size: 11px;
+  color: var(--faint);
+  letter-spacing: 0.04em;
+}
