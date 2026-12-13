@@ -564,6 +564,12 @@ fn stem_tab(stem: &str, notes: &library::SongNotes, grid: &analyze::Grid) -> Res
     Ok(analyze::Tab::new(notes, grid, instrument, tuning))
 }
 
+/// Opens the system print dialog for the window (the score page; "Save as PDF" is in it).
+#[tauri::command]
+fn print_page(window: tauri::WebviewWindow) -> CmdResult<()> {
+    window.print().map_err(|e| e.to_string())
+}
+
 /// A name placed at a time in the song (a section, a chord), as the UI shows it.
 #[derive(serde::Deserialize)]
 struct Mark {
@@ -1033,6 +1039,7 @@ pub fn run() {
             tabsite::tabsite_details,
             tabsite::tabsite_import,
             tabsite::tabsite_open,
+            print_page,
             find_sections,
             player_load,
             player_play,

@@ -27,6 +27,12 @@ export type MasterBar = {
   times?: number[];
   tempo?: number;
   section?: string;
+  repeatOpen?: boolean;
+  /** Times the passage is played, on the bar that closes a repeat. */
+  repeatClose?: number;
+  /** Bits of the passes this bar is played on, in an alternate ending (bit 0: first time). */
+  alternate?: number;
+  tripletFeel?: boolean;
 };
 export type ScoreTrack = {
   name: string;

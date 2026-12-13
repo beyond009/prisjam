@@ -44,6 +44,8 @@ type Options = {
   basis: unknown[];
   /** Stems whose lane shows tablature. */
   shown: string[];
+  /** The track shown as a page, when the page is open. */
+  page: number | null;
   marks: () => { sections: Mark[]; chords: Mark[] };
   playing: boolean;
   seek: (t: number) => void;
@@ -63,8 +65,8 @@ export function useScore(o: Options) {
   // fetch: on a new song, new notes or beats, or when tablature is first shown
   const basisKey = o.basis;
   useEffect(() => {
-    const { id, shown, marks } = live.current;
-    if (!id || !shown.length) return;
+    const { id, shown, page, marks } = live.current;
+    if (!id || (!shown.length && page === null)) return;
     let stale = false;
     const m = marks();
     api.scoreGet(id, m.sections, m.chords).then(
@@ -75,12 +77,12 @@ export function useScore(o: Options) {
       stale = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [o.id, o.shown.length > 0, ...basisKey]);
+  }, [o.id, o.shown.length > 0 || o.page !== null, ...basisKey]);
 
   useEffect(() => setSel(null), [o.id]);
-  // the cursor goes when its lane stops showing tablature
+  // the cursor goes when its lane stops showing tablature (and the page doesn't show its track)
   const selStem = sel && score ? score.tracks[sel.track]?.stem : undefined;
-  const selShown = !!selStem && o.shown.includes(selStem);
+  const selShown = (!!selStem && o.shown.includes(selStem)) || (!!sel && o.page === sel.track);
   useEffect(() => {
     if (sel && !selShown) setSel(null);
   }, [sel, selShown]);

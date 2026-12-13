@@ -30,7 +30,8 @@ passage, slow it down or change its pitch without leaving the app. Nothing is up
   note. Save them as MIDI or as a Guitar Pro 5 file.
 - **Tablature editor.** Correct the tablature in its lane from the keyboard (frets, strings, note
   values, bends, slides, hammer-ons, palm mutes and more), with undo. Hear it through a built-in
-  plucked-string synth in place of the stem.
+  plucked-string synth in place of the stem. Or read it as a page: the tab set in lines with the
+  rhythm, techniques, repeats and sections, following the playhead, ready to print or save as PDF.
 - **Tabs from the web.** Search [gprotab.net](https://gprotab.net/) from inside the app and bring a
   Guitar Pro tab (GP3–5, .gpx or .gp) into the song: it is lined up with the recording and its
   parts matched to the guitar and bass stems. The tabs are shared by that site's users for personal

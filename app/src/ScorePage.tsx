@@ -1,0 +1,634 @@
+// The score as a page: one track's tablature set in systems across the width, bar after bar
+// like printed tab, with the rhythm under the strings, techniques over them, repeats, endings,
+// sections and chord names. The playhead follows the recording; clicking picks a note to edit
+// (the keyboard editing of useScore applies), and the page can be printed.
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { t } from "./i18n";
+import { barAt, barTicks, SIXTEENTH, tickAt, ticks, type Beat, type MasterBar, type Score, type ScoreNote, type ScoreTrack } from "./score";
+import type { Sel } from "./Tab";
+
+const S = 13; // between strings
+const BELOW = 34; // under the bottom string: the rhythm
+const GAP = 14; // between systems
+const MARGIN = 8;
+const CLEF = 24; // "TAB" at the start of a system
+const TIMESIG = 16;
+const REPEAT = 8;
+const PAD_L = 8;
+const PAD_R = 6;
+const ANCHOR = 7; // a beat's notes sit this far into its slot
+
+const NAMES = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
+const stringName = (p: number) => NAMES[((p % 12) + 12) % 12];
+
+/** Natural width of a beat's slot: longer notes get more room, but not in proportion. */
+const slot = (tk: number) => 15 + 21 * Math.sqrt(tk / 960);
+
+type BeatBox = { i: number; tick: number; ticks: number; x: number; w: number; b: Beat };
+type BarBox = { m: number; x: number; w: number; lead: number; timeSig: boolean; beats: BeatBox[] };
+/** A line of bars. `top` is the room above the strings, made of the rows this system needs:
+ * sections and chord names, ending brackets, P.M. and let ring, then bends and bar numbers. */
+type System = { y: number; top: number; h: number; bars: BarBox[]; names: boolean; chords: boolean; alt: boolean; pm: boolean; ring: boolean };
+type Layout = { systems: System[]; height: number; where: Map<number, [number, number]>; staff: number };
+
+function layout(score: Score, tr: ScoreTrack, width: number): Layout {
+  const n = tr.strings.length;
+  const staff = (n - 1) * S;
+  let y = 0;
+  const W = Math.max(200, width - 2 * MARGIN);
+  // natural sizes
+  const nat = score.bars.map((mb, m) => {
+    const prev = score.bars[m - 1];
+    const timeSig = !prev || prev.num !== mb.num || prev.den !== mb.den;
+    const beats: BeatBox[] = [];
+    let tick = 0;
+    (tr.bars[m]?.beats ?? []).forEach((b, i) => {
+      const tk = ticks(b.dur);
+      beats.push({ i, tick, ticks: tk, x: 0, w: slot(tk), b });
+      tick += tk;
+    });
+    if (!beats.length) beats.push({ i: -1, tick: 0, ticks: barTicks(mb), x: 0, w: slot(barTicks(mb)), b: { dur: { value: 1 }, notes: [] } as Beat });
+    const lead = (timeSig ? TIMESIG : 0) + (mb.repeatOpen ? REPEAT : 0);
+    const content = beats.reduce((s, b) => s + b.w, 0);
+    const fixed = lead + PAD_L + PAD_R + (mb.repeatClose ? REPEAT : 0);
+    return { m, timeSig, beats, lead, content, fixed };
+  });
+  // systems: fill greedily, then stretch the beats to the width
+  const systems: System[] = [];
+  let row: typeof nat = [];
+  let used = CLEF;
+  const flush = (last: boolean) => {
+    if (!row.length) return;
+    const content = row.reduce((s, b) => s + b.content, 0);
+    const fixed = CLEF + row.reduce((s, b) => s + b.fixed, 0);
+    const fill = (fixed + content) / W;
+    const k = last && fill < 0.7 ? 1 : Math.max(0.5, (W - fixed) / content);
+    let x = MARGIN + CLEF;
+    const bars: BarBox[] = row.map((r) => {
+      let bx = r.lead + PAD_L;
+      const beats = r.beats.map((b) => {
+        const w = b.w * k;
+        const out = { ...b, x: bx, w };
+        bx += w;
+        return out;
+      });
+      const w = bx + PAD_R + (score.bars[r.m].repeatClose ? REPEAT : 0);
+      const box = { m: r.m, x, w, lead: r.lead, timeSig: r.timeSig, beats };
+      x += w;
+      return box;
+    });
+    const notes = bars.flatMap((b) => b.beats.flatMap((x) => x.b.notes ?? []));
+    const names = systems.length === 0 || bars.some((b) => !!score.bars[b.m].section);
+    const chords = bars.some((b) => b.beats.some((x) => !!x.b.text));
+    const alt = bars.some((b) => !!score.bars[b.m].alternate);
+    const pm = notes.some((x) => x.palmMute);
+    const ring = notes.some((x) => x.letRing);
+    const top = 20 + (names ? 13 : 0) + (chords ? 13 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0);
+    const h = top + staff + BELOW + GAP;
+    systems.push({ y, top, h, bars, names, chords, alt, pm, ring });
+    y += h;
+    row = [];
+    used = CLEF;
+  };
+  for (const r of nat) {
+    const w = r.fixed + r.content;
+    if (row.length && used + w > W) flush(false);
+    // a time signature at the start of a system is shown anyway
+    row.push(r);
+    used += w;
+  }
+  flush(true);
+  const where = new Map<number, [number, number]>();
+  systems.forEach((s, si) => s.bars.forEach((b, bi) => where.set(b.m, [si, bi])));
+  return { systems, height: y, where, staff };
+}
+
+/** x of a tick inside a laid-out bar (absolute). */
+function xAt(bar: BarBox, tick: number): number {
+  const beats = bar.beats;
+  let k = beats.length - 1;
+  for (let i = 0; i < beats.length; i++) {
+    if (tick < beats[i].tick + beats[i].ticks) {
+      k = i;
+      break;
+    }
+  }
+  const b = beats[k];
+  const f = Math.max(0, Math.min(1, (tick - b.tick) / Math.max(1, b.ticks)));
+  return bar.x + b.x + ANCHOR + f * b.w;
+}
+
+/** The tick nearest an x inside a bar: a beat's start when close to one, else on the sixteenth grid. */
+function tickNear(bar: BarBox, x: number, len: number): number {
+  for (const b of bar.beats) {
+    if (Math.abs(bar.x + b.x + ANCHOR - x) <= 8 && b.i >= 0) return b.tick;
+  }
+  const beats = bar.beats;
+  for (const b of beats) {
+    const x0 = bar.x + b.x + ANCHOR;
+    if (x < x0 + b.w || b === beats[beats.length - 1]) {
+      const f = Math.max(0, (x - x0) / Math.max(1, b.w));
+      const t = b.tick + f * b.ticks;
+      return Math.max(0, Math.min(len - SIXTEENTH, Math.round(t / SIXTEENTH) * SIXTEENTH));
+    }
+  }
+  return 0;
+}
+
+function fretText(n: ScoreNote): string {
+  if (n.dead) return "x";
+  if (n.harmonic) return `<${n.fret}>`;
+  if (n.tie || n.ghost) return `(${n.fret})`;
+  return String(n.fret);
+}
+
+function bendText(peak: number): string {
+  const tones = Math.round(peak * 2) / 4; // semitones → whole tones, to a quarter
+  if (Math.abs(tones - 0.5) < 0.13) return "½";
+  if (Math.abs(tones - 1) < 0.13) return "full";
+  if (Math.abs(tones - 0.25) < 0.13) return "¼";
+  return Number.isInteger(tones) ? String(tones) : `${Math.floor(tones)}½`;
+}
+
+type Props = {
+  score: Score;
+  track: number;
+  onTrack: (i: number) => void;
+  position: number;
+  playing: boolean;
+  sel: Sel | null;
+  onSelect: (s: Sel) => void;
+  onClose: () => void;
+  onPrint: () => void;
+};
+
+export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onClose, onPrint }: Props) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    ro.observe(el);
+    setWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const ti = Math.min(Math.max(0, track), score.tracks.length - 1);
+  const tr = score.tracks[ti];
+  const lay = useMemo(() => (tr && width ? layout(score, tr, width) : null), [score, tr, width]);
+
+  // where the playhead is: bar, tick, and its system
+  const anchored = score.bars.length > 0 && score.bars.every((b) => (b.times?.length ?? 0) === b.num + 1);
+  const m = anchored ? barAt(score, position) : -1;
+  const at = lay && m >= 0 ? lay.where.get(m) : undefined;
+  const sys = at ? at[0] : -1;
+  // keep the playing system in view
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el || !lay || sys < 0 || !playing) return;
+    const s = lay.systems[sys];
+    const top = s.y;
+    if (top < el.scrollTop || top + s.h > el.scrollTop + el.clientHeight) {
+      el.scrollTo({ top: Math.max(0, top - el.clientHeight * 0.25), behavior: "smooth" });
+    }
+  }, [sys, playing, lay]);
+
+  const pick = (e: React.PointerEvent<SVGSVGElement>, si: number) => {
+    if (!lay || !tr) return;
+    const s = lay.systems[si];
+    const r = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top + s.y;
+    const bar = s.bars.find((b) => x >= b.x && x < b.x + b.w) ?? (x < s.bars[0].x ? s.bars[0] : undefined);
+    if (!bar) return;
+    const sy = y - s.y - s.top;
+    const string = Math.max(1, Math.min(tr.strings.length, Math.round(sy / S) + 1));
+    onSelect({ track: ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string });
+  };
+
+  return (
+    <div className="score-page">
+      <header className="score-page-head">
+        <div className="score-page-tracks" role="tablist" aria-label={t("Tracks")}>
+          {score.tracks.map((x, i) => (
+            <button key={i} role="tab" aria-selected={i === ti} className={i === ti ? "on" : ""} onClick={() => onTrack(i)}>
+              {x.name || t("Track {n}", { n: i + 1 })}
+            </button>
+          ))}
+        </div>
+        <span className="score-page-tuning">
+          {tr && tr.strings.slice().reverse().map(stringName).join(" ")}
+          {tr?.capo ? ` · ${t("capo {n}", { n: tr.capo })}` : ""}
+        </span>
+        <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
+          {t("Print…")}
+        </button>
+        <button className="quiet" onClick={onClose} title={t("Back to the stems (T)")}>
+          {t("Back to the stems")}
+        </button>
+      </header>
+      <div className="score-page-body" ref={wrap}>
+        <div className="score-page-print-title">
+          <h1>{score.title}</h1>
+          {score.artist && <p>{score.artist}</p>}
+          {tr && <p>{tr.name}</p>}
+          {score.source && <p className="source">{t("Tab from {site}: {artist} – {title}", { site: score.source.site, artist: score.source.artist, title: score.source.title })}</p>}
+        </div>
+        {lay && tr && (
+          <div className="score-page-sheet" style={{ height: lay.height }}>
+            {lay.systems.map((s, si) => {
+              return (
+                <svg key={si} className="score-system" width={width} height={s.h} viewBox={`0 ${s.y} ${width} ${s.h}`} onPointerDown={(e) => pick(e, si)}>
+                  <SystemView s={s} score={score} tr={tr} staff={lay.staff} width={width} first={si === 0} />
+                </svg>
+              );
+            })}
+            <Overlay lay={lay} score={score} ti={ti} position={position} m={m} sel={sel} width={width} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The playhead and the picked note, over the page. */
+function Overlay({ lay, score, ti, position, m, sel, width }: { lay: Layout; score: Score; ti: number; position: number; m: number; sel: Sel | null; width: number }) {
+  const parts: React.ReactNode[] = [];
+  if (m >= 0) {
+    const at = lay.where.get(m);
+    if (at) {
+      const s = lay.systems[at[0]];
+      const bar = s.bars[at[1]];
+      const x = xAt(bar, tickAt(score.bars[m], position));
+      parts.push(<rect key="bar" className="sp-now-bar" x={bar.x} y={s.y + s.top - 6} width={bar.w} height={lay.staff + 12} />);
+      parts.push(<line key="head" className="sp-playhead" x1={x} x2={x} y1={s.y + s.top - 10} y2={s.y + s.top + lay.staff + BELOW - 4} />);
+    }
+  }
+  if (sel && sel.track === ti) {
+    const at = lay.where.get(sel.bar);
+    if (at) {
+      const s = lay.systems[at[0]];
+      const bar = s.bars[at[1]];
+      const x = xAt(bar, sel.tick);
+      const onBeat = bar.beats.some((b) => b.i >= 0 && Math.abs(b.tick - sel.tick) < 1);
+      const y = s.y + s.top + (sel.string - 1) * S;
+      parts.push(
+        <rect key="sel" className={`sp-sel${onBeat ? "" : " off"}`} x={x - 9} y={y - 7.5} width={18} height={15} rx={3} />,
+      );
+    }
+  }
+  return (
+    <svg className="score-overlay" width={width} height={lay.height} aria-hidden="true">
+      {parts}
+    </svg>
+  );
+}
+
+type SysProps = { s: System; score: Score; tr: ScoreTrack; staff: number; width: number; first: boolean };
+
+const SystemView = memo(function SystemView({ s, score, tr, staff, width, first }: SysProps) {
+  const n = tr.strings.length;
+  const top = s.y + s.top;
+  // rows over the strings, from the strings up
+  const overY = top - 9;
+  const pmY = top - 23;
+  const ringY = pmY - (s.pm ? 10 : 0);
+  const altY = top - 20 - (s.pm ? 10 : 0) - (s.ring ? 10 : 0) - 11;
+  const bottom = top + staff;
+  const yOf = (str: number) => top + (str - 1) * S;
+  const out: React.ReactNode[] = [];
+  const x0 = MARGIN;
+  const x1 = s.bars.length ? s.bars[s.bars.length - 1].x + s.bars[s.bars.length - 1].w : width - MARGIN;
+
+  // strings and the TAB clef
+  for (let k = 1; k <= n; k++) out.push(<line key={`s${k}`} className="sp-string" x1={x0} x2={x1} y1={yOf(k)} y2={yOf(k)} />);
+  out.push(<line key="open" className="sp-barline" x1={x0} x2={x0} y1={top} y2={bottom} />);
+  const clefY = top + staff / 2;
+  ["T", "A", "B"].forEach((c, i) => (
+    out.push(
+      <text key={`c${i}`} className="sp-clef" x={x0 + 10} y={clefY + (i - 1) * Math.min(13, staff / 3)} dominantBaseline="central" textAnchor="middle">
+        {c}
+      </text>,
+    )
+  ));
+  if (first) {
+    out.push(
+      <text key="tempo" className="sp-tempo" x={x0} y={s.y + 11}>
+        {`♩ = ${Math.round(score.tempo)}`}
+      </text>,
+    );
+  }
+  if (s.bars.length) {
+    out.push(
+      <text key="num" className="sp-barnum" x={x0 + 1} y={top - 6}>
+        {s.bars[0].m + 1}
+      </text>,
+    );
+  }
+
+  // every note of the system, for hammer-on and slide lines to the next note on the string
+  type At = { x: number; bar: number; beat: number; n: ScoreNote };
+  const byString = new Map<number, At[]>();
+
+  s.bars.forEach((bar) => {
+    const mb = score.bars[bar.m];
+    const bx = bar.x;
+    const end = bx + bar.w;
+    // bar lines and repeats
+    if (mb.repeatClose) {
+      out.push(<line key={`rc1${bar.m}`} className="sp-barline" x1={end - 4} x2={end - 4} y1={top} y2={bottom} />);
+      out.push(<line key={`rc2${bar.m}`} className="sp-barline thick" x1={end - 1} x2={end - 1} y1={top} y2={bottom} />);
+      out.push(...dots(`rcd${bar.m}`, end - 8, top, staff));
+      if (mb.repeatClose > 2) {
+        out.push(
+          <text key={`rcn${bar.m}`} className="sp-small" x={end - 2} y={top - 6} textAnchor="end">
+            {`×${mb.repeatClose}`}
+          </text>,
+        );
+      }
+    } else {
+      out.push(<line key={`b${bar.m}`} className="sp-barline" x1={end} x2={end} y1={top} y2={bottom} />);
+    }
+    if (mb.repeatOpen) {
+      out.push(<line key={`ro1${bar.m}`} className="sp-barline thick" x1={bx + 1} x2={bx + 1} y1={top} y2={bottom} />);
+      out.push(<line key={`ro2${bar.m}`} className="sp-barline" x1={bx + 4} x2={bx + 4} y1={top} y2={bottom} />);
+      out.push(...dots(`rod${bar.m}`, bx + 8, top, staff));
+    }
+    if (bar.timeSig) {
+      const tx = bx + (mb.repeatOpen ? REPEAT : 0) + TIMESIG / 2 + 2;
+      out.push(
+        <text key={`tn${bar.m}`} className="sp-timesig" x={tx} y={top + staff * 0.28} dominantBaseline="central" textAnchor="middle">
+          {mb.num}
+        </text>,
+        <text key={`td${bar.m}`} className="sp-timesig" x={tx} y={top + staff * 0.72} dominantBaseline="central" textAnchor="middle">
+          {mb.den}
+        </text>,
+      );
+    }
+    // alternate ending
+    if (mb.alternate) {
+      const passes = [1, 2, 3, 4, 5, 6, 7, 8].filter((p) => (mb.alternate ?? 0) & (1 << (p - 1)));
+      const prev = score.bars[bar.m - 1];
+      const startsHere = !prev || prev.alternate !== mb.alternate;
+      const y = altY;
+      out.push(<path key={`alt${bar.m}`} className="sp-bracket" d={`M${bx + 2} ${startsHere ? y + 8 : y} V${y} H${end - 3}`} />);
+      if (startsHere) {
+        out.push(
+          <text key={`altn${bar.m}`} className="sp-small" x={bx + 5} y={y + 9}>
+            {passes.map((p) => `${p}.`).join(" ")}
+          </text>,
+        );
+      }
+    }
+    // section
+    if (mb.section) {
+      out.push(
+        <text key={`sec${bar.m}`} className="sp-section" x={first && bar.m === s.bars[0].m ? Math.max(bx + 3, x0 + 52) : bx + 3} y={s.y + 11}>
+          {mb.section}
+        </text>,
+      );
+    }
+
+    // beats
+    const pm: [number, number][] = [];
+    const ring: [number, number][] = [];
+    bar.beats.forEach((b) => {
+      const x = bx + b.x + ANCHOR;
+      if (b.b.text) {
+        out.push(
+          <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 11 + (s.names ? 13 : 0)} textAnchor="middle">
+            {b.b.text}
+          </text>,
+        );
+      }
+      for (const note of b.b.notes ?? []) {
+        if (note.string < 1 || note.string > n) continue;
+        const y = yOf(note.string);
+        const txt = fretText(note);
+        const w = 5.4 * txt.length + 3;
+        out.push(<rect key={`nb${bar.m}.${b.i}.${note.string}`} className="sp-notebg" x={x - w / 2} y={y - 6} width={w} height={12} />);
+        out.push(
+          <text
+            key={`n${bar.m}.${b.i}.${note.string}`}
+            className={`sp-fret${note.tie ? " tie" : ""}${note.ghost ? " ghost" : ""}`}
+            x={x}
+            y={y}
+            dominantBaseline="central"
+            textAnchor="middle"
+          >
+            {txt}
+          </text>,
+        );
+        const list = byString.get(note.string) ?? [];
+        list.push({ x, bar: bar.m, beat: b.i, n: note });
+        byString.set(note.string, list);
+        // over the strings: bends, vibrato, accents
+        const row = overY;
+        if (note.bend) {
+          const peak = Math.max(...note.bend.points.map((p) => p.semitones));
+          const last = note.bend.points[note.bend.points.length - 1]?.semitones ?? peak;
+          const fromY = y - 4;
+          const toY = row + 1;
+          out.push(
+            <path key={`bd${bar.m}.${b.i}.${note.string}`} className="sp-bend" d={`M${x + 5} ${fromY} Q${x + 11} ${fromY} ${x + 11} ${toY + 4}`} />,
+            <path key={`ba${bar.m}.${b.i}.${note.string}`} className="sp-arrow" d={`M${x + 8.5} ${toY + 5} L${x + 11} ${toY} L${x + 13.5} ${toY + 5} Z`} />,
+            <text key={`bt${bar.m}.${b.i}.${note.string}`} className="sp-small" x={x + 11} y={toY - 3} textAnchor="middle">
+              {bendText(peak) + (last < peak - 0.3 ? "↓" : "")}
+            </text>,
+          );
+        }
+        if (note.vibrato) {
+          const len = Math.max(10, b.w - 6);
+          let d = `M${x - 3} ${row}`;
+          for (let k = 0; k * 6 < len; k++) d += ` q1.5 -3 3 0 q1.5 3 3 0`;
+          out.push(<path key={`v${bar.m}.${b.i}.${note.string}`} className="sp-vibrato" d={d} />);
+        }
+        if (note.palmMute) pm.push([x, x + b.w]);
+        if (note.letRing) ring.push([x, x + b.w]);
+      }
+      if (b.b.notes?.some((x) => x.accent)) {
+        out.push(
+          <text key={`ac${bar.m}.${b.i}`} className="sp-small" x={x} y={overY - 2} textAnchor="middle">
+            {">"}
+          </text>,
+        );
+      }
+      if (b.b.notes?.some((x) => x.staccato)) out.push(<circle key={`st${bar.m}.${b.i}`} className="sp-dot" cx={x} cy={bottom + 3.5} r={1.3} />);
+    });
+    out.push(...runs(`pm${bar.m}`, pm, "P.M.", pmY));
+    out.push(...runs(`lr${bar.m}`, ring, "let ring", ringY));
+    out.push(...rhythm(`r${bar.m}`, bar, mb, bottom));
+  });
+
+  // hammer-ons and slides: to the next note on the same string in this system
+  byString.forEach((list, str) => {
+    const y = yOf(str);
+    list.forEach((a, k) => {
+      const next = list[k + 1];
+      const key = `${a.bar}.${a.beat}.${str}`;
+      if (a.n.hammer) {
+        const xEnd = next ? next.x : a.x + 22;
+        const up = next ? next.n.fret >= a.n.fret : true;
+        const mid = (a.x + xEnd) / 2;
+        out.push(
+          <path key={`h${key}`} className="sp-slur" d={`M${a.x + 3} ${y - 7} Q${mid} ${y - 15} ${xEnd - 3} ${y - 7}`} />,
+          <text key={`ht${key}`} className="sp-tiny" x={mid} y={y - 14} textAnchor="middle">
+            {up ? "h" : "p"}
+          </text>,
+        );
+      }
+      const sl = a.n.slide;
+      if (sl === "shift" || sl === "legato") {
+        const xEnd = next ? next.x - 7 : a.x + 18;
+        const rising = next ? next.n.fret > a.n.fret : true;
+        out.push(<line key={`sl${key}`} className="sp-slide" x1={a.x + 7} x2={xEnd} y1={y + (rising ? 3 : -3)} y2={y + (rising ? -3 : 3)} />);
+      } else if (sl === "outDown" || sl === "outUp") {
+        out.push(<line key={`sl${key}`} className="sp-slide" x1={a.x + 7} x2={a.x + 15} y1={y + (sl === "outUp" ? 3 : -3)} y2={y + (sl === "outUp" ? -3 : 3)} />);
+      } else if (sl === "inFromBelow" || sl === "inFromAbove") {
+        out.push(<line key={`sl${key}`} className="sp-slide" x1={a.x - 15} x2={a.x - 7} y1={y + (sl === "inFromBelow" ? 3 : -3)} y2={y + (sl === "inFromBelow" ? -3 : 3)} />);
+      }
+    });
+  });
+
+  return <g>{out}</g>;
+});
+
+function dots(key: string, x: number, top: number, staff: number): React.ReactNode[] {
+  const mid = top + staff / 2;
+  return [<circle key={`${key}a`} className="sp-dot" cx={x} cy={mid - S / 2} r={1.6} />, <circle key={`${key}b`} className="sp-dot" cx={x} cy={mid + S / 2} r={1.6} />];
+}
+
+/** "P.M." or "let ring" with a dashed line over consecutive beats. */
+function runs(key: string, spans: [number, number][], label: string, y: number): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const merged: [number, number][] = [];
+  for (const [a, b] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1] + 2) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  merged.forEach(([a, b], k) => {
+    const tw = label.length * 5 + 4;
+    out.push(
+      <text key={`${key}t${k}`} className="sp-tiny" x={a - 4} y={y + 3}>
+        {label}
+      </text>,
+    );
+    if (b - a > tw + 6) out.push(<line key={`${key}l${k}`} className="sp-dash" x1={a - 4 + tw} x2={b - 6} y1={y} y2={y} />);
+  });
+  return out;
+}
+
+const LEVELS = (value: number) => Math.max(0, Math.round(Math.log2(value / 4))); // 8 → 1 beam, 16 → 2…
+
+/** Stems, beams, flags, dots, tuplets and rests under the strings. */
+function rhythm(key: string, bar: BarBox, mb: MasterBar, bottom: number): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const top = bottom + 7;
+  const end = bottom + 27;
+  const compound = mb.den === 8 && mb.num % 3 === 0 && mb.num > 3;
+  const group = compound ? (3 * 3840) / 8 : 960;
+  const beats = bar.beats.filter((b) => b.i >= 0);
+  const xOf = (b: BeatBox) => bar.x + b.x + ANCHOR;
+  const isNote = (b: BeatBox) => (b.b.notes?.length ?? 0) > 0;
+
+  // beam groups: notes of an eighth or shorter within the same beat of the bar
+  const groups: BeatBox[][] = [];
+  let cur: BeatBox[] = [];
+  let curG = -1;
+  for (const b of beats) {
+    const g = Math.floor(b.tick / group);
+    const beamable = isNote(b) && b.b.dur.value >= 8;
+    if (!beamable || g !== curG) {
+      if (cur.length) groups.push(cur);
+      cur = [];
+    }
+    if (beamable) {
+      cur.push(b);
+      curG = g;
+    } else curG = -1;
+  }
+  if (cur.length) groups.push(cur);
+  const inGroup = new Map<BeatBox, BeatBox[]>();
+  groups.forEach((g) => g.forEach((b) => inGroup.set(b, g)));
+
+  for (const b of beats) {
+    const x = xOf(b);
+    const v = b.b.dur.value;
+    const k = `${key}.${b.i}`;
+    if (!isNote(b)) {
+      out.push(rest(k, x, (top + end) / 2, v));
+      continue;
+    }
+    if (v >= 2) {
+      out.push(<line key={`${k}s`} className="sp-stem" x1={x} x2={x} y1={top} y2={v === 2 ? (top + end) / 2 : end} />);
+    }
+    const g = inGroup.get(b);
+    if (v >= 8 && (!g || g.length === 1)) {
+      for (let l = 0; l < LEVELS(v); l++) out.push(<path key={`${k}f${l}`} className="sp-flag" d={`M${x} ${end - l * 4} q4 -2 6 -7`} />);
+    }
+    if (b.b.dur.dots) {
+      for (let d = 0; d < b.b.dur.dots; d++) out.push(<circle key={`${k}d${d}`} className="sp-dot" cx={x + 4 + d * 3.5} cy={v <= 2 ? (top + end) / 2 + 2 : end - 3} r={1.2} />);
+    }
+  }
+  // beams
+  groups.forEach((g, gi) => {
+    if (g.length < 2) return;
+    const k = `${key}.g${gi}`;
+    out.push(<line key={`${k}p`} className="sp-beam" x1={xOf(g[0])} x2={xOf(g[g.length - 1])} y1={end} y2={end} />);
+    const maxL = Math.max(...g.map((b) => LEVELS(b.b.dur.value)));
+    for (let l = 1; l < maxL; l++) {
+      const y = end - l * 4;
+      g.forEach((b, i) => {
+        if (LEVELS(b.b.dur.value) <= l) return;
+        const next = g[i + 1];
+        const prev = g[i - 1];
+        if (next && LEVELS(next.b.dur.value) > l) {
+          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(next)} y1={y} y2={y} />);
+        } else if (!(prev && LEVELS(prev.b.dur.value) > l)) {
+          const dir = next ? 1 : -1;
+          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(b) + dir * 6} y1={y} y2={y} />);
+        }
+      });
+    }
+  });
+  // tuplets: a number under each run of beats with the same tuplet
+  let run: BeatBox[] = [];
+  const flushRun = () => {
+    if (run.length) {
+      const tup = run[0].b.dur.tuplet!;
+      const x = (xOf(run[0]) + xOf(run[run.length - 1])) / 2;
+      out.push(
+        <text key={`${key}t${run[0].i}`} className="sp-tiny" x={x} y={end + 9} textAnchor="middle">
+          {tup[0]}
+        </text>,
+      );
+    }
+    run = [];
+  };
+  for (const b of beats) {
+    const tu = b.b.dur.tuplet;
+    if (tu && run.length && run[0].b.dur.tuplet![0] === tu[0] && run.reduce((s, x) => s + x.ticks, 0) < (tu[1] * 3840) / b.b.dur.value - 1) run.push(b);
+    else {
+      flushRun();
+      if (tu) run.push(b);
+    }
+  }
+  flushRun();
+  return out;
+}
+
+function rest(key: string, x: number, mid: number, value: number): React.ReactNode {
+  if (value <= 1) return <rect key={key} className="sp-rest" x={x - 4} y={mid - 4} width={8} height={3} />;
+  if (value === 2) return <rect key={key} className="sp-rest" x={x - 4} y={mid - 1} width={8} height={3} />;
+  if (value === 4) return <path key={key} className="sp-rest-line" d={`M${x - 1} ${mid - 8} l3 4 l-3 3 l3 4 q-4 -1 -2 4`} />;
+  const n = LEVELS(value);
+  return (
+    <g key={key}>
+      <line className="sp-rest-line" x1={x + 3} y1={mid - 6} x2={x - 1} y2={mid + 7} />
+      {Array.from({ length: n }, (_, i) => (
+        <circle key={i} className="sp-rest" cx={x - 0.5 + i * 0.8} cy={mid - 5 + i * 4} r={1.6} />
+      ))}
+    </g>
+  );
+}

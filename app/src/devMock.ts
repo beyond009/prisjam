@@ -166,6 +166,9 @@ export function installDevMock() {
     return { title: "", artist: "", tempo: 96, bars, tracks: tracksOut };
   };
   const mockScore = (id: string) => {
+    // a real score to look at: localStorage "prisjam.mockScore" holds its JSON (`prisjam score X --json`)
+    const real = localStorage.getItem("prisjam.mockScore");
+    if (!scores.has(id) && real) scores.set(id, JSON.parse(real));
     if (!scores.has(id)) scores.set(id, makeScore(id));
     return scores.get(id)!;
   };
@@ -254,6 +257,9 @@ export function installDevMock() {
         return { view: { score, edited: true, canUndo: true, canRedo: false, cursor: null }, tracks: 3, matched: 2, cost: 0.3 };
       }
       case "tabsite_open":
+        return null;
+      case "print_page":
+        window.print();
         return null;
       case "chords_set":
         savedChords.set(a.id as string, { model: "chords_lvc", edited: true, spans: a.spans });

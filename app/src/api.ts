@@ -139,6 +139,8 @@ export const api = {
   tabsiteDetails: (path: string) => invoke<TabDetails>("tabsite_details", { path }),
   /** Downloads a tab and makes it the song's score, laid onto the recording. */
   tabsiteImport: (id: string, hit: TabHit) => invoke<TabImported>("tabsite_import", { id, hit }),
+  /** The system print dialog for the window (printing or saving the score page as a PDF). */
+  printPage: () => invoke<void>("print_page"),
   tabsiteOpen: (url: string) => invoke<void>("tabsite_open", { url }),
   scoreHear: (id: string, stems: string[]) => invoke<{ stem: string; index: number }[]>("score_hear", { id, stems }),
   /** Guitar and bass stems as tablature, guitars first; sections and chords as shown. */

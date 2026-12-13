@@ -18,6 +18,7 @@ import {
 import { hasNotes, loadShown, saveShown } from "./Notes";
 import { hasTab, loadTabShown, saveTabShown } from "./Tab";
 import { TabSearch } from "./TabSearch";
+import { ScorePage } from "./ScorePage";
 import { useScore } from "./useScore";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
@@ -76,6 +77,8 @@ export default function App() {
   const [showMenu, setShowMenu] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showTabSearch, setShowTabSearch] = useState(false);
+  /** The track shown as a page of tablature, or null for the stems. */
+  const [page, setPage] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
@@ -331,11 +334,23 @@ export default function App() {
     controls,
     basis: [songNotes?.n, songAnalysis],
     shown: tabShown.filter((s) => notesShown.includes(s)),
+    page,
     marks: () => gp5Marks(),
     playing: status.playing,
     seek: (s: number) => seek(s),
     setError,
   });
+  const canPage = ready && !!track && track.stems.some(hasTab);
+  /** The page of tablature on or off; it opens on the first track whose lane shows tablature. */
+  const togglePage = () => {
+    if (!canPage) return;
+    setPage((p) => {
+      if (p !== null) return null;
+      const tracks = scoreUi.score?.tracks ?? [];
+      const i = tracks.findIndex((x) => !!x.stem && tabShown.includes(x.stem) && notesShown.includes(x.stem));
+      return Math.max(0, i);
+    });
+  };
   /** Lanes of these stems show tablature (an imported tab's). */
   const showTabsOf = useCallback(
     (stems: string[]) => {
@@ -737,8 +752,8 @@ export default function App() {
   };
   const canExport = !!track && track.stems.length > 0 && ready && !running;
   const openExport = () => canExport && setShowExport(true);
-  const keys = useRef({ openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
-  keys.current = { openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
+  const keys = useRef({ togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
+  keys.current = { togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -809,6 +824,8 @@ export default function App() {
         k.changeSpeed(key === "," || key === "<" ? -0.05 : 0.05);
       } else if (key === "c") {
         k.toggleCountIn();
+      } else if (key === "t") {
+        k.togglePage();
       } else if (key === "0") {
         k.controls.forEach((c, i) => c.solo && k.setControl(i, { ...c, solo: false }));
       } else {
@@ -948,6 +965,16 @@ export default function App() {
               </div>
               <div className="actions">
                 {running && <button onClick={() => api.cancelSeparate(track.id)}>{t("Stop")}</button>}
+                {canPage && (
+                  <button
+                    className={`quiet page-toggle${page !== null ? " on" : ""}`}
+                    aria-pressed={page !== null}
+                    onClick={togglePage}
+                    title={page !== null ? t("Back to the stems (T)") : t("Show the tablature as a page (T)")}
+                  >
+                    {page !== null ? t("Stems") : t("Score")}
+                  </button>
+                )}
                 <div className="menu-anchor">
                   <button
                     className="quiet icon menu-button"
@@ -1048,7 +1075,28 @@ export default function App() {
               </div>
             </section>
 
-            {ready && loaded ? (
+            {ready && loaded && page !== null ? (
+              scoreUi.score ? (
+                <ScorePage
+                  score={scoreUi.score}
+                  track={page}
+                  onTrack={setPage}
+                  position={position}
+                  playing={status.playing}
+                  sel={scoreUi.sel}
+                  onSelect={scoreUi.select}
+                  onClose={() => setPage(null)}
+                  onPrint={() => api.printPage().catch((e) => setError(errorText(e)))}
+                />
+              ) : (
+                <div className="score-page empty-page">
+                  <p className="note">{t("The tablature isn't ready yet. Show the notes of a guitar or bass stem, or find a tab online.")}</p>
+                  <button className="quiet" onClick={() => setPage(null)}>
+                    {t("Back to the stems")}
+                  </button>
+                </div>
+              )
+            ) : ready && loaded ? (
               <Lanes
                 loaded={loaded}
                 analysis={songAnalysis}
@@ -1471,6 +1519,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["0", "Clear all solos"],
       ["+  −", "Zoom in or out"],
       ["F", "Show the whole song"],
+      ["T", "Tablature as a page, or back to the stems"],
       ["⌘O", "Add songs"],
       ["⌘E", "Export audio, tablature or MIDI"],
     ],
