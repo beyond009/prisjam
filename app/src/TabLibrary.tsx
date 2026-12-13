@@ -676,7 +676,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           )}
         </header>
         {ed.on && <TabEditBar ed={ed} title={viewing.tab.title} />}
-        <Ribbon
+        {/* while editing, sections are set from the toolbar: the page gets the room */}
+        {!ed.on && <Ribbon
           items={ribbon}
           duration={dur}
           position={transport.position}
@@ -688,7 +689,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
             api.setLoop(on ? it.start : null, on ? it.end : null).catch(() => {});
             if (on) transport.seek(it.start);
           }}
-        />
+        />}
         <ScorePage
           score={viewing.score}
           track={viewing.track}

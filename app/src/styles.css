@@ -6419,3 +6419,7 @@ button.tablib-by:hover {
 .tablib-detail.tablib-home > .link {
   align-self: flex-start;
 }
+/* a tab's header says the part's tuning: not again under the parts */
+.tab-view .score-tuning {
+  display: none;
+}
