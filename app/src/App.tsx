@@ -46,7 +46,7 @@ import {
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings, type SettingsTab } from "./Settings";
 import { NeedsModelBanner, useModels } from "./Models";
 import { useSounds } from "./Sounds";
-import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
+import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, FoldIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
@@ -89,6 +89,12 @@ export default function App() {
   const [page, setPage] = useState<number | null>(null);
   /** The songs (the player) or the tab library. */
   const [mode, setMode] = useState<"songs" | "tabs">("songs");
+  /** The song list folded away, for more room to practise. */
+  const [listHidden, setListHiddenState] = useState(() => localStorage.getItem("prisjam.listHidden") === "1");
+  const setListHidden = (h: boolean) => {
+    localStorage.setItem("prisjam.listHidden", h ? "1" : "0");
+    setListHiddenState(h);
+  };
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
@@ -779,8 +785,15 @@ export default function App() {
   };
   const canExport = !!track && track.stems.length > 0 && ready && !running;
   const openExport = () => canExport && setShowExport(true);
-  const keys = useRef({ mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
-  keys.current = { mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
+  const toggleList = () => {
+    setMode("songs");
+    setListHiddenState((h) => {
+      localStorage.setItem("prisjam.listHidden", h ? "0" : "1");
+      return !h;
+    });
+  };
+  const keys = useRef({ mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList });
+  keys.current = { mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -793,6 +806,11 @@ export default function App() {
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
         k.addSongs();
+        return;
+      }
+      if (mod && e.key === "\\" && !k.showSettings) {
+        e.preventDefault();
+        k.toggleList();
         return;
       }
       if (mod && e.key.toLowerCase() === "e" && !k.showSettings) {
@@ -896,12 +914,17 @@ export default function App() {
   const atMaxZoom = dur ? view.span <= Math.min(MIN_SPAN, dur) + 0.01 : true;
 
   return (
-    <div className={`shell${mode === "tabs" ? " no-list" : ""}`}>
+    <div className={`shell${mode === "tabs" || listHidden ? " no-list" : ""}`}>
       <nav className="rail" aria-label={t("Sections of the app")}>
         <div className="rail-logo">
           <Logo />
         </div>
-        <button className={mode === "songs" ? "on" : ""} aria-current={mode === "songs"} onClick={() => setMode("songs")}>
+        <button
+          className={mode === "songs" ? "on" : ""}
+          aria-current={mode === "songs"}
+          onClick={() => (mode === "songs" ? setListHidden(!listHidden) : setMode("songs"))}
+          title={mode === "songs" ? (listHidden ? t("Show the song list (⌘\\)") : t("Hide the song list (⌘\\)")) : undefined}
+        >
           <SongsIcon />
           <span>{t("Songs")}</span>
         </button>
@@ -915,11 +938,14 @@ export default function App() {
           <span>{t("Settings")}</span>
         </button>
       </nav>
-      <aside className="library" hidden={mode === "tabs"}>
+      <aside className="library" hidden={mode === "tabs" || listHidden}>
         <header className="library-head">
           <h2>{t("Songs")}</h2>
           <button className="add" onClick={addSongs} title={t("Add songs (⌘O)")}>
             <PlusIcon /> {t("Add")}
+          </button>
+          <button className="quiet icon fold" onClick={() => setListHidden(true)} aria-label={t("Hide the song list")} title={t("Hide the song list (⌘\\)")}>
+            <FoldIcon />
           </button>
         </header>
         <nav aria-label={t("Songs")}>

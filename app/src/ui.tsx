@@ -211,6 +211,12 @@ export const RestartIcon = () => (
     <path d="M12.5 3.5L6 8l6.5 4.5z" />
   </svg>
 );
+export const FoldIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
+    <rect x="2" y="2.75" width="12" height="10.5" rx="2" />
+    <path d="M6 2.75v10.5M10.5 6.25L8.75 8l1.75 1.75" />
+  </svg>
+);
 export const SoundIcon = () => (
   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
     <path d="M2.5 6.25h2.25L8 3.5v9L4.75 9.75H2.5z" />

@@ -4607,3 +4607,21 @@ button.tablib-by:hover {
 .tablib-search {
   max-width: 720px;
 }
+
+/* fold the song list away */
+.library-head .fold {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  margin-left: 2px;
+  color: var(--muted);
+}
+.library-head .add {
+  margin-left: auto;
+}
+
+/* settings grows with the screen */
+.sheet.settings-sheet {
+  width: min(920px, calc(100vw - 80px));
+  height: min(720px, calc(100vh - 100px));
+}
