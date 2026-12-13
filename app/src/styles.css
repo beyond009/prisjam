@@ -4305,3 +4305,8 @@ select:disabled {
   align-items: center;
   gap: 8px;
 }
+.model-banner-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
