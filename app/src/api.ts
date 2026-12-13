@@ -321,7 +321,17 @@ export function formatTick(s: number, step: number): string {
 }
 
 export function errorText(e: unknown): string {
-  return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+  const s = typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+  // a reason the backend says to the person: \u0001 and {text, args}, translated here
+  if (s.startsWith("\u0001")) {
+    try {
+      const { text, args } = JSON.parse(s.slice(1)) as { text: string; args: Record<string, string> };
+      return t(text, args);
+    } catch {
+      return s.slice(1);
+    }
+  }
+  return s;
 }
 
 const SHARPS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];

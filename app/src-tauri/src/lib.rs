@@ -168,6 +168,13 @@ fn release_idle_models(app: tauri::AppHandle) {
 type CmdResult<T> = Result<T, String>;
 
 fn err(e: anyhow::Error) -> String {
+    // a reason said to the person (an edit that can't be made) goes to the UI to be translated:
+    // \u{1} and its JSON (`errorText` in api.ts)
+    if let Some(said) = e.downcast_ref::<score::edit::Said>() {
+        if let Ok(j) = serde_json::to_string(said) {
+            return format!("\u{1}{j}");
+        }
+    }
     format!("{e:#}")
 }
 

@@ -5,8 +5,41 @@
 //! tied to a recording stays in step with it whatever is changed.
 
 use crate::*;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+
+/// Why an edit can't be made, said to the person editing: an English sentence with `{name}`
+/// slots, which the app translates from the sentence itself, and what goes in the slots.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Said {
+    pub text: &'static str,
+    pub args: std::collections::BTreeMap<&'static str, String>,
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = self.text.to_string();
+        for (k, v) in &self.args {
+            out = out.replace(&format!("{{{k}}}"), v);
+        }
+        f.write_str(&out)
+    }
+}
+
+impl std::error::Error for Said {}
+
+fn said(text: &'static str, args: &[(&'static str, String)]) -> anyhow::Error {
+    anyhow::Error::new(Said { text, args: args.iter().cloned().collect() })
+}
+
+/// `Err(said(..))` unless `ok`.
+fn check(ok: bool, text: &'static str, args: &[(&'static str, String)]) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(said(text, args))
+    }
+}
 
 /// Where an edit points: a beat of a track's bar, and a string of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,14 +200,17 @@ pub fn copy(score: &Score, range: &Range) -> Result<Clip> {
 fn spots(score: &Score, range: &Range) -> Result<Vec<Spot>> {
     let t = score.tracks.get(range.track).with_context(|| format!("no track {}", range.track))?;
     let (from, to) = if range.from <= range.to { (range.from, range.to) } else { (range.to, range.from) };
-    let valid = |s: Spot| t.bars.get(s.bar).is_some_and(|b| s.beat < b.beats.len());
-    ensure!(valid(from) && valid(to), "the range is past the track's beats");
+    ensure!(to.bar < t.bars.len(), "the range is past the track's bars");
+    // a bar with no beats written (files have them) adds nothing; an end past a bar's beats is
+    // its last beat
     let mut out = Vec::new();
     for bar in from.bar..=to.bar {
         let n = t.bars[bar].beats.len();
         let first = if bar == from.bar { from.beat } else { 0 };
-        let last = if bar == to.bar { to.beat } else { n - 1 };
-        out.extend((first..=last).map(|beat| Spot { bar, beat }));
+        let last = if bar == to.bar { to.beat.min(n.saturating_sub(1)) } else { n.saturating_sub(1) };
+        if n > 0 && first <= last {
+            out.extend((first..=last).map(|beat| Spot { bar, beat }));
+        }
     }
     Ok(out)
 }
@@ -185,11 +221,11 @@ fn tied(score: &Score) -> bool {
 }
 
 fn untied(score: &Score) -> Result<()> {
-    ensure!(
+    check(
         !tied(score),
-        "this score follows the song's recording, so its bars can't be added, removed or changed in length"
-    );
-    Ok(())
+        "This score follows the song's recording, so its bars can't be added, removed or changed in length.",
+        &[],
+    )
 }
 
 /// Every track, fretted and drums, mutably.
@@ -318,7 +354,11 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
     match edit {
         Edit::SetFret { at, fret } => {
             let frets = track_mut(score, at)?.frets;
-            ensure!(*fret <= frets, "fret {fret} is past the neck");
+            check(
+                *fret <= frets,
+                "The neck has {frets} frets; there's no fret {fret}.",
+                &[("frets", frets.to_string()), ("fret", fret.to_string())],
+            )?;
             let beat = beat_mut(score, at)?;
             set_note(beat, Note::new(at.string, *fret));
         }
@@ -327,7 +367,11 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             ensure!(*tick < bar_ticks, "tick {tick} is past the bar");
             let t = track_mut(score, c)?;
             check_string(t, c.string)?;
-            ensure!(*fret <= t.frets, "fret {fret} is past the neck");
+            check(
+                *fret <= t.frets,
+                "The neck has {frets} frets; there's no fret {fret}.",
+                &[("frets", t.frets.to_string()), ("fret", fret.to_string())],
+            )?;
             let bar = t.bars.get_mut(c.bar).context("no such bar")?;
             let beat = split_at(bar, *tick, bar_ticks);
             set_note(&mut bar.beats[beat], Note::new(c.string, *fret));
@@ -350,7 +394,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             let beat = beat_mut(score, at)?;
             let half = beat.dur.ticks() / 2;
             let parts = fill(half);
-            ensure!(parts.len() == 1 && half > 0, "this beat can't be split in two equal note values");
+            check(parts.len() == 1 && half > 0, "This beat can't be split into two equal note values.", &[])?;
             beat.dur = parts[0];
             let rest = Beat::rest(parts[0]);
             track_mut(score, at)?.bars[at.bar].beats.insert(at.beat + 1, rest);
@@ -359,15 +403,19 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             let t = track_mut(score, c)?;
             check_string(t, c.string)?;
             let to = c.string as i32 + *by as i32;
-            ensure!(to >= 1 && to as usize <= t.strings.len(), "no string there");
+            check(to >= 1 && to as usize <= t.strings.len(), "There's no string there.", &[])?;
             let to = to as u8;
             let (from_open, to_open) = (t.strings[c.string as usize - 1] as i32, t.strings[to as usize - 1] as i32);
             let frets = t.frets as i32;
             let beat = t.bars.get_mut(c.bar).and_then(|b| b.beats.get_mut(c.beat)).context("no such beat")?;
-            ensure!(beat.notes.iter().all(|n| n.string != to), "that string is already played on this beat");
-            let note = beat.notes.iter_mut().find(|n| n.string == c.string).context("no note on that string")?;
+            check(beat.notes.iter().all(|n| n.string != to), "That string already has a note on this beat.", &[])?;
+            let note = beat
+                .notes
+                .iter_mut()
+                .find(|n| n.string == c.string)
+                .ok_or_else(|| said("There's no note on this string here.", &[]))?;
             let fret = note.fret as i32 + from_open - to_open;
-            ensure!((0..=frets).contains(&fret), "that pitch can't be played on that string");
+            check((0..=frets).contains(&fret), "That note can't be played on that string.", &[])?;
             note.string = to;
             note.fret = fret as u8;
             beat.notes.sort_by_key(|n| n.string);
@@ -375,7 +423,11 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
         }
         Edit::Toggle { at, effect } => {
             let beat = beat_mut(score, at)?;
-            let n = beat.notes.iter_mut().find(|n| n.string == at.string).context("no note on that string")?;
+            let n = beat
+                .notes
+                .iter_mut()
+                .find(|n| n.string == at.string)
+                .ok_or_else(|| said("There's no note on this string here.", &[]))?;
             match effect {
                 Effect::Tie => n.tie = !n.tie,
                 Effect::Dead => n.dead = !n.dead,
@@ -413,14 +465,14 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
         Edit::SetTuning { track, strings, capo } => {
             let t = score.tracks.get_mut(*track).context("no such track")?;
             ensure!(strings.len() == t.strings.len(), "the number of strings can't change");
-            ensure!(*capo <= 12, "capo past the 12th fret");
+            check(*capo <= 12, "The capo goes up to the 12th fret.", &[])?;
             t.strings = strings.clone();
             t.capo = *capo;
         }
         Edit::InsertBars { at: i, count } => {
             untied(score)?;
             ensure!(*i <= score.bars.len(), "no bar {i}");
-            ensure!(*count >= 1 && *count <= 999, "between 1 and 999 bars at a time");
+            check(*count >= 1 && *count <= 999, "Add between 1 and 999 bars at a time.", &[])?;
             let like = score.bars.get(i.saturating_sub(1)).or(score.bars.first()).cloned();
             let mut bar = like.map_or_else(|| MasterBar::new(4, 4), |b| MasterBar::new(b.num, b.den));
             bar.triplet_feel = score.bars.get(i.saturating_sub(1)).is_some_and(|b| b.triplet_feel);
@@ -436,7 +488,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             untied(score)?;
             let end = from.checked_add(*count).filter(|e| *e <= score.bars.len()).context("past the last bar")?;
             ensure!(*count >= 1, "no bars to delete");
-            ensure!(end - from < score.bars.len(), "a score keeps at least one bar");
+            check(end - from < score.bars.len(), "A score keeps at least one bar.", &[])?;
             // a tempo written on the first bar removed carries on from the bar after
             let tempo = score.bars[*from..end].iter().rev().find_map(|b| b.tempo);
             score.bars.drain(*from..end);
@@ -453,11 +505,12 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
         Edit::SetTimeSignature { bar, num, den } => {
             untied(score)?;
             ensure!(*bar < score.bars.len(), "no bar {bar}");
-            ensure!((1..=32).contains(num), "1 to 32 beats a bar");
-            ensure!(
+            check((1..=32).contains(num), "A bar has 1 to 32 beats.", &[])?;
+            check(
                 [1, 2, 4, 8, 16, 32].contains(den),
-                "the beat is a whole, half, quarter, eighth, 16th or 32nd note"
-            );
+                "The beat is a whole, half, quarter, eighth, 16th or 32nd note.",
+                &[],
+            )?;
             let old = (score.bars[*bar].num, score.bars[*bar].den);
             let end = (*bar..score.bars.len())
                 .find(|&i| (score.bars[i].num, score.bars[i].den) != old)
@@ -476,10 +529,10 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
         Edit::SetTempo { bar, tempo } => {
             ensure!(*bar < score.bars.len(), "no bar {bar}");
             if let Some(t) = tempo {
-                ensure!((20.0..=400.0).contains(t), "a tempo between 20 and 400");
+                check((20.0..=400.0).contains(t), "The tempo has to be between 20 and 400.", &[])?;
             }
             if *bar == 0 {
-                score.tempo = tempo.context("the first bar always has a tempo")?;
+                score.tempo = tempo.ok_or_else(|| said("The first bar always has a tempo.", &[]))?;
                 score.bars[0].tempo = None;
             } else {
                 score.bars[*bar].tempo = *tempo;
@@ -516,8 +569,13 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                             .filter(|&k| free(k) && (0..=frets).contains(&fret_on(k)))
                             .min_by_key(|&k| (k as i32 - on_own as i32).abs())
                     };
-                    let k = k.with_context(|| {
-                        format!("a note in bar {} can't be played {semitones:+} semitones away on this neck", s.bar + 1)
+                    let k = k.ok_or_else(|| {
+                        let args = [("bar", (s.bar + 1).to_string()), ("n", semitones.unsigned_abs().to_string())];
+                        if *semitones < 0 {
+                            said("Moved down {n}, a note in bar {bar} would be lower than this tuning goes. To play the part lower, tune the strings down instead.", &args)
+                        } else {
+                            said("Moved up {n}, a note in bar {bar} would be past the top of the neck.", &args)
+                        }
                     })?;
                     placed.push(Note { string: k as u8 + 1, fret: fret_on(k) as u8, ..n });
                 }
@@ -526,18 +584,20 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             }
         }
         Edit::Paste { at: c, clip } => {
-            ensure!(!clip.beats.is_empty(), "nothing to paste");
+            check(!clip.beats.is_empty(), "Nothing has been copied to paste.", &[])?;
             let t = score.tracks.get(c.track).with_context(|| format!("no track {}", c.track))?;
             let bar = t.bars.get(c.bar).with_context(|| format!("no bar {}", c.bar))?;
             ensure!(c.beat <= bar.beats.len(), "no beat {} in bar {}", c.beat, c.bar);
-            let start: u32 = bar.beats[..c.beat].iter().map(|b| b.dur.ticks()).sum();
+            // a bar written longer than its signature (files have them): from its end at most
+            let start: u32 =
+                bar.beats[..c.beat].iter().map(|b| b.dur.ticks()).sum::<u32>().min(score.bars[c.bar].ticks());
             let strings = t.strings.len() as u8;
             let frets = t.frets;
             let total: u32 = clip.beats.iter().map(|b| b.dur.ticks()).sum();
             // bars enough to hold it, added if the track runs out (and the score may grow)
             let mut need = total;
             let mut last = c.bar;
-            let mut room = score.bars[c.bar].ticks() - start;
+            let mut room = score.bars[c.bar].ticks().saturating_sub(start);
             while need > room {
                 need -= room;
                 last += 1;
@@ -576,6 +636,11 @@ fn write_over(score: &mut Score, track: usize, mut bar: usize, mut tick: u32, be
     let mut queue: std::collections::VecDeque<Beat> = beats.iter().cloned().collect();
     while !queue.is_empty() && bar < score.bars.len() {
         let bar_ticks = score.bars[bar].ticks();
+        if tick >= bar_ticks {
+            bar += 1;
+            tick = 0;
+            continue;
+        }
         // what of the queue fits in this bar
         let mut here: Vec<Beat> = Vec::new();
         let mut at = tick;
@@ -735,12 +800,12 @@ impl History {
         self.redo.clear();
     }
     pub fn undo(&mut self, score: &mut Score) -> Result<()> {
-        let Some(prev) = self.undo.pop() else { bail!("nothing to undo") };
+        let Some(prev) = self.undo.pop() else { return Err(said("Nothing to undo.", &[])) };
         self.redo.push(std::mem::replace(score, prev));
         Ok(())
     }
     pub fn redo(&mut self, score: &mut Score) -> Result<()> {
-        let Some(next) = self.redo.pop() else { bail!("nothing to redo") };
+        let Some(next) = self.redo.pop() else { return Err(said("Nothing to redo.", &[])) };
         self.undo.push(std::mem::replace(score, next));
         Ok(())
     }
@@ -942,8 +1007,11 @@ mod tests {
         // past the 22nd fret: onto the next free string, same pitch
         let n = &s.tracks[0].bars[0].beats[1].notes[0];
         assert_eq!((n.string, s.tracks[0].pitch(n.string, n.fret)), (1, 59 + 23));
-        // the low E can't go lower
-        assert!(apply(&mut s, &Edit::Transpose { range: range((0, 2), (0, 2)), semitones: -1 }).is_err());
+        // the low E can't go lower: said so, with the way out
+        let e = apply(&mut s, &Edit::Transpose { range: range((0, 2), (0, 2)), semitones: -1 }).unwrap_err();
+        let said = e.downcast_ref::<Said>().unwrap();
+        assert_eq!(said.args["bar"], "1");
+        assert!(e.to_string().starts_with("Moved down 1, a note in bar 1 would be lower than this tuning goes."));
     }
 
     #[test]
