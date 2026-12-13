@@ -13,7 +13,7 @@ import { NewTabForm, type NewTab } from "./TabEditMore";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
 import { clampSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS } from "./practice";
-import { LoopIcon, MinusIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, Popover, RestartIcon, SearchIcon, SpeedIcon } from "./ui";
+import { LoopIcon, MetronomeIcon, MinusIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, Popover, RestartIcon, SearchIcon, SpeedIcon } from "./ui";
 import { Ribbon, type RibbonItem } from "./Ribbon";
 import { isGeneric } from "./partNames";
 import { useTransport } from "./useTransport";
@@ -241,7 +241,28 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const [muted, setMuted] = useState<boolean[]>([]);
   const [speed, setSpeedValue] = useState(1);
   const [soloed, setSoloed] = useState<number | null>(null);
-  const [loop, setLoop] = useState<{ start: number; end: number; on: boolean } | null>(null);
+  /** A loop: a section from the ribbon, or bars picked on the page (`bars`, first and last). */
+  const [loop, setLoop] = useState<{ start: number; end: number; on: boolean; bars?: [number, number] } | null>(null);
+  /** The bar last clicked while playing along: Shift-click another to loop from one to the other. */
+  const loopFrom = useRef<number | null>(null);
+  /** A bar or more counted in before playing, as on the song page. */
+  const [countIn, setCountInState] = useState<{ on: boolean; bars: number }>(() => {
+    try {
+      return { on: false, bars: 1, ...JSON.parse(localStorage.getItem("prisjam.tabCountIn") ?? "{}") };
+    } catch {
+      return { on: false, bars: 1 };
+    }
+  });
+  const setCountIn = (c: { on: boolean; bars: number }) => {
+    localStorage.setItem("prisjam.tabCountIn", JSON.stringify(c));
+    setCountInState(c);
+  };
+  const countTempo = viewing?.score.tempo ?? 0;
+  const countBeats = viewing?.score.bars[0]?.num ?? 4;
+  useEffect(() => {
+    if (!played) return;
+    api.countIn(countIn.on && countTempo > 0 ? countTempo : null, countIn.bars * countBeats).catch(() => {});
+  }, [played, countIn.on, countIn.bars, countTempo, countBeats]);
   const transport = useTransport(!!played && !!viewing);
   /** Editing the open tab; each change plays again, part by part, once the hand rests. */
   const redraw = useRef<{ timer?: number; parts: Set<number> }>({ parts: new Set() });
@@ -543,6 +564,19 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       const k = Math.min(p.times.length - 2, Math.floor(beat));
       transport.seek(p.times[k] + (beat - k) * (p.times[k + 1] - p.times[k]));
     };
+    /** Loops bars `a` to `b` (either order), as first played; the playhead goes to the start. */
+    const loopBars = (a: number, b: number) => {
+      const [from, to] = a <= b ? [a, b] : [b, a];
+      const i = tl?.findIndex((x) => x.bar === from) ?? -1;
+      if (!tl || i < 0) return;
+      const j = tl.findIndex((x, k) => k >= i && x.bar === to);
+      const last = tl[j < 0 ? i : j];
+      const start = tl[i].times[0];
+      const end = last.times[last.times.length - 1];
+      setLoop({ start, end, on: true, bars: [from, to] });
+      api.setLoop(start, end).catch(() => {});
+      transport.seek(start);
+    };
     const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
     const dur = transport.status.duration;
     // sections as they play, repeats written out
@@ -615,9 +649,16 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           playing={transport.status.playing}
           sel={ed.sel}
           range={ed.span}
+          loopBars={!ed.on && loop?.on ? (loop.bars ?? null) : null}
           onSelect={(s, extend) => {
             // a drum part can't be edited yet: clicking it only moves the playhead
             if (ed.on && s.track < viewing.score.tracks.length) ed.select(s, extend);
+            // playing along, Shift-click loops the bars from the one clicked before
+            if (!ed.on && extend && loopFrom.current !== null) {
+              loopBars(loopFrom.current, s.bar);
+              return;
+            }
+            if (!ed.on) loopFrom.current = s.bar;
             if (!transport.status.playing || !ed.on) seekBar(s.bar, s.tick);
           }}
           onPrint={() => api.printPage().catch((e) => onError(errorText(e)))}
@@ -711,6 +752,31 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           </div>
           <div className="practice tab-practice">
             <SpeedChip speed={speed} disabled={!played} onChange={changeSpeed} />
+            {!loop?.on && (
+              <button
+                className="chip"
+                disabled={!played || !playBar}
+                onClick={() => playBar && loopBars(playBar.bar, playBar.bar)}
+                title={t("Loop this bar. To loop several, click the first bar on the page, then Shift-click the last.")}
+              >
+                <LoopIcon />
+                <span className="chip-label">{t("Loop")}</span>
+              </button>
+            )}
+            <button
+              className={`chip${countIn.on ? " on" : ""}`}
+              disabled={!played}
+              onClick={() => setCountIn({ ...countIn, on: !countIn.on })}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setCountIn({ on: true, bars: countIn.bars >= 2 ? 1 : 2 });
+              }}
+              aria-pressed={countIn.on}
+              title={t("Count in before playing (right-click: one bar or two)")}
+            >
+              <MetronomeIcon />
+              <span className="chip-label">{t("Count-in")}</span> {countIn.on ? t(countIn.bars > 1 ? "{n} bars" : "{n} bar", { n: countIn.bars }) : t("off")}
+            </button>
             {loop?.on && (
               <button
                 className="chip on"
@@ -721,7 +787,11 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                 title={t("Stop looping")}
               >
                 <LoopIcon />
-                {ribbon.find((r) => Math.abs(r.start - loop.start) < 0.05)?.label ?? t("Loop")}
+                {loop.bars
+                  ? loop.bars[0] === loop.bars[1]
+                    ? t("Bar {n}", { n: loop.bars[0] + 1 })
+                    : t("Bars {a}–{b}", { a: loop.bars[0] + 1, b: loop.bars[1] + 1 })
+                  : (ribbon.find((r) => Math.abs(r.start - loop.start) < 0.05)?.label ?? t("Loop"))}
                 <span className="chip-x" aria-hidden="true">
                   ×
                 </span>

@@ -3,7 +3,7 @@
 // sections and chord names. The playhead follows the recording; clicking picks a note to edit
 // (the keyboard editing of useScore applies), and the page can be printed.
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { t } from "./i18n";
+import { t, useLang } from "./i18n";
 import { barAt, barTicks, SIXTEENTH, tickAt, ticks, type Beat, type MasterBar, type Score, type ScoreNote, type ScoreTrack } from "./score";
 import type { Sel } from "./Tab";
 import { partNames } from "./partNames";
@@ -183,6 +183,8 @@ type Props = {
   onSelect: (s: Sel, extend?: boolean) => void;
   /** Beats picked across, from one place to another (in order), shaded. */
   range?: { from: Sel; to: Sel } | null;
+  /** Bars looped (first and last), shaded as the loop is on the song page. */
+  loopBars?: [number, number] | null;
   onPrint: () => void;
   /** Per track, the controls shown beside its name in the parts panel (mute, solo…). */
   partControls?: (i: number) => React.ReactNode;
@@ -195,7 +197,7 @@ type Props = {
   timeline?: { bar: number; times: number[] }[];
 };
 
-export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, range, onPrint, timeline, partControls, colorOf, partNote }: Props) {
+export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, range, loopBars, onPrint, timeline, partControls, colorOf, partNote }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -259,20 +261,27 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
     onSelect({ track: ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string }, e.shiftKey);
   };
 
-  // the notes sounding now, and the rest of the bar, for the fretboard
+  // for the fretboard: the notes sounding now and the rest of their bar, or, stopped with a
+  // place picked on the page, the notes there
+  const picked = !playing && sel && sel.track === ti ? sel : null;
   const sounding = useMemo(() => {
-    if (!tr || drums || m < 0 || !playBar) return null;
-    const tick = tickAt(playBar, position);
+    if (!tr || drums) return null;
+    let bar_: number;
+    let tick: number;
+    if (picked) [bar_, tick] = [picked.bar, picked.tick];
+    else if (m >= 0 && playBar) [bar_, tick] = [m, tickAt(playBar, position)];
+    else return null;
+    const m_ = bar_;
     let now: ScoreNote[] = [];
     let at = 0;
-    for (const b of tr.bars[m]?.beats ?? []) {
+    for (const b of tr.bars[m_]?.beats ?? []) {
       const len = ticks(b.dur);
       if (tick >= at && tick < at + len) now = b.notes ?? [];
       at += len;
     }
-    const bar = (tr.bars[m]?.beats ?? []).flatMap((b) => b.notes ?? []);
+    const bar = (tr.bars[m_]?.beats ?? []).flatMap((b) => b.notes ?? []);
     return { now, bar };
-  }, [tr, m, playBar, position]);
+  }, [tr, drums, m, playBar, position, picked?.bar, picked?.tick]);
 
   return (
     <div className="score-view">
@@ -300,7 +309,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                   </svg>
                 );
               })}
-              <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} range={range ?? null} width={width} />
+              <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} range={range ?? null} loopBars={loopBars ?? null} width={width} />
             </div>
           )}
         </div>
@@ -351,8 +360,16 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
 
 /** A neck with the notes sounding now (filled) and the rest of the bar (rings). */
 function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNote[]; bar: ScoreNote[]; color: string }) {
+  useLang();
   const wrap = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
+  const [hidden, setHiddenState] = useState(() => localStorage.getItem("prisjam.fretboardHidden") === "1");
+  const setHidden = (h: boolean) => {
+    localStorage.setItem("prisjam.fretboardHidden", h ? "1" : "0");
+    setHiddenState(h);
+  };
+  // a short window: strings closer together, so the page keeps its room
+  const short = useMedia("(max-height: 860px)");
   useLayoutEffect(() => {
     const el = wrap.current;
     if (!el) return;
@@ -364,13 +381,20 @@ function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNo
     ro.observe(el);
     setW(inner());
     return () => ro.disconnect();
-  }, []);
+  }, [hidden]);
+  if (hidden) {
+    return (
+      <button className="fretboard-show quiet" onClick={() => setHidden(false)}>
+        {t("Show the fretboard")}
+      </button>
+    );
+  }
   const n = track.strings.length;
   const frets = Math.min(24, Math.max(15, track.frets || 22));
   const shown = Math.min(frets, Math.max(15, ...bar.map((x) => x.fret + 1)));
-  const gap = 12;
+  const gap = short ? 10 : 12;
   const x0 = 52;
-  const y0 = 12;
+  const y0 = short ? 9 : 12;
   const fw = Math.max(100, w - x0 - 4);
   const xOf = (f: number) => x0 + (fw * (f - 0.5)) / shown;
   const lineX = (k: number) => x0 + (fw * k) / shown;
@@ -418,9 +442,12 @@ function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNo
     );
   }
   return (
-    <div className="fretboard" ref={wrap} aria-hidden="true">
+    <div className="fretboard" ref={wrap}>
+      <button className="fretboard-hide quiet icon" onClick={() => setHidden(true)} title={t("Hide the fretboard")} aria-label={t("Hide the fretboard")}>
+        ×
+      </button>
       {w > 0 && (
-        <svg width={w} height={y0 + (n - 1) * gap + 22}>
+        <svg width={w} height={y0 + (n - 1) * gap + 22} aria-hidden="true">
           {parts}
         </svg>
       )}
@@ -437,6 +464,7 @@ function Overlay({
   m,
   sel,
   range,
+  loopBars,
   width,
 }: {
   lay: Layout;
@@ -446,9 +474,19 @@ function Overlay({
   m: number;
   sel: Sel | null;
   range: { from: Sel; to: Sel } | null;
+  loopBars: [number, number] | null;
   width: number;
 }) {
   const parts: React.ReactNode[] = [];
+  if (loopBars) {
+    for (let mb = loopBars[0]; mb <= loopBars[1]; mb++) {
+      const at = lay.where.get(mb);
+      if (!at) continue;
+      const s = lay.systems[at[0]];
+      const bar = s.bars[at[1]];
+      parts.push(<rect key={`l${mb}`} className="sp-loop" x={bar.x} y={s.y + s.top - 9} width={bar.w} height={lay.staff + 18} />);
+    }
+  }
   if (range && range.from.track === ti) {
     for (let mb = range.from.bar; mb <= range.to.bar; mb++) {
       const at = lay.where.get(mb);
@@ -984,4 +1022,15 @@ function rest(key: string, x: number, mid: number, value: number): React.ReactNo
       ))}
     </g>
   );
+}
+
+function useMedia(q: string): boolean {
+  const [on, setOn] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const f = () => setOn(m.matches);
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, [q]);
+  return on;
 }

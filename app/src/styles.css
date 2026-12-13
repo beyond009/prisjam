@@ -6134,3 +6134,42 @@ button.tablib-by:hover {
   background: var(--primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--panel) 70%, var(--ground));
 }
+
+/* the fretboard folds away to a line, and back */
+.fretboard {
+  position: relative;
+}
+.fretboard-hide {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0;
+}
+.fretboard:hover .fretboard-hide,
+.fretboard-hide:focus-visible {
+  opacity: 1;
+}
+.fretboard-show {
+  flex-shrink: 0;
+  align-self: flex-start;
+  font-size: var(--t-xs);
+  color: var(--muted);
+  padding: 4px 10px;
+}
+@media (hover: none) {
+  .fretboard-hide {
+    opacity: 1;
+  }
+}
+
+/* bars looped on a tab page: the loop's violet, as on the song page */
+.sp-loop {
+  fill: color-mix(in srgb, var(--loop) 11%, transparent);
+  stroke: none;
+}
