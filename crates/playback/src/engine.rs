@@ -58,6 +58,8 @@ impl Shared {
 
 /// Seamless loop: the old audio fades out over this long while the loop start fades in.
 const LOOP_XFADE_SECS: f64 = 0.012;
+/// A stem swapped while playing (`put_stem`) crossfades from the old audio over this long.
+const SWAP_XFADE_SECS: f64 = 0.04;
 
 struct CountIn {
     beat_len: usize,
@@ -85,6 +87,9 @@ pub(crate) struct Engine {
     /// Read position wrapped to the loop start and `heard` has not caught up yet.
     wrapped: bool,
     xfade: Option<(usize, usize)>, // (tail read position, frames left)
+    /// Stems replaced while playing: the tracks before, which of their stems changed, and the
+    /// frames of crossfade left.
+    swap: Option<(Arc<Tracks>, Vec<bool>, usize)>,
     count: Option<CountIn>,
     inbuf: Vec<f32>,
     /// Testing: stretch even at speed 1 and no transposition.
@@ -113,6 +118,7 @@ impl Engine {
             heard: 0,
             wrapped: false,
             xfade: None,
+            swap: None,
             count: None,
             inbuf: Vec::with_capacity(16384),
             force_stretch: false,
@@ -204,16 +210,24 @@ impl Engine {
         };
         if !same {
             let carry_on = self.tracks.is_some() && guard.as_ref().is_some_and(|t| t.continues);
-            self.tracks = guard.clone();
+            let before = std::mem::replace(&mut self.tracks, guard.clone());
             let n = self.tracks.as_ref().map_or(0, |t| t.stems.len());
             if carry_on {
-                // a stem added or swapped: keep going, the new one fades in
+                // a stem added or swapped: keep going, a new one fades in, a replaced one crossfades
                 self.gain_now.resize(n, 0.0);
                 self.gain_to.resize(n, 0.0);
+                if let (Some(old), Some(new)) = (before, &self.tracks) {
+                    let changed: Vec<bool> =
+                        (0..old.stems.len().min(n)).map(|i| !Arc::ptr_eq(&old.stems[i], &new.stems[i])).collect();
+                    if changed.iter().any(|&c| c) {
+                        self.swap = Some((old, changed, (self.rate as f64 * SWAP_XFADE_SECS) as usize));
+                    }
+                }
                 return;
             }
             self.gain_now = vec![0.0; n];
             self.gain_to = vec![0.0; n];
+            self.swap = None;
             self.heard = 0;
             self.primed = false;
             self.was_playing = false;
@@ -379,6 +393,20 @@ impl Engine {
                 r = r * (1.0 - w) + tr * w;
                 self.xfade = if left > 1 { Some((tail + 1, left - 1)) } else { None };
             }
+            if let Some((old, changed, left)) = &mut self.swap {
+                let w = *left as f32 / (self.rate as f64 * SWAP_XFADE_SECS) as f32;
+                let p = self.read;
+                for (s, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+                    let (o, nw) = (&old.stems[s], &tracks.stems[s]);
+                    let at = |b: &[Vec<i16>; 2], ch: usize| b[ch].get(p).map_or(0.0, |&x| x as f32 / SAMPLE_SCALE);
+                    l += (at(o, 0) - at(nw, 0)) * w * g[s];
+                    r += (at(o, 1) - at(nw, 1)) * w * g[s];
+                }
+                *left -= 1;
+                if *left == 0 {
+                    self.swap = None;
+                }
+            }
             buf.push(l);
             buf.push(r);
             self.read += 1;
@@ -454,6 +482,32 @@ mod tests {
                 c(x).total_cmp(&c(y))
             })
             .unwrap()
+    }
+
+    #[test]
+    fn a_stem_replaced_while_playing_crossfades() {
+        let (mut e, sh, src) = engine(2);
+        sh.playing.store(true, Relaxed);
+        run(&mut e, 10, 480);
+        let cur = sh.tracks.lock().unwrap().clone().unwrap();
+        // the same stem replaced by silence: no jump to zero, a fade over SWAP_XFADE_SECS
+        let silent = vec![0.0f32; src.len()];
+        *sh.tracks.lock().unwrap() = Some(Arc::new(Tracks {
+            frames: cur.frames,
+            stems: vec![Arc::new([crate::to_i16(&silent), crate::to_i16(&silent)])],
+            controls: cur.controls.clone(),
+            names: cur.names.clone(),
+            continues: true,
+        }));
+        let out = run(&mut e, 10, 480);
+        let fade = (RATE as f64 * SWAP_XFADE_SECS) as usize;
+        let loud = |a: &[f32]| a.iter().map(|x| x * x).sum::<f32>() / a.len() as f32;
+        // still sounding at the start of the fade, about half way through, silent after it
+        assert!(loud(&out[..fade / 8]) > loud(&src[..4800]) * 0.6);
+        let mid = loud(&out[fade * 3 / 8..fade * 5 / 8]) / loud(&src[..4800]);
+        assert!((0.1..0.5).contains(&mid), "{mid}");
+        assert!(out[fade + 1..].iter().all(|&x| x == 0.0));
+        assert_eq!(sh.pos.load(Relaxed), 9600);
     }
 
     #[test]

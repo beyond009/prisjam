@@ -310,7 +310,11 @@ pub struct TabLoaded {
     timeline: Vec<PlayedBar>,
 }
 
-const RATE: u32 = 44_100;
+/// The rate the tab is rendered at: the output device's, so the player needn't resample it
+/// (resampling a whole part costs as much as rendering it).
+fn rate(state: &AppState) -> u32 {
+    crate::with_player(state, |p| Ok(p.device().1)).unwrap_or(44_100)
+}
 
 fn parts(score: &score::Score) -> Vec<score::sound::Part> {
     (0..score.tracks.len())
@@ -334,7 +338,8 @@ pub async fn tablib_load(
         let score = app.state::<TabLib>().score(&id)?;
         let parts = parts(&score);
         ensure!(!parts.is_empty(), "this tab has nothing to play");
-        let frames = (score::synth::length(&score) * RATE as f64) as usize;
+        let rate = rate(&state);
+        let frames = (score::synth::length(&score) * rate as f64) as usize;
         let voices: Vec<crate::sounds::Voice> = parts
             .iter()
             .enumerate()
@@ -351,14 +356,14 @@ pub async fn tablib_load(
                 .zip(&voices)
                 .map(|(&p, v)| {
                     let (sounds, score, dir) = (&*sounds, &score, &state.models_dir);
-                    sc.spawn(move || crate::sounds::render(sounds, dir, score, p, v, RATE, frames))
+                    sc.spawn(move || crate::sounds::render(sounds, dir, score, p, v, rate, frames))
                 })
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("rendering failed")))).collect()
         });
         let mut inputs = Vec::new();
         for (i, r) in rendered.into_iter().enumerate() {
-            inputs.push(playback::StemInput { name: format!("tab{i}"), channels: r?, sample_rate: RATE });
+            inputs.push(playback::StemInput { name: format!("tab{i}"), channels: r?, sample_rate: rate });
         }
         *state.loaded.lock().unwrap() = None;
         let duration = crate::with_player(&state, |p| {
@@ -391,10 +396,11 @@ pub async fn tablib_voice(
         let sounds = app.state::<crate::sounds::Sounds>();
         let score = app.state::<TabLib>().score(&id)?;
         let p = *parts(&score).get(part).context("no such part")?;
-        let frames = (score::synth::length(&score) * RATE as f64) as usize;
-        let channels = crate::sounds::render(&sounds, &state.models_dir, &score, p, &voice, RATE, frames)?;
+        let rate = rate(&state);
+        let frames = (score::synth::length(&score) * rate as f64) as usize;
+        let channels = crate::sounds::render(&sounds, &state.models_dir, &score, p, &voice, rate, frames)?;
         crate::with_player(&state, |pl| {
-            pl.put_stem(playback::StemInput { name: format!("tab{part}"), channels, sample_rate: RATE })
+            pl.put_stem(playback::StemInput { name: format!("tab{part}"), channels, sample_rate: rate })
         })
         .map_err(anyhow::Error::msg)?;
         Ok(())
