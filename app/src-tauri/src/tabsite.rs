@@ -103,8 +103,14 @@ fn cache_file(url: &str) -> Option<std::path::PathBuf> {
     CACHE.get().map(|d| d.join(format!("{:016x}.html", h.finish())))
 }
 
+thread_local! {
+    /// Set on the thread that fetches ahead (`warm`): there a stale page is fetched in place, so
+    /// each request the network serves is paced, rather than sent off in the background.
+    static IN_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A page of the site, from the cache when it is younger than `fresh`. An older copy is
-/// returned at once and fetched again in the background; with no copy, or none the network can
+/// returned at once and fetched again in the background (in place on the `warm` thread); with no copy, or none the network can
 /// replace when asked to, the page is fetched (and an old copy is the fallback when that fails).
 fn page(url: &str, limit: u64, fresh: Duration) -> Result<Vec<u8>> {
     let file = cache_file(url);
@@ -131,6 +137,7 @@ fn page(url: &str, limit: u64, fresh: Duration) -> Result<Vec<u8>> {
     };
     match cached {
         Some((body, age)) if age < fresh => Ok(body),
+        Some((body, _)) if IN_PLACE.with(|c| c.get()) => fetch().or(Ok(body)),
         Some((body, _)) => {
             std::thread::spawn(move || {
                 let _ = fetch();
@@ -468,6 +475,8 @@ pub fn warm() {
     std::thread::spawn(|| {
         // the app's own start comes first
         std::thread::sleep(Duration::from_secs(10));
+        IN_PLACE.with(|c| c.set(true));
+        // a page read from the disk takes a millisecond or two; one from the network, far longer
         let step = |f: &dyn Fn() -> bool| {
             let t = std::time::Instant::now();
             let ok = f();
