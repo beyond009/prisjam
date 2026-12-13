@@ -5,6 +5,7 @@ mod export;
 mod library;
 mod midi;
 mod models;
+mod tablib;
 mod tabs;
 mod tabsite;
 
@@ -996,6 +997,7 @@ pub fn run() {
                 started: std::time::Instant::now(),
             });
             app.manage(tabs::ScoreState::default());
+            app.manage(tablib::TabLib::open(data.join("tabs")));
             preload_separator(app.handle().clone());
             release_idle_models(app.handle().clone());
             let lib = app.state::<AppState>().library.clone();
@@ -1039,6 +1041,16 @@ pub fn run() {
             tabsite::tabsite_details,
             tabsite::tabsite_import,
             tabsite::tabsite_open,
+            tabsite::tabsite_find,
+            tabsite::tabsite_home,
+            tabsite::tabsite_artist,
+            tablib::tablib_list,
+            tablib::tablib_download,
+            tablib::tablib_add_files,
+            tablib::tablib_remove,
+            tablib::tablib_score,
+            tablib::tablib_reveal,
+            tablib::tablib_use,
             print_page,
             find_sections,
             player_load,

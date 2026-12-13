@@ -159,10 +159,12 @@ type Props = {
   sel: Sel | null;
   onSelect: (s: Sel) => void;
   onClose: () => void;
+  /** The close button's words (back to the stems, by default). */
+  closeLabel?: string;
   onPrint: () => void;
 };
 
-export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onClose, onPrint }: Props) {
+export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onClose, closeLabel, onPrint }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -223,8 +225,8 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
         <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
           {t("Print…")}
         </button>
-        <button className="quiet" onClick={onClose} title={t("Back to the stems (T)")}>
-          {t("Back to the stems")}
+        <button className="quiet" onClick={onClose} title={closeLabel ?? t("Back to the stems (T)")}>
+          {closeLabel ?? t("Back to the stems")}
         </button>
       </header>
       <div className="score-page-body" ref={wrap}>

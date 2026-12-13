@@ -1,0 +1,350 @@
+//! The user's own tabs: Guitar Pro files downloaded from a tab site or added from disk, kept in
+//! `<app data>/tabs/` with an index (`index.json`) of what each is and where it came from. A tab
+//! here can be looked at as a page, or laid onto a song of the library.
+
+use crate::{err, tabs, tabsite, AppState, CmdResult};
+use anyhow::{ensure, Context, Result};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{Manager, State};
+
+pub struct TabLib {
+    dir: PathBuf,
+    /// Held while the index is read and written.
+    lock: Mutex<()>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTab {
+    pub id: String,
+    /// File name in the tabs folder.
+    pub file: String,
+    pub title: String,
+    pub artist: String,
+    /// gp3, gp4, gp5, gpx, gp
+    pub kind: String,
+    /// Names of the pitched tracks.
+    pub tracks: Vec<String>,
+    pub bars: usize,
+    pub added_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<score::Source>,
+    /// The tab's page on the site, from its root (for "already downloaded").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_path: Option<String>,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Lower-case letters, digits and single dashes.
+fn slug(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-').chars().take(60).collect::<String>();
+    if out.is_empty() {
+        "tab".into()
+    } else {
+        out
+    }
+}
+
+fn kind_of(bytes: &[u8], name: &str) -> String {
+    if bytes.starts_with(b"PK") {
+        return "gp".into();
+    }
+    if bytes.starts_with(b"BCF") {
+        return "gpx".into();
+    }
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ["gp3", "gp4", "gp5"].contains(&ext.as_str()) {
+        ext
+    } else {
+        // the version string at the start of GP3-5 files
+        let head = String::from_utf8_lossy(&bytes[1.min(bytes.len())..bytes.len().min(31)]).to_string();
+        if head.contains("v3.") {
+            "gp3"
+        } else if head.contains("v4.") {
+            "gp4"
+        } else {
+            "gp5"
+        }
+        .into()
+    }
+}
+
+impl TabLib {
+    pub fn open(dir: PathBuf) -> TabLib {
+        TabLib { dir, lock: Mutex::new(()) }
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.dir.join("index.json")
+    }
+
+    fn read_index(&self) -> Vec<LocalTab> {
+        std::fs::read_to_string(self.index_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    fn write_index(&self, tabs: &[LocalTab]) -> Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let tmp = self.dir.join("index.json.part");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(tabs)?)?;
+        std::fs::rename(tmp, self.index_path())?;
+        Ok(())
+    }
+
+    /// Newest first; entries whose file has gone are left out.
+    pub fn list(&self) -> Vec<LocalTab> {
+        let _g = self.lock.lock().unwrap();
+        let mut v: Vec<LocalTab> = self.read_index().into_iter().filter(|t| self.dir.join(&t.file).is_file()).collect();
+        v.sort_by_key(|t| std::cmp::Reverse(t.added_at));
+        v
+    }
+
+    fn get(&self, id: &str) -> Result<LocalTab> {
+        self.read_index().into_iter().find(|t| t.id == id).with_context(|| format!("tab {id} not found"))
+    }
+
+    /// Adds a file's bytes; `title` and `artist` fall back to what the file says, then its name.
+    /// A tab already downloaded from the same page is returned as it is.
+    pub fn add(
+        &self,
+        bytes: &[u8],
+        name: &str,
+        title: Option<&str>,
+        artist: Option<&str>,
+        source: Option<score::Source>,
+        site_path: Option<&str>,
+    ) -> Result<LocalTab> {
+        let (score, _) =
+            score::read(bytes).with_context(|| format!("{name} isn't a Guitar Pro file that can be read"))?;
+        let _g = self.lock.lock().unwrap();
+        let mut index = self.read_index();
+        if let Some(p) = site_path {
+            if let Some(t) =
+                index.iter().find(|t| t.site_path.as_deref() == Some(p) && self.dir.join(&t.file).is_file())
+            {
+                return Ok(t.clone());
+            }
+        }
+        let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("tab").to_string();
+        let title = title
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| Some(score.title.clone()).filter(|s| !s.trim().is_empty()))
+            .unwrap_or(stem);
+        let artist =
+            artist.map(str::to_string).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| score.artist.clone());
+        let kind = kind_of(bytes, name);
+        let base = slug(&if artist.is_empty() { title.clone() } else { format!("{artist}--{title}") });
+        let mut id = base.clone();
+        let mut k = 2;
+        while index.iter().any(|t| t.id == id) || self.dir.join(format!("{id}.{kind}")).exists() {
+            id = format!("{base}-{k}");
+            k += 1;
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        let file = format!("{id}.{kind}");
+        std::fs::write(self.dir.join(&file), bytes)?;
+        let tab = LocalTab {
+            id,
+            file,
+            title: title.trim().to_string(),
+            artist: artist.trim().to_string(),
+            kind,
+            tracks: score.tracks.iter().map(|t| t.name.clone()).collect(),
+            bars: score.bars.len(),
+            added_at: now(),
+            source,
+            site_path: site_path.map(str::to_string),
+        };
+        index.push(tab.clone());
+        self.write_index(&index)?;
+        Ok(tab)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<()> {
+        let _g = self.lock.lock().unwrap();
+        let mut index = self.read_index();
+        if let Some(i) = index.iter().position(|t| t.id == id) {
+            let t = index.remove(i);
+            let _ = std::fs::remove_file(self.dir.join(&t.file));
+            self.write_index(&index)?;
+        }
+        Ok(())
+    }
+
+    pub fn path(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.dir.join(self.get(id)?.file))
+    }
+
+    /// The tab's score, with its source.
+    pub fn score(&self, id: &str) -> Result<score::Score> {
+        let t = self.get(id)?;
+        let bytes = std::fs::read(self.dir.join(&t.file)).with_context(|| format!("reading {}", t.file))?;
+        let (mut s, _) = score::read(&bytes)?;
+        s.source = t.source.clone();
+        if s.title.trim().is_empty() {
+            s.title = t.title.clone();
+        }
+        if s.artist.trim().is_empty() {
+            s.artist = t.artist.clone();
+        }
+        Ok(s)
+    }
+}
+
+/// Downloads a tab from the site into the user's tabs (or finds it there).
+pub fn download(lib: &TabLib, hit: &tabsite::Hit) -> Result<LocalTab> {
+    if let Some(t) = lib.list().into_iter().find(|t| t.site_path.as_deref() == Some(hit.path.as_str())) {
+        return Ok(t);
+    }
+    let (bytes, name) = tabsite::download(&hit.path)?;
+    let source = score::Source {
+        site: tabsite::SITE.into(),
+        url: tabsite::page_url(&hit.path),
+        artist: hit.artist.clone(),
+        title: hit.song.clone(),
+    };
+    lib.add(&bytes, &name, Some(&hit.song), Some(&hit.artist), Some(source), Some(&hit.path))
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
+#[tauri::command]
+pub fn tablib_list(lib: State<'_, TabLib>) -> Vec<LocalTab> {
+    lib.list()
+}
+
+#[tauri::command]
+pub async fn tablib_download(app: tauri::AppHandle, hit: tabsite::Hit) -> CmdResult<LocalTab> {
+    blocking(move || download(&app.state::<TabLib>(), &hit)).await
+}
+
+/// What adding files from disk did: the tabs added, and a message for each file that wasn't.
+#[derive(serde::Serialize)]
+pub struct Added {
+    added: Vec<LocalTab>,
+    failed: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn tablib_add_files(app: tauri::AppHandle, paths: Vec<String>) -> CmdResult<Added> {
+    blocking(move || {
+        let lib = app.state::<TabLib>();
+        let mut out = Added { added: Vec::new(), failed: Vec::new() };
+        for p in paths {
+            let path = PathBuf::from(&p);
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tab").to_string();
+            match std::fs::read(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|b| lib.add(&b, &name, None, None, None, None))
+            {
+                Ok(t) => out.added.push(t),
+                Err(e) => out.failed.push(format!("{name}: {e:#}")),
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn tablib_remove(lib: State<'_, TabLib>, id: String) -> CmdResult<()> {
+    lib.remove(&id).map_err(err)
+}
+
+#[tauri::command]
+pub async fn tablib_score(app: tauri::AppHandle, id: String) -> CmdResult<score::Score> {
+    blocking(move || app.state::<TabLib>().score(&id)).await
+}
+
+/// Shows the tab's file in Finder (Explorer, the file manager).
+#[tauri::command]
+pub fn tablib_reveal(lib: State<'_, TabLib>, id: String) -> CmdResult<()> {
+    let p = lib.path(&id).map_err(err)?;
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg("-R").arg(&p).status();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(&p)).status();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Makes one of the user's tabs the score of a song, laid onto its recording.
+#[tauri::command]
+pub async fn tablib_use(app: tauri::AppHandle, id: String, song: String) -> CmdResult<tabsite::Imported> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let scores = app.state::<tabs::ScoreState>();
+        let score = app.state::<TabLib>().score(&id)?;
+        ensure!(!score.tracks.is_empty(), "this tab has no guitar or bass parts");
+        tabsite::bring_in(&state, &scores, &song, score)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Guns N' Roses--Sweet Child O' Mine"), "guns-n-roses-sweet-child-o-mine");
+        assert_eq!(slug("  Ærø  "), "r");
+        assert_eq!(slug("…"), "tab");
+    }
+
+    #[test]
+    fn adds_lists_and_removes() {
+        let dir = std::env::temp_dir().join(format!("prisjam-tablib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = TabLib::open(dir.clone());
+        let s = score::Score {
+            title: "Riff".into(),
+            artist: "Band".into(),
+            tempo: 120.0,
+            bars: vec![score::MasterBar::new(4, 4)],
+            tracks: vec![score::Track {
+                name: "Guitar".into(),
+                instrument: score::Instrument::Guitar,
+                stem: None,
+                strings: vec![64, 59, 55, 50, 45, 40],
+                frets: 24,
+                capo: 0,
+                program: 27,
+                bars: vec![score::Bar { beats: vec![score::Beat::rest(score::Duration::plain(1))] }],
+            }],
+            source: None,
+        };
+        let bytes = score::gp::write(&s);
+        let a = lib.add(&bytes, "x.gp5", None, None, None, Some("/en/tabs/band/riff")).unwrap();
+        assert_eq!(
+            (a.id.as_str(), a.title.as_str(), a.artist.as_str(), a.kind.as_str()),
+            ("band-riff", "Riff", "Band", "gp5")
+        );
+        // the same page again: the same tab
+        let again = lib.add(&bytes, "x.gp5", None, None, None, Some("/en/tabs/band/riff")).unwrap();
+        assert_eq!(again.id, a.id);
+        let b = lib.add(&bytes, "x.gp5", None, None, None, None).unwrap();
+        assert_eq!(b.id, "band-riff-2");
+        assert_eq!(lib.list().len(), 2);
+        assert_eq!(lib.score(&a.id).unwrap().title, "Riff");
+        assert!(lib.add(b"not a tab", "y.gp5", None, None, None, None).is_err());
+        lib.remove(&a.id).unwrap();
+        assert_eq!(lib.list().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

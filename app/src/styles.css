@@ -3198,3 +3198,237 @@ button.icon.small svg {
   align-items: center;
   gap: 5px;
 }
+
+/* ---------- the tab library ---------- */
+.nav-tabs {
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 12px;
+  justify-content: flex-start;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bone);
+  font-weight: 600;
+}
+.nav-tabs:hover:not(:disabled) {
+  background: var(--raised);
+}
+.nav-tabs.current,
+.nav-tabs.current:hover {
+  background: var(--raised);
+  box-shadow: 0 1px 2px var(--shadow), 0 0 0 1px var(--line);
+}
+.tablib {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+.tablib-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.tablib-head h1 {
+  margin: 0;
+  font-size: 26px;
+}
+.tablib-search {
+  flex: 1;
+  max-width: 560px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--muted);
+}
+.tablib-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  height: 36px;
+  outline: none;
+}
+.tablib-search button {
+  height: 28px;
+}
+.tablib-head > .quiet {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tablib-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+.tablib-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 7px 12px;
+  color: var(--muted);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tablib-tabs button.on {
+  color: var(--bone);
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+.tablib-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+}
+.tablib-list {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  padding: 6px;
+}
+.tablib-list > .note {
+  padding: 12px;
+  margin: 0;
+}
+.tablib-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr) 44px;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: default;
+}
+.tablib-row:hover {
+  background: var(--raised-hi);
+}
+.tablib-row.on {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.tablib-song {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tablib-row .tablib-artist {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  text-decoration: none;
+}
+.tablib-row button.tablib-artist:hover {
+  color: var(--focus);
+  text-decoration: underline;
+}
+.tablib-state {
+  justify-self: end;
+  font-size: 11px;
+  color: var(--ok);
+}
+.muted {
+  color: var(--muted);
+}
+.tablib-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+  padding: 6px 10px 2px;
+}
+.tablib-artists {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 10px;
+}
+.tablib-artists .chip {
+  height: 28px;
+}
+.tablib-filter {
+  padding: 2px 2px 6px;
+}
+.tablib-filter input {
+  width: 100%;
+}
+.tablib-detail {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+.tablib-detail.empty {
+  background: transparent;
+  border-style: dashed;
+}
+.tablib-detail h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.tablib-detail p {
+  margin: 0;
+}
+.tablib-tracks {
+  font-size: 12px;
+  color: var(--muted);
+}
+.tablib-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tablib-use {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.tablib-use .tablib-label {
+  padding: 0;
+}
+.tablib-use-row {
+  display: flex;
+  gap: 8px;
+}
+.tablib-use-row select {
+  flex: 1;
+  min-width: 0;
+}
+.tablib-credit {
+  font-size: 12px;
+  color: var(--muted);
+}

@@ -12,13 +12,42 @@ pub const SITE: &str = "gprotab.net";
 const BASE: &str = "https://gprotab.net";
 
 /// A tab in the search results.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
     pub artist: String,
     pub song: String,
     /// The tab's page on the site, from its root: /en/tabs/<artist>/<song>.
     pub path: String,
+}
+
+/// An artist on the site, with the page listing their tabs.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artist {
+    pub name: String,
+    /// /en/tabs/<artist>
+    pub path: String,
+}
+
+/// The site's front page lists.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Home {
+    pub popular: Vec<Hit>,
+    pub recent: Vec<Hit>,
+}
+
+/// What a search found: tabs by song name, and artists by name.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub tabs: Vec<Hit>,
+    pub artists: Vec<Artist>,
+}
+
+pub fn page_url(path: &str) -> String {
+    format!("{BASE}{path}")
 }
 
 /// What a tab's page says about it.
@@ -114,15 +143,76 @@ fn link(html: &str, class: &str, from: usize) -> Option<(String, String, usize)>
 
 /// The tabs listed on a search results page.
 fn parse_search(html: &str) -> Vec<Hit> {
+    parse_hits(html)
+}
+
+/// Every (artist, tab) pair of links on a page: search results, the front page lists.
+fn parse_hits(html: &str) -> Vec<Hit> {
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(i) = html[at..].find("class=\"tab search-tab\"").map(|i| at + i) {
+    while let Some(i) = html[at..].find("class=\"tab-band\"").map(|i| at + i) {
         let Some((_, artist, j)) = link(html, "tab-band", i) else { break };
         let Some((path, song, k)) = link(html, "tab-name", j) else { break };
         if valid_path(&path) {
             out.push(Hit { artist, song, path });
         }
         at = k;
+    }
+    out
+}
+
+fn parse_home(html: &str) -> Home {
+    let pop = html.find("Most popular tabs");
+    let rec = html.find("Most recent tabs");
+    let part = |from: Option<usize>| -> Vec<Hit> {
+        let Some(i) = from else { return Vec::new() };
+        let rest = &html[i..];
+        // up to the next heading
+        let end = rest[1..].find("<h2").map(|e| e + 1).unwrap_or(rest.len());
+        parse_hits(&rest[..end])
+    };
+    Home { popular: part(pop), recent: part(rec) }
+}
+
+/// The artists on a letter's index page.
+fn parse_artists(html: &str) -> Vec<Artist> {
+    let mut out: Vec<Artist> = Vec::new();
+    let mut at = 0;
+    while let Some(i) = html[at..].find("href=\"/en/tabs/").map(|i| at + i) {
+        let h = i + 6;
+        let Some(q) = html[h..].find('"') else { break };
+        let path = &html[h..h + q];
+        at = h + q;
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() != 4 || parts[3].is_empty() {
+            continue;
+        }
+        let Some(gt) = html[at..].find('>') else { break };
+        let text_start = at + gt + 1;
+        let Some(lt) = html[text_start..].find('<') else { break };
+        let name = unescape(&html[text_start..text_start + lt]);
+        if !name.is_empty() && !out.iter().any(|a| a.path == path) {
+            out.push(Artist { name, path: path.to_string() });
+        }
+    }
+    out
+}
+
+/// The tabs on an artist's page: `<li><a href="/en/tabs/<artist>/<song>">Song</a></li>`.
+fn parse_artist_tabs(html: &str, artist: &str) -> Vec<Hit> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = html[at..].find("<li><a href=\"/en/tabs/").map(|i| at + i) {
+        let h = i + 13;
+        let Some(q) = html[h..].find('"') else { break };
+        let path = unescape(&html[h..h + q]);
+        let text_start = h + q + 2;
+        let Some(lt) = html.get(text_start..).and_then(|r| r.find('<')) else { break };
+        let song = unescape(&html[text_start..text_start + lt]);
+        at = text_start + lt;
+        if valid_path(&path) && !song.is_empty() {
+            out.push(Hit { artist: artist.to_string(), song, path });
+        }
     }
     out
 }
@@ -219,6 +309,74 @@ pub fn search(query: &str) -> Result<Vec<Hit>> {
     Ok(hits)
 }
 
+pub fn home() -> Result<Home> {
+    let (body, _) = get(&agent(), &format!("{BASE}/en/"), 4 << 20)?;
+    Ok(parse_home(&String::from_utf8_lossy(&body)))
+}
+
+/// Letter index pages, kept for the session (they are large and change slowly).
+static LETTERS: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<Artist>>>> = std::sync::Mutex::new(None);
+
+/// Artists whose name holds the query (or that the query starts with).
+pub fn artists(query: &str) -> Result<Vec<Artist>> {
+    let q = plain(query);
+    let Some(first) = q.chars().next() else { return Ok(Vec::new()) };
+    let letter = if first.is_ascii_digit() {
+        "09".to_string()
+    } else if first.is_ascii_lowercase() {
+        first.to_string()
+    } else {
+        return Ok(Vec::new());
+    };
+    let cached = LETTERS.lock().unwrap().as_ref().and_then(|m| m.get(&letter).cloned());
+    let all = match cached {
+        Some(a) => a,
+        None => {
+            let (body, _) = get(&agent(), &format!("{BASE}/en/artists/{letter}"), 8 << 20)?;
+            let a = parse_artists(&String::from_utf8_lossy(&body));
+            LETTERS.lock().unwrap().get_or_insert_with(Default::default).insert(letter, a.clone());
+            a
+        }
+    };
+    let words: Vec<&str> = q.split(' ').collect();
+    let mut found: Vec<(usize, Artist)> = all
+        .into_iter()
+        .filter_map(|a| {
+            let n = plain(&a.name);
+            let nospace = n.replace(' ', "");
+            if n == q || nospace == q.replace(' ', "") {
+                Some((0, a))
+            } else if n.starts_with(&q) || q.starts_with(&format!("{n} ")) {
+                Some((1, a))
+            } else if words.iter().all(|w| n.contains(w)) {
+                Some((2, a))
+            } else {
+                None
+            }
+        })
+        .collect();
+    found.sort_by_key(|(rank, a)| (*rank, a.name.len()));
+    Ok(found.into_iter().take(12).map(|(_, a)| a).collect())
+}
+
+pub fn artist_tabs(path: &str) -> Result<Vec<Hit>> {
+    let parts: Vec<&str> = path.split('/').collect();
+    ensure!(
+        parts.len() == 4
+            && parts[1] == "en"
+            && parts[2] == "tabs"
+            && parts[3].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "not an artist on {SITE}"
+    );
+    let (body, _) = get(&agent(), &format!("{BASE}{path}"), 8 << 20)?;
+    let html = String::from_utf8_lossy(&body);
+    let name = html
+        .find("<h1>")
+        .and_then(|i| html[i + 4..].find("</h1>").map(|e| unescape(&html[i + 4..i + 4 + e])))
+        .unwrap_or_else(|| parts[3].replace('-', " "));
+    Ok(parse_artist_tabs(&html, &name))
+}
+
 pub fn details(path: &str) -> Result<Details> {
     ensure!(valid_path(path), "not a tab on {SITE}");
     let (body, _) = get(&agent(), &format!("{BASE}{path}"), 4 << 20)?;
@@ -242,6 +400,33 @@ pub fn download(path: &str) -> Result<(Vec<u8>, String)> {
 #[tauri::command]
 pub async fn tabsite_search(query: String) -> CmdResult<Vec<Hit>> {
     tauri::async_runtime::spawn_blocking(move || search(&query)).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
+/// Tabs by song name and artists by name, for the tab library's search.
+#[tauri::command]
+pub async fn tabsite_find(query: String) -> CmdResult<Found> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Found> {
+        let tabs = search(&query).unwrap_or_default();
+        let artists = artists(&query).unwrap_or_default();
+        if tabs.is_empty() && artists.is_empty() {
+            // tell a failed connection from nothing found
+            search(&query)?;
+        }
+        Ok(Found { tabs, artists })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn tabsite_home() -> CmdResult<Home> {
+    tauri::async_runtime::spawn_blocking(home).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
+#[tauri::command]
+pub async fn tabsite_artist(path: String) -> CmdResult<Vec<Hit>> {
+    tauri::async_runtime::spawn_blocking(move || artist_tabs(&path)).await.map_err(|e| e.to_string())?.map_err(err)
 }
 
 #[tauri::command]
@@ -278,43 +463,31 @@ pub struct Imported {
     cost: f64,
 }
 
-/// Downloads the tab at `path` and makes it the song's score, laid onto its recording; the old
-/// score can be had back with undo, or by starting over.
+/// Downloads the tab (into the user's tabs) and makes it the song's score, laid onto its
+/// recording; the old score can be had back with undo, or by starting over.
 #[tauri::command]
-pub async fn tabsite_import(app: tauri::AppHandle, id: String, hit: HitIn) -> CmdResult<Imported> {
+pub async fn tabsite_import(app: tauri::AppHandle, id: String, hit: Hit) -> CmdResult<Imported> {
     use tauri::Manager;
     tauri::async_runtime::spawn_blocking(move || -> Result<Imported> {
         let state = app.state::<AppState>();
         let scores = app.state::<tabs::ScoreState>();
-        let (bytes, name) = download(&hit.path)?;
-        let dir = state.library.song_dir(&id)?.join("tabs");
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(&name), &bytes)?;
-        let (mut score, _) = score::read(&bytes).with_context(|| format!("{name} can't be read; try another tab"))?;
+        let lib = app.state::<crate::tablib::TabLib>();
+        let tab = crate::tablib::download(&lib, &hit)?;
+        let score = lib.score(&tab.id)?;
         ensure!(!score.tracks.is_empty(), "this tab has no guitar or bass parts");
-        score.source = Some(score::Source {
-            site: SITE.into(),
-            url: format!("{BASE}{}", hit.path),
-            artist: hit.artist.clone(),
-            title: hit.song.clone(),
-        });
-        let (laid, fit) = lay_onto(&state, &id, score)?;
-        let tracks = laid.tracks.len();
-        let matched = fit.0;
-        let view = tabs::replace(&state, &scores, &id, laid)?;
-        Ok(Imported { view, tracks, matched, cost: fit.1 })
+        bring_in(&state, &scores, &id, score)
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(err)
 }
 
-/// A search result as the UI sends it back.
-#[derive(serde::Deserialize)]
-pub struct HitIn {
-    artist: String,
-    song: String,
-    path: String,
+/// Lays a score onto a song and makes it the song's score.
+pub fn bring_in(state: &AppState, scores: &tabs::ScoreState, id: &str, score: score::Score) -> Result<Imported> {
+    let (laid, fit) = lay_onto(state, id, score)?;
+    let tracks = laid.tracks.len();
+    let view = tabs::replace(state, scores, id, laid)?;
+    Ok(Imported { view, tracks, matched: fit.0, cost: fit.1 })
 }
 
 /// The score aligned to the song's beats and notes, its tracks matched to the song's stems; with
@@ -394,6 +567,35 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_front_page_and_artists() {
+        let home = r#"<h2>Most recent tabs</h2>
+            <div class="tab"><div class="tab-data"><a href="/en/tabs/silphixia" class="tab-band">Silphixia</a>
+            <a href="/en/tabs/silphixia/noedels" class="tab-name">Noedels</a></div></div>
+            </td><td><h2>Most popular tabs</h2>
+            <div class="tab"><div class="tab-data"><a href="/en/tabs/beatles" class="tab-band">Beatles</a>
+            <a href="/en/tabs/beatles/let-it-be" class="tab-name">Let it be</a></div></div>
+            <h2>Quick guide</h2><a href="/en/tabs/x" class="tab-band">X</a><a href="/en/tabs/x/y" class="tab-name">Y</a>"#;
+        let h = parse_home(home);
+        assert_eq!(h.recent.iter().map(|x| x.song.as_str()).collect::<Vec<_>>(), ["Noedels"]);
+        assert_eq!(h.popular.iter().map(|x| x.song.as_str()).collect::<Vec<_>>(), ["Let it be"]);
+
+        let letter = r#"<a href="/en/artists/m">m</a><ul><li><a href="/en/tabs/m83">M83</a></li>
+            <li><a href="/en/tabs/metallica">Metallica</a></li><li><a href="/en/tabs/metallica/one">One</a></li></ul>"#;
+        assert_eq!(
+            parse_artists(letter),
+            vec![
+                Artist { name: "M83".into(), path: "/en/tabs/m83".into() },
+                Artist { name: "Metallica".into(), path: "/en/tabs/metallica".into() }
+            ]
+        );
+
+        let page = r#"<h1>Acdc</h1><ul class="tabs"> <li><a href="/en/tabs/acdc/back-in-black">Back in black</a></li><li><a href="/en/tabs/acdc/tnt-2">T.n.t. 2</a></li></ul>"#;
+        let tabs = parse_artist_tabs(page, "Acdc");
+        assert_eq!(tabs.len(), 2);
+        assert_eq!((tabs[1].song.as_str(), tabs[1].path.as_str()), ("T.n.t. 2", "/en/tabs/acdc/tnt-2"));
+    }
+
+    #[test]
     fn reads_a_tab_page() {
         let html = r#"<table> <tr> <td>Band</td><td><a href="/en/tabs/guns-n-roses">Guns N' roses</td> </tr>
             <tr> <td>Tab file type</td><td>gp5</td> </tr> <tr> <td>File size</td><td>~68.1 kb</td> </tr>
@@ -433,5 +635,23 @@ mod tests {
         if d.file_type.starts_with("gp") {
             score::read(&bytes).unwrap();
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_home_and_artists() {
+        let h = home().unwrap();
+        assert!(h.popular.len() >= 10 && h.recent.len() >= 10, "{h:?}");
+        let a = artists("metallica").unwrap();
+        assert_eq!(a[0].name.to_lowercase(), "metallica", "{a:?}");
+        let tabs = artist_tabs(&a[0].path).unwrap();
+        assert!(tabs.len() > 50, "{}", tabs.len());
+        println!(
+            "{} popular, {} recent, {} metallica tabs, first {:?}",
+            h.popular.len(),
+            h.recent.len(),
+            tabs.len(),
+            tabs[0]
+        );
     }
 }

@@ -172,6 +172,7 @@ export function installDevMock() {
     if (!scores.has(id)) scores.set(id, makeScore(id));
     return scores.get(id)!;
   };
+  const mockTabs: Record<string, unknown>[] = [];
   mockIPC((cmd, args) => {
     const a = args as Record<string, unknown>;
     switch (cmd) {
@@ -257,6 +258,30 @@ export function installDevMock() {
         return { view: { score, edited: true, canUndo: true, canRedo: false, cursor: null }, tracks: 3, matched: 2, cost: 0.3 };
       }
       case "tabsite_open":
+        return null;
+      case "tabsite_home": {
+        const mk = (artist: string, song: string) => ({ artist, song, path: `/en/tabs/${artist.toLowerCase().replace(/\W+/g, "-")}/${song.toLowerCase().replace(/\W+/g, "-")}` });
+        return {
+          popular: [mk("Beatles", "Let it be"), mk("Eagles", "Hotel california"), mk("Jerry C", "Canon rock"), mk("Led Zeppelin", "Kashmir"), mk("Metallica", "Enter sandman")],
+          recent: [mk("Silphixia", "Noedels"), mk("Troy Stetina", "Monsterfunker")],
+        };
+      }
+      case "tabsite_find":
+        return { tabs: [{ artist: "Metallica", song: "One", path: "/en/tabs/metallica/one" }], artists: [{ name: "Metallica", path: "/en/tabs/metallica" }] };
+      case "tabsite_artist":
+        return [{ artist: "Metallica", song: "One", path: "/en/tabs/metallica/one" }, { artist: "Metallica", song: "Fade to black", path: "/en/tabs/metallica/fade-to-black" }];
+      case "tablib_list":
+        return mockTabs;
+      case "tablib_download": {
+        const hit = a.hit as { artist: string; song: string; path: string };
+        const lt = { id: hit.path.replace(/\W+/g, "-"), file: "x.gp5", title: hit.song, artist: hit.artist, kind: "gp5", tracks: ["Guitar", "Bass"], bars: 120, addedAt: Date.now() / 1000, sitePath: hit.path, source: { site: "gprotab.net", url: "https://gprotab.net" + hit.path, artist: hit.artist, title: hit.song } };
+        mockTabs.unshift(lt);
+        return lt;
+      }
+      case "tablib_score":
+        return { ...mockScore("a"), title: "Mock tab" };
+      case "tablib_remove":
+      case "tablib_reveal":
         return null;
       case "print_page":
         window.print();

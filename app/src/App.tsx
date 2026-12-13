@@ -19,6 +19,7 @@ import { hasNotes, loadShown, saveShown } from "./Notes";
 import { hasTab, loadTabShown, saveTabShown } from "./Tab";
 import { TabSearch } from "./TabSearch";
 import { ScorePage } from "./ScorePage";
+import { TabLibrary } from "./TabLibrary";
 import { useScore } from "./useScore";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
@@ -43,7 +44,7 @@ import {
 } from "./practice";
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings } from "./Settings";
 import { NeedsModelBanner, useModels } from "./Models";
-import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
+import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, TabsIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
@@ -79,6 +80,8 @@ export default function App() {
   const [showTabSearch, setShowTabSearch] = useState(false);
   /** The track shown as a page of tablature, or null for the stems. */
   const [page, setPage] = useState<number | null>(null);
+  /** The songs (the player) or the tab library. */
+  const [mode, setMode] = useState<"songs" | "tabs">("songs");
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
@@ -752,8 +755,8 @@ export default function App() {
   };
   const canExport = !!track && track.stems.length > 0 && ready && !running;
   const openExport = () => canExport && setShowExport(true);
-  const keys = useRef({ togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
-  keys.current = { togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
+  const keys = useRef({ mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
+  keys.current = { mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -773,7 +776,7 @@ export default function App() {
         k.openExport();
         return;
       }
-      if (mod || e.altKey || k.showSettings) return;
+      if (mod || e.altKey || k.showSettings || k.mode === "tabs") return;
 
       const pedal = k.boundAction({ type: "key", code: e.code });
       if (pedal && k.dur) {
@@ -877,6 +880,9 @@ export default function App() {
         <button className="add" onClick={addSongs} title={t("Add songs (⌘O)")}>
           <PlusIcon /> {t("Add song")}
         </button>
+        <button className={`nav-tabs${mode === "tabs" ? " current" : ""}`} aria-current={mode === "tabs"} onClick={() => setMode("tabs")}>
+          <TabsIcon /> {t("Tabs")}
+        </button>
         <nav aria-label={t("Songs")}>
           {pending.map((p, i) => (
             <div key={`${p}-${i}`} className="song adding" aria-busy="true">
@@ -889,9 +895,12 @@ export default function App() {
             return (
               <button
                 key={song.id}
-                className={`song${song.id === selected ? " current" : ""}`}
-                aria-current={song.id === selected}
-                onClick={() => setSelected(song.id)}
+                className={`song${song.id === selected && mode === "songs" ? " current" : ""}`}
+                aria-current={song.id === selected && mode === "songs"}
+                onClick={() => {
+                  setSelected(song.id);
+                  setMode("songs");
+                }}
               >
                 <span className="song-title" title={song.title}>
                   {song.title}
@@ -923,7 +932,23 @@ export default function App() {
           </div>
         )}
 
-        {!track ? (
+        {mode === "tabs" ? (
+          <TabLibrary
+            songs={tracks.map((x) => ({ id: x.id, title: x.title }))}
+            onUsed={(song, r) => {
+              setSelected(song);
+              setMode("songs");
+              scoreUi.adopt(song, r.view);
+              showTabsOf(r.view.score.tracks.flatMap((x) => (x.stem ? [x.stem] : [])));
+              setToast(
+                r.matched > 0
+                  ? t("The tab is in the song: {matched} of its {tracks} parts matched the stems.", { matched: r.matched, tracks: r.tracks })
+                  : t("The tab is in the song; none of its parts clearly matched a stem."),
+              );
+            }}
+            onError={setError}
+          />
+        ) : !track ? (
           <div className="empty">
             <div className="drop-zone">
               <StemBars />

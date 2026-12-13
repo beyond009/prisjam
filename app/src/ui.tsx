@@ -228,6 +228,13 @@ export const ExportIcon = () => (
   </svg>
 );
 
+export const TabsIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
+    <path d="M2.5 4h11M2.5 7h11M2.5 10h11M2.5 13h11" />
+    <path d="M5.5 2.5v3M9.5 8.5v3M7 5.5v3" />
+  </svg>
+);
+
 export const SearchIcon = () => (
   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
     <circle cx="7" cy="7" r="4.25" />

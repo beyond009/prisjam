@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ChordSpan, SongChords } from "./chordSymbols";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { t } from "./i18n";
-import type { Edit, ScoreView } from "./score";
+import type { Edit, Score, ScoreSource, ScoreView } from "./score";
 
 export type Track = {
   id: string;
@@ -74,6 +74,22 @@ export type ModelProgress = { id: string; done: number; total: number };
 export type TabHit = { artist: string; song: string; path: string };
 export type TabDetails = { fileType: string; size: string; downloads: string; rating: string };
 export type TabImported = { view: ScoreView; tracks: number; matched: number; cost: number };
+export type TabArtist = { name: string; path: string };
+export type TabHome = { popular: TabHit[]; recent: TabHit[] };
+export type TabFound = { tabs: TabHit[]; artists: TabArtist[] };
+/** A tab in the user's own collection. */
+export type LocalTab = {
+  id: string;
+  file: string;
+  title: string;
+  artist: string;
+  kind: string;
+  tracks: string[];
+  bars: number;
+  addedAt: number;
+  source?: ScoreSource;
+  sitePath?: string;
+};
 
 export type KeyScore = { tonic: number; minor: boolean; score: number };
 export type SongKey = {
@@ -141,6 +157,17 @@ export const api = {
   tabsiteImport: (id: string, hit: TabHit) => invoke<TabImported>("tabsite_import", { id, hit }),
   /** The system print dialog for the window (printing or saving the score page as a PDF). */
   printPage: () => invoke<void>("print_page"),
+  tabsiteFind: (query: string) => invoke<TabFound>("tabsite_find", { query }),
+  tabsiteHome: () => invoke<TabHome>("tabsite_home"),
+  tabsiteArtist: (path: string) => invoke<TabHit[]>("tabsite_artist", { path }),
+  tablibList: () => invoke<LocalTab[]>("tablib_list"),
+  tablibDownload: (hit: TabHit) => invoke<LocalTab>("tablib_download", { hit }),
+  tablibAddFiles: (paths: string[]) => invoke<{ added: LocalTab[]; failed: string[] }>("tablib_add_files", { paths }),
+  tablibRemove: (id: string) => invoke<void>("tablib_remove", { id }),
+  tablibScore: (id: string) => invoke<Score>("tablib_score", { id }),
+  tablibReveal: (id: string) => invoke<void>("tablib_reveal", { id }),
+  /** Lays one of the user's tabs onto a song and makes it the song's score. */
+  tablibUse: (id: string, song: string) => invoke<TabImported>("tablib_use", { id, song }),
   tabsiteOpen: (url: string) => invoke<void>("tabsite_open", { url }),
   scoreHear: (id: string, stems: string[]) => invoke<{ stem: string; index: number }[]>("score_hear", { id, stems }),
   /** Guitar and bass stems as tablature, guitars first; sections and chords as shown. */
