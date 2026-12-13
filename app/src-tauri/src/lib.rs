@@ -60,7 +60,14 @@ impl Specialist {
 
 /// Specialists whose model is installed, as (stem, model name).
 fn specialists(state: &AppState) -> Vec<(&'static str, &'static str)> {
-    SPECIALISTS.into_iter().filter(|(_, m)| state.models_dir.join(format!("{m}.onnx")).exists()).collect()
+    SPECIALISTS.into_iter().filter(|(_, m)| models::installed(&state.models_dir, m)).collect()
+}
+
+/// The .onnx of an installed model. Every file of the model must be there: a download stopped
+/// half way leaves the graph without its weights, which must not count as the model.
+fn model_file(state: &AppState, id: &str) -> Result<PathBuf> {
+    anyhow::ensure!(models::installed(&state.models_dir, id), "{}", missing(id));
+    Ok(state.models_dir.join(format!("{id}.onnx")))
 }
 
 struct WarmSeparator {
@@ -255,8 +262,7 @@ fn run_separation(app: &tauri::AppHandle, id: &str, device: Option<&str>, cancel
     let state = app.state::<AppState>();
     let _use = state.model_use();
     let device = infer::Device::parse(device.unwrap_or("auto"))?;
-    let model = state.models_dir.join(format!("{DEFAULT_MODEL}.onnx"));
-    anyhow::ensure!(model.exists(), "{}", missing(DEFAULT_MODEL));
+    let model = model_file(&state, DEFAULT_MODEL)?;
     let emit = |phase, done, total| {
         let _ = app.emit("separate-progress", Progress { id: id.to_string(), job: "stems", phase, done, total });
     };
@@ -321,8 +327,7 @@ fn run_guitar_split(app: &tauri::AppHandle, id: &str, device: Option<&str>, canc
     let state = app.state::<AppState>();
     let _use = state.model_use();
     let device = infer::Device::parse(device.unwrap_or("auto"))?;
-    let model = state.models_dir.join(format!("{GUITAR_LEAD_MODEL}.onnx"));
-    anyhow::ensure!(model.exists(), "{}", missing(GUITAR_LEAD_MODEL));
+    let model = model_file(&state, GUITAR_LEAD_MODEL)?;
     let emit = |phase, done, total| {
         let _ = app.emit("separate-progress", Progress { id: id.to_string(), job: "guitar", phase, done, total });
     };
@@ -372,8 +377,7 @@ async fn analyze_chords(app: tauri::AppHandle, id: String) -> CmdResult<library:
     tauri::async_runtime::spawn_blocking(move || -> Result<library::SongChords> {
         let state = app.state::<AppState>();
         let _use = state.model_use();
-        let model = state.models_dir.join(format!("{CHORD_MODEL}.onnx"));
-        anyhow::ensure!(model.exists(), "{}", missing(CHORD_MODEL));
+        let model = model_file(&state, CHORD_MODEL)?;
         let mix = state.library.read_mix(&id)?;
         let t = std::time::Instant::now();
         let mut guard = state.chords.lock().unwrap();
@@ -473,8 +477,7 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
             }
             return Ok(out);
         }
-        let model = state.models_dir.join(format!("{NOTE_MODEL}.onnx"));
-        anyhow::ensure!(model.exists(), "{}", missing(NOTE_MODEL));
+        let model = model_file(&state, NOTE_MODEL)?;
         let t = std::time::Instant::now();
         let mut guard = state.notes.lock().unwrap();
         if guard.is_none() {
@@ -667,8 +670,7 @@ async fn analyze_track(app: tauri::AppHandle, id: String) -> CmdResult<analyze::
 fn run_analysis(app: &tauri::AppHandle, id: &str) -> Result<analyze::Analysis> {
     let state = app.state::<AppState>();
     let _use = state.model_use();
-    let model = state.models_dir.join(format!("{BEAT_MODEL}.onnx"));
-    anyhow::ensure!(model.exists(), "{}", missing(BEAT_MODEL));
+    let model = model_file(&state, BEAT_MODEL)?;
     let mix = state.library.read_mix(id)?;
     let pitched = state.library.read_pitched(id, &mix)?;
     let t = std::time::Instant::now();
@@ -696,8 +698,7 @@ fn run_specialist(
 ) -> Result<[Vec<f32>; 2]> {
     let state = app.state::<AppState>();
     let _use = state.model_use();
-    let path = state.models_dir.join(format!("{model}.onnx"));
-    anyhow::ensure!(path.exists(), "{}", missing(model));
+    let path = model_file(&state, model)?;
     let mut all = state.specialists.lock().unwrap();
     if !matches!(all.get(model), Some((d, _)) if d.resolve() == device.resolve()) {
         all.remove(model);
@@ -997,10 +998,7 @@ fn models_dir(app_data: &std::path::Path) -> PathBuf {
 fn preload_separator(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
-        let model = state.models_dir.join(format!("{DEFAULT_MODEL}.onnx"));
-        if !model.exists() {
-            return;
-        }
+        let Ok(model) = model_file(&state, DEFAULT_MODEL) else { return };
         state.preloading.store(true, Ordering::Relaxed); // before locking, so no one sees the lock taken without it
         let mut guard = state.separator.lock().unwrap();
         if guard.is_some() {
