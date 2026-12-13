@@ -273,9 +273,11 @@ fn events(score: &Score, part: Part, take: u32, tune: f32) -> Vec<Ev> {
 fn doubled(score: &Score, part: Part, preset: &Preset) -> bool {
     let Part::Track(ti) = part else { return false };
     let Some(track) = score.tracks.get(ti) else { return false };
-    if preset.bank != 0 || !(29..=30).contains(&preset.preset) {
-        return false;
-    }
+    preset.bank == 0 && (29..=30).contains(&preset.preset) && mostly_chords(track)
+}
+
+/// Whether chords are struck on at least half of the track's struck beats (a rhythm part).
+pub(crate) fn mostly_chords(track: &Track) -> bool {
     let (mut struck, mut chords) = (0usize, 0usize);
     for beat in track.bars.iter().flat_map(|b| &b.beats) {
         match beat.notes.iter().filter(|n| !n.tie).count() {
@@ -327,13 +329,13 @@ pub fn render(
             }
         });
     }
-    room(&mut left, &mut right, rate);
+    room(&mut left, &mut right, rate, 1.0);
     Ok([left, right])
 }
 
 /// A two-pole filter (RBJ's cookbook).
 #[derive(Debug, Clone, Copy)]
-enum Filter {
+pub(crate) enum Filter {
     HighPass(f32, f32),
     LowPass(f32, f32),
     /// Hz, Q, dB.
@@ -345,7 +347,7 @@ enum Filter {
 }
 
 impl Filter {
-    fn run(self, x: &mut [f32], rate: u32) {
+    pub(crate) fn run(self, x: &mut [f32], rate: u32) {
         let hz = match self {
             Filter::HighPass(hz, _)
             | Filter::LowPass(hz, _)
@@ -453,7 +455,7 @@ fn tone(preset: &Preset) -> Vec<Filter> {
 }
 
 /// Runs `f` over the part and brings it back to the loudness it had (over its sounding stretches).
-fn level_kept(left: &mut [f32], right: &mut [f32], f: impl FnOnce(&mut [f32], &mut [f32])) {
+pub(crate) fn level_kept(left: &mut [f32], right: &mut [f32], f: impl FnOnce(&mut [f32], &mut [f32])) {
     let power = |l: &[f32], r: &[f32]| l.iter().chain(r).map(|x| (x * x) as f64).sum::<f64>();
     let before = power(left, right);
     f(left, right);
@@ -474,7 +476,8 @@ const ROOM_TIME: f32 = 0.6;
 /// the part its place and width without the ring of a single echo), then a dense, soft tail
 /// (eight damped combs into four all-passes, Freeverb's lengths), kept low: a sparse or loud tail
 /// is what makes a part sound hollow.
-fn room(left: &mut [f32], right: &mut [f32], rate: u32) {
+/// `amount` scales what comes back from the walls and the room (1 = as the sampled sounds have it).
+pub(crate) fn room(left: &mut [f32], right: &mut [f32], rate: u32, amount: f32) {
     let at = |ms: f32| ((ms * rate as f32 / 1000.0) as usize).max(1);
     let scale = rate as f32 / 44_100.0;
     struct Comb {
@@ -534,11 +537,11 @@ fn room(left: &mut [f32], right: &mut [f32], rate: u32) {
         let tap = |taps: &[(usize, f32)]| taps.iter().map(|&(d, g)| g * past[(p + hist - d) % hist]).sum::<f32>();
         let (el, er) = (tap(&taps_l), tap(&taps_r));
         p = (p + 1) % hist;
-        let wet = combs.iter_mut().map(|c| comb_tick(c, dull)).sum::<f32>() / 8.0 * TAIL;
+        let wet = combs.iter_mut().map(|c| comb_tick(c, dull)).sum::<f32>() / 8.0 * TAIL * amount;
         let wl = apl.iter_mut().fold(wet, |v, a| ap_tick(a, v));
         let wr = apr.iter_mut().fold(wet, |v, a| ap_tick(a, v));
-        left[i] += EARLY * el + wl;
-        right[i] += EARLY * er + wr;
+        left[i] += amount * EARLY * el + wl;
+        right[i] += amount * EARLY * er + wr;
     }
 }
 
