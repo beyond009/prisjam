@@ -28,6 +28,10 @@ pub struct Artist {
     pub name: String,
     /// /en/tabs/<artist>
     pub path: String,
+    /// The artist's picture on the site, a full address, when it has one (letter index pages
+    /// carry them).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// The site's front page lists.
@@ -245,11 +249,25 @@ fn parse_artists(html: &str) -> Vec<Artist> {
         let text_start = at + gt + 1;
         let Some(lt) = html[text_start..].find('<') else { break };
         let name = unescape(&html[text_start..text_start + lt]);
+        // the picture is in the same <li>, before the link: lazily loaded ones keep it in data-src
+        let li = html[..i].rfind("<li").unwrap_or(i);
+        let image = picture(&html[li..i]);
         if !name.is_empty() && !out.iter().any(|a| a.path == path) {
-            out.push(Artist { name, path: path.to_string() });
+            out.push(Artist { name, path: path.to_string(), image });
         }
     }
     out
+}
+
+/// The band picture in an index entry's markup, as a full address.
+fn picture(li: &str) -> Option<String> {
+    let at = li
+        .find("data-src=\"/uploads/bands/")
+        .map(|i| i + 10)
+        .or_else(|| li.find("src=\"/uploads/bands/").map(|i| i + 5))?;
+    let end = li[at..].find('"')?;
+    let path = &li[at..at + end];
+    path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c)).then(|| format!("{BASE}{path}"))
 }
 
 /// The tabs on an artist's page: `<li><a href="/en/tabs/<artist>/<song>">Song</a></li>`.
@@ -370,27 +388,38 @@ pub fn home() -> Result<Home> {
 /// Letter index pages, kept for the session (they are large and change slowly).
 static LETTERS: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<Artist>>>> = std::sync::Mutex::new(None);
 
+/// A page of the artist index: one letter, or 09.
+fn letter_ok(letter: &str) -> bool {
+    letter == "09" || (letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// Every artist on a letter's index page, in the site's (alphabetical) order. `letter`: a .. z,
+/// or 09 for names starting with a digit.
+pub fn letter(letter: &str) -> Result<Vec<Artist>> {
+    ensure!(letter_ok(letter), "not a letter of {SITE}'s artist index");
+    let letter = letter.to_ascii_lowercase();
+    let cached = LETTERS.lock().unwrap().as_ref().and_then(|m| m.get(&letter).cloned());
+    if let Some(a) = cached {
+        return Ok(a);
+    }
+    let body = page(&format!("{BASE}/en/artists/{letter}"), 8 << 20, 7 * 24 * HOUR)?;
+    let a = parse_artists(&String::from_utf8_lossy(&body));
+    LETTERS.lock().unwrap().get_or_insert_with(Default::default).insert(letter, a.clone());
+    Ok(a)
+}
+
 /// Artists whose name holds the query (or that the query starts with).
 pub fn artists(query: &str) -> Result<Vec<Artist>> {
     let q = plain(query);
     let Some(first) = q.chars().next() else { return Ok(Vec::new()) };
-    let letter = if first.is_ascii_digit() {
+    let index = if first.is_ascii_digit() {
         "09".to_string()
     } else if first.is_ascii_lowercase() {
         first.to_string()
     } else {
         return Ok(Vec::new());
     };
-    let cached = LETTERS.lock().unwrap().as_ref().and_then(|m| m.get(&letter).cloned());
-    let all = match cached {
-        Some(a) => a,
-        None => {
-            let body = page(&format!("{BASE}/en/artists/{letter}"), 8 << 20, 7 * 24 * HOUR)?;
-            let a = parse_artists(&String::from_utf8_lossy(&body));
-            LETTERS.lock().unwrap().get_or_insert_with(Default::default).insert(letter, a.clone());
-            a
-        }
-    };
+    let all = letter(&index)?;
     let words: Vec<&str> = q.split(' ').collect();
     let mut found: Vec<(usize, Artist)> = all
         .into_iter()
@@ -475,6 +504,11 @@ pub async fn tabsite_find(query: String) -> CmdResult<Found> {
 #[tauri::command]
 pub async fn tabsite_home() -> CmdResult<Home> {
     tauri::async_runtime::spawn_blocking(home).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
+#[tauri::command]
+pub async fn tabsite_letter(letter: String) -> CmdResult<Vec<Artist>> {
+    tauri::async_runtime::spawn_blocking(move || self::letter(&letter)).await.map_err(|e| e.to_string())?.map_err(err)
 }
 
 #[tauri::command]
@@ -632,15 +666,21 @@ mod tests {
         assert_eq!(h.recent.iter().map(|x| x.song.as_str()).collect::<Vec<_>>(), ["Noedels"]);
         assert_eq!(h.popular.iter().map(|x| x.song.as_str()).collect::<Vec<_>>(), ["Let it be"]);
 
-        let letter = r#"<a href="/en/artists/m">m</a><ul><li><a href="/en/tabs/m83">M83</a></li>
-            <li><a href="/en/tabs/metallica">Metallica</a></li><li><a href="/en/tabs/metallica/one">One</a></li></ul>"#;
+        let letter = r#"<a href="/en/artists/m">m</a><ul class="artists">
+            <li><img src="/uploads/bands/m83.webp"  alt="m83" /><a href="/en/tabs/m83">M83</a></li>
+            <li><img src="/img/no-image.svg"  alt="metallerium" /><a href="/en/tabs/metallerium">Metallerium</a></li>
+            <li><img src="/img/no-image.svg" class="lazyload" data-src="/uploads/bands/metallica.webp" alt="metallica" /><a href="/en/tabs/metallica">Metallica</a></li>
+            <li><a href="/en/tabs/metallica/one">One</a></li></ul>"#;
+        let image = |s: &str| Some(format!("{BASE}/uploads/bands/{s}.webp"));
         assert_eq!(
             parse_artists(letter),
             vec![
-                Artist { name: "M83".into(), path: "/en/tabs/m83".into() },
-                Artist { name: "Metallica".into(), path: "/en/tabs/metallica".into() }
+                Artist { name: "M83".into(), path: "/en/tabs/m83".into(), image: image("m83") },
+                Artist { name: "Metallerium".into(), path: "/en/tabs/metallerium".into(), image: None },
+                Artist { name: "Metallica".into(), path: "/en/tabs/metallica".into(), image: image("metallica") },
             ]
         );
+        assert!(letter_ok("09") && letter_ok("M") && !letter_ok("mm") && !letter_ok("../"));
 
         let page = r#"<h1>Acdc</h1><ul class="tabs"> <li><a href="/en/tabs/acdc/back-in-black">Back in black</a></li><li><a href="/en/tabs/acdc/tnt-2">T.n.t. 2</a></li></ul>"#;
         let tabs = parse_artist_tabs(page, "Acdc");
@@ -699,6 +739,8 @@ mod tests {
         assert_eq!(a[0].name.to_lowercase(), "metallica", "{a:?}");
         let tabs = artist_tabs(&a[0].path).unwrap();
         assert!(tabs.len() > 50, "{}", tabs.len());
+        let m = letter("m").unwrap();
+        assert!(m.len() > 300 && m.iter().filter(|a| a.image.is_some()).count() > 100, "{}", m.len());
         println!(
             "{} popular, {} recent, {} metallica tabs, first {:?}",
             h.popular.len(),

@@ -79,7 +79,7 @@ export type ModelProgress = { id: string; done: number; total: number };
 export type TabHit = { artist: string; song: string; path: string };
 export type TabDetails = { fileType: string; size: string; downloads: string; rating: string };
 export type TabImported = { view: ScoreView; tracks: number; matched: number; cost: number };
-export type TabArtist = { name: string; path: string };
+export type TabArtist = { name: string; path: string; /** The artist's picture on the site, when it has one. */ image?: string };
 /** How a part of a tab is played: the plucked-string synth, or a sound of a sound set. */
 export type Voice =
   | { kind: "pluck" }
@@ -238,6 +238,8 @@ export const api = {
   tabsiteFind: (query: string) => invoke<TabFound>("tabsite_find", { query }),
   tabsiteHome: () => invoke<TabHome>("tabsite_home"),
   tabsiteArtist: (path: string) => invoke<TabHit[]>("tabsite_artist", { path }),
+  /** Every artist under a letter of the site's index (a .. z, or 09). */
+  tabsiteLetter: (letter: string) => invoke<TabArtist[]>("tabsite_letter", { letter }),
   tablibList: () => invoke<LocalTab[]>("tablib_list"),
   tablibDownload: (hit: TabHit) => invoke<LocalTab>("tablib_download", { hit }),
   tablibAddFiles: (paths: string[]) => invoke<{ added: LocalTab[]; failed: string[] }>("tablib_add_files", { paths }),

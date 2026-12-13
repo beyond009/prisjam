@@ -30,7 +30,15 @@ function useKept<T>(key: string, init: T) {
   return [v, setV] as const;
 }
 
-type Tab = "popular" | "recent" | "mine" | "found" | "artist";
+type Tab = "popular" | "recent" | "artists" | "mine" | "found" | "artist";
+
+/** The pages of the site's artist index: names starting with a digit, then a .. z. */
+const LETTERS = ["09", ..."abcdefghijklmnopqrstuvwxyz"];
+const letterOf = (name: string) => {
+  const c = name.trim().toLowerCase()[0] ?? "";
+  return /[0-9]/.test(c) ? "09" : /[a-z]/.test(c) ? c : null;
+};
+const letterLabel = (l: string) => (l === "09" ? "0–9" : l.toUpperCase());
 type Song = { id: string; title: string };
 
 type Props = {
@@ -209,6 +217,10 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const [found, setFound] = useKept<{ q: string; tabs: TabHit[]; artists: TabArtist[] } | null>("found", null);
   const [searching, setSearching] = useState(false);
   const [artist, setArtist] = useKept<{ a: TabArtist; tabs: TabHit[] | null } | null>("artist", null);
+  /** The artist index: the letter shown (none: the front page's artists), what each letter holds. */
+  const [letter, setLetter] = useKept<string | null>("letter", null);
+  const [byLetter, setByLetter] = useKept<Record<string, TabArtist[] | { failed: string }>>("byLetter", {});
+  const [artistQuery, setArtistQuery] = useKept("artistQuery", "");
   const [picked, setPicked] = useKept<TabHit | null>("picked", null);
   const [pickedMine, setPickedMine] = useKept<string | null>("pickedMine", null);
   const [details, setDetails] = useKept<Record<string, TabDetails | "failed">>("details", {});
@@ -270,6 +282,23 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
         onError(errorText(e));
       },
     );
+  };
+  const loadLetter = (l: string) => {
+    const have = byLetter[l];
+    if (have && Array.isArray(have)) return;
+    setByLetter((m) => {
+      const { [l]: _, ...rest } = m;
+      return rest;
+    });
+    api.tabsiteLetter(l).then(
+      (list) => setByLetter((m) => ({ ...m, [l]: list })),
+      (e) => setByLetter((m) => ({ ...m, [l]: { failed: errorText(e) } })),
+    );
+  };
+  const showLetter = (l: string | null) => {
+    setLetter(l);
+    setArtistQuery("");
+    if (l) loadLetter(l);
   };
   const artistOf = (h: TabHit): TabArtist => ({ name: h.artist, path: h.path.split("/").slice(0, 4).join("/") });
 
@@ -607,6 +636,82 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const pickedLocal = picked ? local.get(picked.path) : undefined;
   const mineTab = mine.find((m) => m.id === pickedMine) ?? null;
 
+  // typing a name goes to its letter; otherwise the letter picked
+  const queryLetter = letterOf(artistQuery);
+  const shownLetter = artistQuery.trim() && queryLetter ? queryLetter : letter;
+  useEffect(() => {
+    if (tab === "artists" && shownLetter) loadLetter(shownLetter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, shownLetter]);
+  const frontArtists = useMemo(() => {
+    const seen = new Map<string, TabArtist>();
+    for (const h of [...(home?.popular ?? []), ...(home?.recent ?? [])]) {
+      const a = artistOf(h);
+      if (!seen.has(a.path)) seen.set(a.path, a);
+    }
+    return [...seen.values()];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [home]);
+  const letterList = shownLetter ? byLetter[shownLetter] : undefined;
+  const aq = artistQuery.trim().toLowerCase();
+  const shownArtists: TabArtist[] = !shownLetter
+    ? frontArtists
+    : Array.isArray(letterList)
+      ? letterList.filter((a) => !aq || a.name.toLowerCase().includes(aq))
+      : [];
+  const artistCard = (a: TabArtist) => (
+    <button key={a.path} className="tablib-artist-card" onClick={() => openArtist(a)} title={t("More by {artist}", { artist: a.name })}>
+      {/* the initial underneath; the picture, where the site has one, over it (and gone if it fails) */}
+      <span className="tablib-artist-photo" aria-hidden="true">
+        {a.name.trim()[0]?.toUpperCase()}
+        {a.image && <img src={a.image} alt="" loading="lazy" draggable={false} onError={(e) => e.currentTarget.remove()} />}
+      </span>
+      <span className="tablib-artist-name">{a.name}</span>
+    </button>
+  );
+  const artistIndex = (
+    <section className="tablib-index" aria-label={t("Artists by letter")}>
+      <div className="tablib-index-head">
+        <input
+          type="search"
+          value={artistQuery}
+          onChange={(e) => setArtistQuery(e.target.value)}
+          placeholder={t("Find an artist")}
+          aria-label={t("Find an artist")}
+        />
+        <nav className="tablib-letters" aria-label={t("Artists by letter")}>
+          {LETTERS.map((l) => (
+            <button key={l} className={shownLetter === l ? "on" : ""} aria-pressed={shownLetter === l} onClick={() => showLetter(shownLetter === l ? null : l)}>
+              {letterLabel(l)}
+            </button>
+          ))}
+        </nav>
+      </div>
+      <div className="tablib-index-label">
+        <span className="tablib-label">{shownLetter ? t("Artists under {letter}", { letter: letterLabel(shownLetter) }) : t("Artists on the front page")}</span>
+        {Array.isArray(letterList) && shownLetter && <span className="tablib-index-count">{t("{n} artists", { n: shownArtists.length })}</span>}
+      </div>
+      <div className="tablib-artist-grid">
+        {!shownLetter && !home && !homeFailed && <p className="note">{t("Loading…")}</p>}
+        {!shownLetter && homeFailed && <p className="note">{homeFailed}</p>}
+        {shownLetter && letterList === undefined && <p className="note">{t("Loading…")}</p>}
+        {shownLetter && letterList && !Array.isArray(letterList) && (
+          <p className="note">
+            {t("Couldn't load the artists: {error}", { error: letterList.failed })}{" "}
+            <button className="link" onClick={() => loadLetter(shownLetter)}>
+              {t("Try again")}
+            </button>
+          </p>
+        )}
+        {shownLetter && Array.isArray(letterList) && aq && !shownArtists.length && (
+          <p className="note">{t("No artist under {letter} matches “{q}”.", { letter: letterLabel(shownLetter), q: artistQuery.trim() })}</p>
+        )}
+        {shownArtists.map(artistCard)}
+      </div>
+      {!shownLetter && <p className="hint tablib-index-hint">{t("Pick a letter to see every artist under it, or type a name.")}</p>}
+    </section>
+  );
+
   const siteList = (
     <div className={`tablib-list${tab === "popular" ? " ranked" : ""}`} role="listbox" aria-label={t("Tabs")}>
       {tab === "found" && found && found.artists.length > 0 && (
@@ -913,6 +1018,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           [
             ["popular", t("Popular")],
             ["recent", t("New")],
+            ["artists", t("Artists")],
             ...(found ? [["found", t("Search: {q}", { q: found.q })]] : []),
             ...(artist ? [["artist", artist.a.name]] : []),
             ["mine", t("My tabs ({n})", { n: mine.length })],
@@ -923,9 +1029,11 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           </button>
         ))}
       </nav>
-      <div className={`tablib-body${tab === "mine" && !mine.length ? " solo" : ""}`}>
-        {tab === "mine" ? mineList : siteList}
-        {tab === "mine"
+      <div className={`tablib-body${(tab === "mine" && !mine.length) || tab === "artists" ? " solo" : ""}`}>
+        {tab === "artists" ? artistIndex : tab === "mine" ? mineList : siteList}
+        {tab === "artists"
+          ? null
+          : tab === "mine"
           ? mine.length > 0 && (mineDetail || <aside className="tablib-detail empty">{t("Pick a tab to see its parts and open it.")}</aside>)
           : siteDetail || <aside className="tablib-detail empty">{t("Pick a tab to see where it's from and download it.")}</aside>}
       </div>

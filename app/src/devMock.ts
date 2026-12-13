@@ -277,6 +277,10 @@ export function installDevMock() {
       }
       case "tabsite_find":
         return { tabs: [{ artist: "Metallica", song: "One", path: "/en/tabs/metallica/one" }], artists: [{ name: "Metallica", path: "/en/tabs/metallica" }] };
+      case "tabsite_letter": {
+        const names = ["M2m", "M83", "Machine Head", "Madonna", "Manowar", "Marilyn Manson", "Maroon 5", "Mastodon", "Megadeth", "Metallica", "Mr. Big", "Muse", "My Chemical Romance"];
+        return names.map((name, i) => ({ name, path: `/en/tabs/${name.toLowerCase().replace(/\W+/g, "-")}`, ...(i % 3 ? {} : { image: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="2" height="2" fill="hsl(${i * 40} 25% 55%)"/></svg>`)}` }) }));
+      }
       case "tabsite_artist":
         return [{ artist: "Metallica", song: "One", path: "/en/tabs/metallica/one" }, { artist: "Metallica", song: "Fade to black", path: "/en/tabs/metallica/fade-to-black" }];
       case "tablib_list":

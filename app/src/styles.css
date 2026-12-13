@@ -5703,3 +5703,124 @@ button.tablib-by:hover {
   min-height: 186px;
   row-gap: 2px;
 }
+
+/* ---------- the artist index: a letter at a time, pictures where the site has them ---------- */
+.tablib-index {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--raised);
+  border-radius: var(--r-md);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--line) 60%, transparent);
+  padding: 14px 16px 12px;
+}
+.tablib-index-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.tablib-index-head input[type="search"] {
+  width: 220px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--ground);
+}
+.tablib-letters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.tablib-letters button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: var(--t-sm);
+  font-stretch: var(--narrow);
+}
+.tablib-letters button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bone) 7%, transparent);
+  color: var(--bone);
+  border: 0;
+}
+.tablib-letters button.on,
+.tablib-letters button.on:hover {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.tablib-index-label {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.tablib-index-count {
+  color: var(--faint);
+  font-size: var(--t-xs);
+  font-variant-numeric: tabular-nums;
+}
+.tablib-artist-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  align-content: start;
+  gap: 4px;
+  margin: 0 -6px;
+  padding: 0 6px 6px;
+}
+.tablib-artist-grid > .note {
+  grid-column: 1 / -1;
+}
+.tablib-artist-card {
+  justify-content: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.tablib-artist-card:hover:not(:disabled) {
+  border: 0;
+  background: color-mix(in srgb, var(--bone) 6%, transparent);
+}
+.tablib-artist-photo {
+  position: relative;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 700;
+  font-stretch: var(--wide);
+}
+.tablib-artist-photo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tablib-artist-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 560;
+}
+.tablib-index-hint {
+  margin: 0;
+  color: var(--faint);
+  font-size: var(--t-xs);
+}

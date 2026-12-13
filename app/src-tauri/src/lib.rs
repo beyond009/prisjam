@@ -1096,6 +1096,7 @@ pub fn run() {
             tabsite::tabsite_find,
             tabsite::tabsite_home,
             tabsite::tabsite_artist,
+            tabsite::tabsite_letter,
             tablib::tablib_list,
             tablib::tablib_download,
             tablib::tablib_add_files,
