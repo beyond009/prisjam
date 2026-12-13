@@ -1,90 +1,107 @@
 /* Prisjam: a song split into its parts, stem by stem. The waveform lanes are the one coloured thing. */
 
-/* Colour tokens. Everything below uses these; stems read --s-<name>.
-   A quiet, bright practice room: cool paper, slate ink, one blue for actions, and stem colours
-   kept soft (low saturation, similar lightness) so no part shouts over another.
+/* Tokens. Everything below uses these; stems read --s-<name>.
+   "Amp lamp": the graphite of an amplifier's tolex and the amber of its pilot lamp. Cool paper
+   and slate ink in the light theme, graphite in the dark; amber marks what you act on (play,
+   the main button, focus), violet what you changed from how the record plays (loops, speed,
+   pitch). Stem colours stay soft (low saturation, similar lightness) so no part shouts.
    --bone is "the ink" (text, playhead). */
 :root {
-  --ground: #f3f5f8;
-  --panel: #e9edf2;
+  --ground: #eff0f2;
+  --panel: #e6e8eb;
   --raised: #ffffff;
-  --raised-hi: #f7f9fb;
-  --line: #d9dfe7;
-  --bone: #1f2635;
-  --muted: #5c6577;
-  --faint: #9199a8;
-  --focus: #4a63c4;
-  --primary: #3f58b8;
-  --primary-hover: #4d66c6;
+  --raised-hi: #f6f7f8;
+  --line: #d5d8dd;
+  --bone: #22252b;
+  --muted: #5b6069;
+  --faint: #9196a0;
+  --focus: #9a6418;
+  --primary: #9a6418;
+  --primary-hover: #a8701f;
+  --primary-soft: color-mix(in srgb, var(--primary) 12%, transparent);
   --on-primary: #ffffff;
   --danger-bg: #f8e9e8;
   --danger-line: #e7c3c0;
   --danger-edge: #c4645c;
   --danger-text: #a8433b;
   /* practice: loops, sections and anything changed from how the record plays */
-  --loop: #9a5c94;
-  --loop-text: #7d3f77;
+  --loop: #6c67a6;
+  --loop-text: #534e8e;
   --loop-soft: color-mix(in srgb, var(--loop) 12%, transparent);
   --lane-tint: 6%;
   --deck: #ffffff;
-  --shadow: rgba(31, 38, 53, 0.12);
+  --shadow: rgba(34, 37, 43, 0.1);
   --ok: #3d8a6e;
-  --backdrop: rgba(31, 38, 53, 0.24);
+  --backdrop: rgba(34, 37, 43, 0.26);
   --spring: cubic-bezier(0.3, 1.3, 0.5, 1);
 
   --s-drums: #c27c5f;
   --s-bass: #4f9486;
   --s-vocals: #b86f86;
-  --s-guitar: #c59448;
-  --s-guitar-lead: #d2a764;
-  --s-guitar-rhythm: #a87a36;
+  /* a little greener than the amber of the controls, so a soloed guitar isn't confused with them */
+  --s-guitar: #b59c4a;
+  --s-guitar-lead: #c7b064;
+  --s-guitar-rhythm: #977f34;
   --s-piano: #7c71b5;
   --s-other: #5a84b3;
   --s-mix: #6a7386;
 
+  /* type: one family, its width as a voice. Wide for names and headings, narrow for figures
+     (times, bars, tempo) set in tabular numbers so they hold still while playing. */
   --font: "Archivo Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --wide: 112%;
+  --narrow: 86%;
+  --t-xs: 12px;
+  --t-sm: 13px;
+  --t-md: 14px;
+  --t-lg: 16px;
+  --t-xl: 20px;
+  --t-2xl: 28px;
+  /* corners by size: small controls, panels, pills */
+  --r-sm: 7px;
+  --r-md: 11px;
+  --r-pill: 999px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   color-scheme: light;
 }
 
-/* Dark: neutral graphite, slightly cool; light buttons, pastel stems. Chosen by theme.ts
+/* Dark: amp graphite, nearly neutral; the lamp's amber brighter, pastel stems. Chosen by theme.ts
    (follows the system unless set in Settings). */
 :root[data-theme="dark"] {
-  --ground: #1f2228;
-  --panel: #262a31;
-  --raised: #2e333b;
-  --raised-hi: #363c45;
-  --line: #3b414b;
-  --bone: #e7e9ee;
-  --muted: #9ba1ad;
-  --faint: #6c7280;
-  --focus: #8f9cd6;
-  --primary: #e7e9ee;
-  --primary-hover: #ffffff;
-  --on-primary: #1f2228;
+  --ground: #1b1c1f;
+  --panel: #222327;
+  --raised: #2a2c31;
+  --raised-hi: #32353b;
+  --line: #3a3d44;
+  --bone: #e8e8ea;
+  --muted: #a0a2a8;
+  --faint: #6d7077;
+  --focus: #e0a54a;
+  --primary: #e0a54a;
+  --primary-hover: #ebb862;
+  --on-primary: #1b1c1f;
   --danger-bg: #3a2628;
   --danger-line: #5e3a3c;
   --danger-edge: #9a5a58;
   --danger-text: #e3a4a0;
-  --loop: #b9a3cf;
-  --loop-text: #d6c8e3;
+  --loop: #a9a4dc;
+  --loop-text: #cbc7ec;
   --lane-tint: 6%;
-  --deck: #262a31;
-  --shadow: rgba(0, 0, 0, 0.4);
+  --deck: #222327;
+  --shadow: rgba(0, 0, 0, 0.42);
   --ok: #7fbf9f;
-  --backdrop: rgba(8, 10, 14, 0.5);
+  --backdrop: rgba(6, 7, 9, 0.55);
   --s-drums: #cf9a80;
   --s-bass: #82b3a6;
   --s-vocals: #c99cab;
-  --s-guitar: #d2b27c;
-  --s-guitar-lead: #dec396;
-  --s-guitar-rhythm: #b8975f;
+  --s-guitar: #c9b77f;
+  --s-guitar-lead: #d8c99a;
+  --s-guitar-rhythm: #ab9a61;
   --s-piano: #a59dcd;
   --s-other: #8fa9c9;
   --s-mix: #b4b9c4;
   color-scheme: dark;
 }
-
 
 * {
   box-sizing: border-box;
@@ -119,7 +136,7 @@ button {
   cursor: pointer;
   border: 1px solid var(--line);
   background: var(--raised);
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   padding: 6px 12px;
   display: inline-flex;
   align-items: center;
@@ -132,7 +149,7 @@ button {
     transform 0.08s;
 }
 button:hover:not(:disabled) {
-  border-color: var(--muted);
+  border-color: color-mix(in srgb, var(--muted) 45%, var(--line));
   background: var(--raised-hi);
 }
 button:active:not(:disabled) {
@@ -141,6 +158,24 @@ button:active:not(:disabled) {
 button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+/* working: the label stays, a small ring turns beside it */
+button[aria-busy="true"] {
+  cursor: progress;
+}
+button[aria-busy="true"]::after {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 button.primary {
   background: var(--primary);
@@ -175,6 +210,21 @@ button.icon {
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+/* text fields: the ring sits tight, the field already has an edge */
+input:focus-visible,
+select:focus-visible {
+  outline-offset: 0;
+  border-color: var(--focus);
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 kbd {
@@ -319,7 +369,7 @@ kbd {
   position: absolute;
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -563,11 +613,11 @@ kbd {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  /* a white card; no overflow clipping, the sections menu must be able to spill out */
+  /* a sheet of paper on the desk, no outline; no overflow clipping, the sections menu must be
+     able to spill out */
   background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px var(--shadow);
+  border-radius: var(--r-md);
+  box-shadow: 0 1px 2px var(--shadow), 0 0 0 1px color-mix(in srgb, var(--line) 45%, transparent);
 }
 
 /* The ruler, the lanes and the playhead layer all reserve the same scrollbar gutter,
@@ -610,6 +660,7 @@ kbd {
   bottom: 4px;
   left: 5px;
   font-size: 11px;
+  font-stretch: var(--narrow);
   color: var(--faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -625,6 +676,7 @@ kbd {
   font-size: 11px;
   line-height: 14px;
   font-weight: 600;
+  font-stretch: var(--narrow);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -668,6 +720,9 @@ kbd {
 .lane.silent .stem-name {
   color: var(--muted);
 }
+.lane.silent .gain {
+  opacity: 0.45;
+}
 .stem-name {
   display: flex;
   align-items: center;
@@ -706,6 +761,7 @@ kbd {
   height: 22px;
   padding: 0;
   border-radius: 6px;
+  font-stretch: var(--narrow);
   font-size: 11px;
   font-weight: 700;
   color: var(--faint);
@@ -719,15 +775,15 @@ kbd {
 }
 .toggle.mute.on,
 .toggle.mute.on:hover {
-  background: var(--danger-bg);
+  background: color-mix(in srgb, var(--bone) 72%, transparent);
   border-color: transparent;
-  color: var(--danger-text);
+  color: var(--raised);
 }
 .toggle.solo.on,
 .toggle.solo.on:hover {
-  background: var(--stem);
-  border-color: var(--stem);
-  color: var(--ground);
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
 }
 /* notes: the toggle in the stem's colour when on; a lane showing notes is taller */
 .toggle.notes {
@@ -1392,17 +1448,15 @@ input.chord-input.bad {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 18px;
-  margin: 10px -12px 0;
-  padding: 12px 16px 14px;
+  margin: 10px -32px 0;
+  padding: 12px 32px 14px;
   margin-top: auto;
   background: var(--deck);
-  border: 1px solid var(--line);
-  border-bottom: 0;
-  border-radius: 14px 14px 0 0;
+  border-top: 1px solid var(--line);
 }
 .play {
-  width: 46px;
-  height: 46px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   padding: 0;
   background: var(--primary);
@@ -1424,14 +1478,19 @@ input.chord-input.bad {
 }
 .clock-time {
   color: var(--muted);
-  font-size: 15px;
+  font-size: var(--t-sm);
+  font-stretch: var(--narrow);
 }
 .clock-time strong {
   color: var(--bone);
-  font-weight: 600;
+  font-size: var(--t-xl);
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  margin-right: 2px;
 }
 .clock-where {
-  font-size: 12px;
+  font-size: var(--t-xs);
+  font-stretch: var(--narrow);
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -1477,6 +1536,14 @@ input.chord-input.bad {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   white-space: nowrap;
+}
+.chip:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--bone) 10%, transparent);
+}
+.chip.on:hover:not(:disabled) {
+  border-color: var(--loop);
+  background: color-mix(in srgb, var(--loop) 18%, transparent);
 }
 .chip-label {
   color: var(--muted);
@@ -2281,17 +2348,17 @@ button.close:hover svg {
   background: var(--mg);
 }
 .mini-light {
-  --mg: #f3f5f8;
-  --ms: #e9edf2;
+  --mg: #eff0f2;
+  --ms: #e6e8eb;
   --mr: #ffffff;
   --m1: #c27c5f;
   --m2: #4f9486;
   --m3: #7c71b5;
 }
 .mini-dark {
-  --mg: #1f2228;
-  --ms: #262a31;
-  --mr: #2e333b;
+  --mg: #1b1c1f;
+  --ms: #222327;
+  --mr: #2a2c31;
   --m1: #cf9a80;
   --m2: #82b3a6;
   --m3: #a59dcd;
@@ -3629,11 +3696,29 @@ button.icon.small svg {
   display: none;
 }
 
-/* the model notice: a line, not a slab */
+/* the model notice: a line, not a slab; amber only in the lamp beside it, it isn't a warning */
 .model-banner {
   padding: 8px 10px 8px 14px;
   margin-bottom: 14px;
   font-size: 13px;
+  background: var(--raised);
+  border: 0;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: var(--r-md);
+}
+.model-banner > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.model-banner > span:first-child::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+  flex-shrink: 0;
 }
 
 /* sections across the top */
