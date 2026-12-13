@@ -13,7 +13,8 @@
 //! the cone's centre or edge) as a cascade of filters, so nothing has to be downloaded; an impulse
 //! response can take its place (`render_model`'s `cab`).
 
-use crate::sound::{level_kept, mostly_chords, room, Filter, Part};
+use crate::rig::{render_rig, Cab, Hooks, Rig};
+use crate::sound::{Filter, Part};
 use crate::synth::{hash01, played, Event};
 use crate::*;
 use serde::{Deserialize, Serialize};
@@ -120,6 +121,8 @@ impl Model {
 /// The part as stereo audio, `frames` long at `rate`, played by `model`. `cab`: a mono impulse
 /// response at `rate` to play the cabinet instead of the model's own. Drum parts are silent. A
 /// driven rhythm part is played twice, a little differently, one take on each side.
+///
+/// The model is a fixed rig (`Rig::from_model`): no pedals, the crunch amp, its cabinet.
 pub fn render_model(
     score: &Score,
     part: Part,
@@ -128,30 +131,16 @@ pub fn render_model(
     rate: u32,
     frames: usize,
 ) -> [Vec<f32>; 2] {
-    let Part::Track(ti) = part else { return [vec![0.0; frames], vec![0.0; frames]] };
-    let Some(track) = score.tracks.get(ti) else { return [vec![0.0; frames], vec![0.0; frames]] };
-    let take = |k: u32, tune: f32| {
-        let mut x = strings(score, ti, model, rate, frames, k, tune);
-        amp(&mut x, model, cab, rate);
-        x
-    };
-    let (mut left, mut right) = if model.drive > 0.3 && mostly_chords(track) {
-        let (a, b) = (take(0, 0.0), take(1, 0.06));
-        let (near, far) = (0.95f32, 0.3f32);
-        let l = a.iter().zip(&b).map(|(a, b)| near * a + far * b).collect();
-        let r = a.iter().zip(&b).map(|(a, b)| far * a + near * b).collect();
-        (l, r)
-    } else {
-        let a = take(0, 0.0);
-        (a.clone(), a)
-    };
-    room(&mut left, &mut right, rate, 2.0 * model.room);
-    [left, right]
+    let mut rig = Rig::from_model(model);
+    if cab.is_some() {
+        rig.cab = Cab::Ir { id: String::new() };
+    }
+    render_rig(score, part, &rig, &Hooks { amp: None, ir: cab }, rate, frames)
 }
 
 /// Loudness of the strings before the amplifier, set beside the sampled sounds (whole songs'
 /// RMS, clean and driven, guitar and bass, against the built-in font's).
-const LEVEL: f32 = 0.108;
+pub(crate) const LEVEL: f32 = 0.108;
 const PICKUP_DEPTH: f32 = 0.55;
 const MAX_DELAY: usize = 1 << 13;
 const MASK: usize = MAX_DELAY - 1;
@@ -194,8 +183,8 @@ struct Build {
     ring: f32,
 }
 
-fn build(m: &Model) -> Build {
-    match m.instrument {
+fn build(instrument: ModelInstrument) -> Build {
+    match instrument {
         ModelInstrument::Electric => Build { stiffness: [-0.12, 0.0], damping: 0.12, pick_at: 0.13, ring: 3.2 },
         ModelInstrument::Bass => Build { stiffness: [-0.25, -0.25], damping: 0.45, pick_at: 0.18, ring: 3.5 },
     }
@@ -203,8 +192,8 @@ fn build(m: &Model) -> Build {
 
 /// How far from the bridge the pickup is, as a fraction of the string, and its own resonance
 /// (the coil's inductance against the cable): Hz and Q.
-fn pickup(m: &Model) -> (f32, f32, f32) {
-    match (m.instrument, m.pickup) {
+fn pickup(instrument: ModelInstrument, at: Pickup) -> (f32, f32, f32) {
+    match (instrument, at) {
         (ModelInstrument::Electric, Pickup::Bridge) => (0.06, 4200.0, 2.0),
         (ModelInstrument::Electric, Pickup::Middle) => (0.16, 3800.0, 1.7),
         (ModelInstrument::Electric, Pickup::Neck) => (0.25, 3200.0, 1.5),
@@ -214,25 +203,32 @@ fn pickup(m: &Model) -> (f32, f32, f32) {
     }
 }
 
-/// All the strings of a track through the pickup, mono, in `take` (`tune` semitones off).
-fn strings(score: &Score, ti: usize, m: &Model, rate: u32, frames: usize, take: u32, tune: f32) -> Vec<f32> {
+/// All the strings of a track through the pickup, mono, unscaled (multiply by `LEVEL` for the
+/// level the amplifier expects), in `take` (`tune` semitones off).
+pub(crate) fn strings(
+    score: &Score,
+    ti: usize,
+    hand: (ModelInstrument, Pickup, f32),
+    rate: u32,
+    frames: usize,
+    take: u32,
+    tune: f32,
+) -> Vec<f32> {
     let mut out = vec![0f32; frames];
     for (s, events) in played(score, ti, take).iter().enumerate() {
-        string(events, m, rate as f64, &mut out, (ti as u32) << 8 | (s as u32) | take << 16, tune);
+        string(events, hand, rate as f64, &mut out, (ti as u32) << 8 | (s as u32) | take << 16, tune);
     }
-    let (_, hz, q) = pickup(m);
+    let (_, hz, q) = pickup(hand.0, hand.1);
     Filter::LowPass(hz, q).run(&mut out, rate);
     Filter::HighPass(30.0, 0.7).run(&mut out, rate);
-    // a driven amp sounds as loud as it is pushed; a bass sits a little higher
-    let level = LEVEL * (1.0 + 0.8 * m.drive) * if m.instrument == ModelInstrument::Bass { 1.25 } else { 1.0 };
-    out.iter_mut().for_each(|x| *x *= level);
     out
 }
 
-/// One string's events into `out` (added).
-fn string(events: &[Event], m: &Model, rate: f64, out: &mut [f32], seed: u32, tune: f32) {
-    let b = build(m);
-    let (pickup_at, _, _) = pickup(m);
+/// One string's events into `out` (added). `hand`: the instrument, its pickup and the attack.
+fn string(events: &[Event], hand: (ModelInstrument, Pickup, f32), rate: f64, out: &mut [f32], seed: u32, tune: f32) {
+    let b = build(hand.0);
+    let (pickup_at, _, _) = pickup(hand.0, hand.1);
+    let attack = hand.2;
     let mut buf = vec![0f32; MAX_DELAY];
     let mut w = 0usize;
     let mut lp = 0f32;
@@ -253,7 +249,7 @@ fn string(events: &[Event], m: &Model, rate: f64, out: &mut [f32], seed: u32, tu
         let mut exc: Vec<f32> = Vec::new();
         if e.pluck > 0.0 {
             let len = period.round().max(4.0) as usize;
-            let mut bright = (m.attack * (0.6 + 0.5 * e.pluck) * (e.bright / 0.6).min(1.4)).clamp(0.05, 1.0);
+            let mut bright = (attack * (0.6 + 0.5 * e.pluck) * (e.bright / 0.6).min(1.4)).clamp(0.05, 1.0);
             if e.palm {
                 bright *= 0.4;
             }
@@ -341,74 +337,14 @@ fn string(events: &[Event], m: &Model, rate: f64, out: &mut [f32], seed: u32, tu
     }
 }
 
-/// The amplifier, the cabinet (or `cab`, an impulse response) over a take, keeping its loudness.
-fn amp(x: &mut [f32], m: &Model, cab: Option<&[f32]>, rate: u32) {
-    use Filter::*;
-    let mut dummy: Vec<f32> = Vec::new();
-    level_kept(x, &mut dummy, |x, _| {
-        let drive = m.drive.clamp(0.0, 1.0);
-        if drive > 0.15 {
-            // tighten the lows and push the mids into the valves, as players do
-            HighPass(50.0 + 30.0 * drive, 0.7).run(x, rate);
-            Peak(800.0, 0.8, 3.0 * drive).run(x, rate);
-            let gain = 10f32.powf(drive * 40.0 / 20.0);
-            preamp(x, gain, 0.25 * drive);
-        }
-        // the tone stack, with a Fender-like dip in the mids at its centre
-        LowShelf(120.0, 9.0 * m.bass).run(x, rate);
-        Peak(650.0, 0.7, 9.0 * m.mid - 2.0).run(x, rate);
-        HighShelf(2500.0, 9.0 * m.treble).run(x, rate);
-        if drive > 0.15 {
-            // the power stage: a gentler squash
-            x.iter_mut().for_each(|v| *v = (1.5 * *v).tanh() / 1.5);
-        }
-        match cab {
-            Some(ir) => convolve(x, ir),
-            None => cabinet(m).iter().for_each(|f| f.run(x, rate)),
-        }
-    });
-}
-
-/// The cabinet as filters: the speaker's low resonance, its cone's presence peaks and the steep
-/// fall above about 5 kHz, darker towards the cone's edge.
-fn cabinet(m: &Model) -> Vec<Filter> {
-    use Filter::*;
-    let edge = m.mic.clamp(0.0, 1.0);
-    let top = 1.0 - 0.3 * edge;
-    match m.cabinet {
-        Cabinet::Combo1x12 => vec![
-            HighPass(75.0, 0.7),
-            Peak(120.0, 1.2, 3.0),
-            LowShelf(160.0, -2.0),
-            Peak(2500.0, 1.5, 4.0 - 4.0 * edge),
-            LowPass(6500.0 * top, 0.7),
-            LowPass(6500.0 * top, 0.9),
-        ],
-        Cabinet::Closed4x12 => vec![
-            HighPass(65.0, 0.7),
-            Peak(110.0, 1.0, 8.0),
-            Peak(400.0, 0.8, 3.0),
-            Peak(2200.0, 1.0, 7.0),
-            Peak(3800.0, 2.0, 4.0 - 4.0 * edge),
-            LowPass(5000.0 * top, 0.7),
-            LowPass(5000.0 * top, 0.9),
-        ],
-        Cabinet::Bass4x10 => {
-            vec![
-                HighPass(35.0, 0.7),
-                LowShelf(300.0, 12.0),
-                Peak(90.0, 0.8, 4.0),
-                Peak(2500.0, 1.0, 3.0 - 3.0 * edge),
-                LowPass(5000.0 * top, 0.7),
-                LowPass(5000.0 * top, 0.9),
-            ]
-        }
-    }
-}
-
 /// The valves of a preamp: an asymmetric soft clip (`bias` adds the even harmonics), at four
 /// times the rate so its harmonics don't fold back down as noise.
-fn preamp(x: &mut [f32], gain: f32, bias: f32) {
+pub(crate) fn preamp(x: &mut [f32], gain: f32, bias: f32) {
+    oversampled(x, |v| (gain * v + bias).tanh() - bias.tanh());
+}
+
+/// `shape` over every sample, at four times the rate so its harmonics don't fold back down.
+pub(crate) fn oversampled(x: &mut [f32], shape: impl Fn(f32) -> f32) {
     // a windowed-sinc half-band-ish low-pass for 4x, 12 taps a phase
     const TAPS: usize = 48;
     let h: Vec<f32> = (0..TAPS)
@@ -423,7 +359,6 @@ fn preamp(x: &mut [f32], gain: f32, bias: f32) {
         .collect();
     let norm: f32 = h.iter().sum();
     let h: Vec<f32> = h.iter().map(|v| v / norm).collect();
-    let shape = |v: f32| (gain * v + bias).tanh() - bias.tanh();
     let mut hist_in = [0f32; TAPS / 4];
     let mut hist_up = [0f32; TAPS];
     let mut hi = 0usize;
@@ -449,7 +384,7 @@ fn preamp(x: &mut [f32], gain: f32, bias: f32) {
 }
 
 /// `x` convolved with `ir` (by blocks, through the FFT), the same length.
-fn convolve(x: &mut [f32], ir: &[f32]) {
+pub(crate) fn convolve(x: &mut [f32], ir: &[f32]) {
     use realfft::RealFftPlanner;
     if ir.is_empty() || x.is_empty() {
         return;

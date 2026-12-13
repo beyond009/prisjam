@@ -11,6 +11,7 @@ pub mod edit;
 pub mod gp;
 pub mod gpif;
 pub mod model;
+pub mod rig;
 pub mod sf2;
 pub mod sound;
 pub mod synth;
