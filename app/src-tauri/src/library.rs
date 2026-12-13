@@ -204,7 +204,10 @@ impl Library {
         let id = format!("{:x}-{:04x}", now.as_millis(), now.subsec_nanos() & 0xffff);
         let dir = self.dir(&id)?;
         std::fs::create_dir_all(&dir)?;
-        copy_source(source, &dir)?;
+        if let Err(e) = copy_source(source, &dir) {
+            let _ = std::fs::remove_dir_all(&dir); // not a song yet: leave nothing behind
+            return Err(e);
+        }
         let t = Track {
             id,
             title: source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into()),
@@ -336,37 +339,10 @@ impl Library {
                 continue;
             };
             let before = dir_size(&dir);
-
-            let stems = dir.join("stems");
-            let wavs: Vec<PathBuf> = std::fs::read_dir(&stems)
-                .map(|it| {
-                    it.filter_map(|e| e.ok().map(|e| e.path()))
-                        .filter(|p| p.extension().is_some_and(|x| x == "wav"))
-                        .collect()
-                })
-                .unwrap_or_default();
-            par_map(&wavs, |wav| {
-                let a = audio_io::read_wav(wav)?;
-                audio_io::write_flac(&wav.with_extension("flac"), &a.channels, a.sample_rate, STEM_HEADROOM)?;
-                remove_if_exists(wav)
-            })?;
-
-            let mix_wav = dir.join("mix.wav");
-            if mix_wav.exists() {
-                if find_source(&dir).is_none() {
-                    let mix = audio_io::read_wav(&mix_wav)?;
-                    // keep the original file if it is still there and still the same audio
-                    let original = Path::new(&t.source_path);
-                    let same = original.is_file()
-                        && audio_io::load_stereo(original, separate::SAMPLE_RATE)
-                            .is_ok_and(|o| o[0].len() == mix.frames());
-                    if same {
-                        copy_source(original, &dir)?;
-                    } else {
-                        audio_io::write_flac(&dir.join("mix.flac"), &mix.channels, mix.sample_rate, STEM_HEADROOM)?;
-                    }
-                }
-                remove_if_exists(&mix_wav)?;
+            // a song that can't be converted (a damaged file) is left as it is, and the rest go on
+            if let Err(e) = migrate_song(&dir, &t) {
+                eprintln!("library: {} not converted: {e:#}", t.title);
+                continue;
             }
             let after = dir_size(&dir);
             if after < before {
@@ -376,6 +352,39 @@ impl Library {
         }
         Ok(freed)
     }
+}
+
+/// One song's old files (32-bit WAV stems, mix.wav) to the current layout.
+fn migrate_song(dir: &Path, t: &Track) -> Result<()> {
+    let stems = dir.join("stems");
+    let wavs: Vec<PathBuf> = std::fs::read_dir(&stems)
+        .map(|it| {
+            it.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "wav")).collect()
+        })
+        .unwrap_or_default();
+    par_map(&wavs, |wav| {
+        let a = audio_io::read_wav(wav)?;
+        audio_io::write_flac(&wav.with_extension("flac"), &a.channels, a.sample_rate, STEM_HEADROOM)?;
+        remove_if_exists(wav)
+    })?;
+
+    let mix_wav = dir.join("mix.wav");
+    if mix_wav.exists() {
+        if find_source(dir).is_none() {
+            let mix = audio_io::read_wav(&mix_wav)?;
+            // keep the original file if it is still there and still the same audio
+            let original = Path::new(&t.source_path);
+            let same = original.is_file()
+                && audio_io::load_stereo(original, separate::SAMPLE_RATE).is_ok_and(|o| o[0].len() == mix.frames());
+            if same {
+                copy_source(original, dir)?;
+            } else {
+                audio_io::write_flac(&dir.join("mix.flac"), &mix.channels, mix.sample_rate, STEM_HEADROOM)?;
+            }
+        }
+        remove_if_exists(&mix_wav)?;
+    }
+    Ok(())
 }
 
 fn read_stem(dir: &Path, name: &str) -> Result<audio_io::Audio> {
@@ -444,7 +453,6 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) ->
     })
 }
 
-/// Atomic: a crash mid-write leaves the previous file intact.
 /// A song's chords. Once the user has corrected any (`edited`), recognising again is not done
 /// automatically, so their corrections are never lost.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -473,6 +481,7 @@ pub struct StemNotes {
     pub notes: Vec<analyze::Note>,
 }
 
+/// Atomic: a crash mid-write leaves the previous file intact.
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let tmp = path.with_extension("json.part");
     std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;

@@ -110,6 +110,20 @@ struct AppState {
 /// holds gigabytes; reloading costs a few seconds (CoreML reads its compiled cache).
 const IDLE_RELEASE: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Starts a job on a song (or a model download, keyed "model:<id>") and gives its cancel flag.
+/// One at a time per key: two jobs on a song would write its stems and track.json over each
+/// other, and the second would take the first's place in `cancels`. The caller removes the key
+/// when the job ends.
+fn begin_job(state: &AppState, key: &str) -> CmdResult<Arc<AtomicBool>> {
+    let mut jobs = locked(&state.cancels);
+    if jobs.contains_key(key) {
+        return Err("That is already being worked on; wait for it to finish, or stop it first.".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    jobs.insert(key.to_string(), cancel.clone());
+    Ok(cancel)
+}
+
 /// Marks a job as using models for as long as it lives (see release_idle_models).
 struct ModelUse<'a>(&'a AppState);
 
@@ -257,6 +271,10 @@ async fn library_import(state: State<'_, AppState>, path: String) -> CmdResult<T
 
 #[tauri::command(async)]
 fn library_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    // a job still writing stems would bring half the folder back
+    if locked(&state.cancels).contains_key(&id) {
+        return Err("This song is being worked on; stop that first.".into());
+    }
     if locked(&state.loaded).as_deref() == Some(id.as_str()) {
         *locked(&state.player) = None; // release the buffers
         *locked(&state.loaded) = None;
@@ -266,8 +284,7 @@ fn library_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
 
 #[tauri::command]
 async fn separate_track(app: tauri::AppHandle, id: String, device: Option<String>) -> CmdResult<Track> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    locked(&app.state::<AppState>().cancels).insert(id.clone(), cancel.clone());
+    let cancel = begin_job(&app.state::<AppState>(), &id)?;
     let app2 = app.clone();
     let id2 = id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || run_separation(&app2, &id2, device.as_deref(), &cancel))
@@ -332,8 +349,7 @@ const GUITAR_LEAD_MODEL: &str = "guitar_lead";
 /// (the guitar stem minus the lead), added after "guitar" in the song's stems.
 #[tauri::command]
 async fn split_guitar(app: tauri::AppHandle, id: String, device: Option<String>) -> CmdResult<Track> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    locked(&app.state::<AppState>().cancels).insert(id.clone(), cancel.clone());
+    let cancel = begin_job(&app.state::<AppState>(), &id)?;
     let (app2, id2) = (app.clone(), id.clone());
     let res = tauri::async_runtime::spawn_blocking(move || run_guitar_split(&app2, &id2, device.as_deref(), &cancel))
         .await
@@ -731,8 +747,7 @@ fn run_specialist(
 /// rhythm guitar, if the song has them, are split again from the new guitar.
 #[tauri::command]
 async fn improve_stem(app: tauri::AppHandle, id: String, stem: String, device: Option<String>) -> CmdResult<Track> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    locked(&app.state::<AppState>().cancels).insert(id.clone(), cancel.clone());
+    let cancel = begin_job(&app.state::<AppState>(), &id)?;
     let (app2, id2) = (app.clone(), id.clone());
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<Track> {
         let state = app2.state::<AppState>();
@@ -793,8 +808,7 @@ async fn model_download(
 ) -> CmdResult<Vec<models::ModelStatus>> {
     let source = source.unwrap_or_default();
     let key = format!("model:{id}");
-    let cancel = Arc::new(AtomicBool::new(false));
-    locked(&app.state::<AppState>().cancels).insert(key.clone(), cancel.clone());
+    let cancel = begin_job(&app.state::<AppState>(), &key)?;
     let app2 = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();

@@ -98,6 +98,9 @@ pub fn decode(path: &Path) -> Result<Audio> {
             channels = (0..ch).map(|_| Vec::with_capacity(expected)).collect();
             sample_rate = Some(spec.rate);
         }
+        if ch != channels.len() {
+            continue; // the layout changed mid-stream: keep what matches the start
+        }
         let sb = match &mut sbuf {
             Some(sb) if sb.capacity() >= decoded.capacity() => sb,
             _ => sbuf.insert(SampleBuffer::new(decoded.capacity() as u64, spec)),
