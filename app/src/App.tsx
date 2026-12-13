@@ -965,6 +965,12 @@ export default function App() {
               </div>
               <div className="actions">
                 {running && <button onClick={() => api.cancelSeparate(track.id)}>{t("Stop")}</button>}
+                {ready && loaded?.trackId === track.id && (
+                  <button className="quiet find-tab" onClick={() => setShowTabSearch(true)} title={t("Find a tab for this song on gprotab.net")}>
+                    <SearchIcon />
+                    {t("Find a tab")}
+                  </button>
+                )}
                 {canPage && (
                   <button
                     className={`quiet page-toggle${page !== null ? " on" : ""}`}
@@ -1034,7 +1040,7 @@ export default function App() {
                           {track.stems.includes("guitar-lead") ? t("Split guitar again") : t("Split guitar into lead and rhythm")}
                         </button>
                       )}
-                      {ready && loaded?.trackId === track.id && track.stems.some(hasTab) && (
+                      {ready && loaded?.trackId === track.id && (
                         <button
                           className="quiet"
                           onClick={() => {
@@ -1250,7 +1256,13 @@ export default function App() {
         <TabSearch
           id={track.id}
           title={track.title}
-          canImport={Object.keys(songNotes?.n?.stems ?? {}).some(hasTab)}
+          blocked={
+            !track.stems.some(hasTab)
+              ? t("Split the song first, then show the notes of its guitar or bass: they're needed to line the tab up with the recording.")
+              : !Object.keys(songNotes?.n?.stems ?? {}).some(hasTab)
+                ? t("Show the notes of a guitar or bass stem first (♪ on its lane): they're needed to line the tab up with the recording.")
+                : null
+          }
           onImported={(r) => {
             scoreUi.adopt(track.id, r.view);
             showTabsOf(r.view.score.tracks.flatMap((x) => (x.stem && loaded.stems.includes(x.stem) ? [x.stem] : [])));

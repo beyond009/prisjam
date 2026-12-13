@@ -3192,3 +3192,9 @@ button.icon.small svg {
     break-inside: avoid;
   }
 }
+
+.find-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

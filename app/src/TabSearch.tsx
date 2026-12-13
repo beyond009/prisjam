@@ -13,13 +13,14 @@ const readable = (type: string) => /^gp[345x]?$/.test(type);
 type Props = {
   id: string;
   title: string;
-  /** The song's guitar or bass notes exist: needed to line a tab up with the recording. */
-  canImport: boolean;
+  /** Why a tab can't be brought in yet (lining it up needs the song's guitar or bass notes), or null. */
+  blocked: string | null;
   onImported: (r: TabImported) => void;
   onClose: () => void;
 };
 
-export function TabSearch({ id, title, canImport, onImported, onClose }: Props) {
+export function TabSearch({ id, title, blocked, onImported, onClose }: Props) {
+  const canImport = !blocked;
   const [query, setQuery] = useState(title);
   const [hits, setHits] = useState<TabHit[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -172,7 +173,7 @@ export function TabSearch({ id, title, canImport, onImported, onClose }: Props) 
                 </button>
               </div>
               {unreadable && <p className="hint bad">{t("This one isn't a Guitar Pro file, so it can't be read. Pick another.")}</p>}
-              {!canImport && <p className="hint">{t("Show the notes of a guitar or bass stem first: they're needed to line the tab up with the recording.")}</p>}
+              {blocked && <p className="hint">{blocked}</p>}
             </div>
           )}
 
