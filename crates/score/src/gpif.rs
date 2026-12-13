@@ -8,7 +8,9 @@
 //! The container formats were worked out by others (TuxGuitar, alphaTab); this is our own reading.
 
 use crate::gp::Skipped;
-use crate::{Bar, Beat, Bend, BendPoint, Duration, Harmonic, Instrument, MasterBar, Note, Score, Slide, Track};
+use crate::{
+    dynamic_velocity, Bar, Beat, Bend, BendPoint, Duration, Harmonic, Instrument, MasterBar, Note, Score, Slide, Track,
+};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::Read;
@@ -398,6 +400,22 @@ const GP6_KIT: [[u8; 3]; 17] = [
     [52, 52, 52], // china
 ];
 
+/// The beat's dynamic as a velocity (`<Dynamic>MF</Dynamic>`); `None` for forte or unmarked.
+fn beat_velocity(bx: Node) -> Option<u8> {
+    let level = match text(bx, "Dynamic")?.trim() {
+        "PPP" => 1,
+        "PP" => 2,
+        "P" => 3,
+        "MP" => 4,
+        "MF" => 5,
+        "F" => 6,
+        "FF" => 7,
+        "FFF" => 8,
+        _ => return None,
+    };
+    dynamic_velocity(level)
+}
+
 fn drum_beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, Node>, kit: &Kit) -> Beat {
     let dur = child(bx, "Rhythm")
         .and_then(|r| r.attribute("ref"))
@@ -423,6 +441,7 @@ fn drum_beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, No
             continue;
         }
         let mut n = Note::new(b.notes.len() as u8 + 1, key);
+        n.velocity = beat_velocity(bx);
         n.ghost = child(nx, "AntiAccent").is_some();
         let accent: u32 = text(nx, "Accent").and_then(|a| a.parse().ok()).unwrap_or(0);
         n.accent = accent & 0x0c != 0;
@@ -521,7 +540,8 @@ fn beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, Node>, 
     let n_strings = track.strings.len() as i64;
     for nid in ids(text(bx, "Notes")) {
         let Some(&nx) = notes.get(&nid) else { continue };
-        if let Some(n) = note(nx, n_strings) {
+        if let Some(mut n) = note(nx, n_strings) {
+            n.velocity = beat_velocity(bx);
             if !b.notes.iter().any(|m| m.string == n.string) {
                 b.notes.push(n);
             }

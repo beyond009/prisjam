@@ -258,12 +258,32 @@ pub struct Note {
     pub bend: Option<Bend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harmonic: Option<Harmonic>,
+    /// How hard, as a MIDI velocity, when the file marks a dynamic (ppp 15 … f 95 … fff 127);
+    /// unmarked notes are forte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<u8>,
 }
 
 impl Note {
     pub fn new(string: u8, fret: u8) -> Note {
         Note { string, fret, ..Default::default() }
     }
+}
+
+/// Guitar Pro's dynamics, ppp to fff, as MIDI velocities (forte, the default, is 95).
+pub const DYNAMICS: [u8; 8] = [15, 31, 47, 63, 79, 95, 111, 127];
+pub const FORTE: u8 = 95;
+
+/// The velocity of a dynamic (1 = ppp … 8 = fff); `None` for forte, which notes are unless marked.
+pub fn dynamic_velocity(level: i8) -> Option<u8> {
+    let v = DYNAMICS[(level.clamp(1, 8) - 1) as usize];
+    (v != FORTE).then_some(v)
+}
+
+/// The nearest dynamic (1 = ppp … 8 = fff) of a velocity.
+pub fn velocity_dynamic(v: u8) -> i8 {
+    let k = DYNAMICS.iter().enumerate().min_by_key(|(_, d)| (**d as i32 - v as i32).abs()).map_or(5, |(k, _)| k);
+    k as i8 + 1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
