@@ -418,7 +418,9 @@ impl Filter {
 /// - clean electric (26-28): an amp's speaker; the samples lacked 8-12 dB at 1.2-4 kHz, and the
 ///   low body around 140 Hz (Come as You Are);
 /// - acoustic (24, 25): the samples are dull and boomy, 15-25 dB short at 2-8 kHz and 10 dB over
-///   at 100-250 Hz (Wonderwall).
+///   at 100-250 Hz (Wonderwall);
+/// - bass (32-39): boomy and dull, 10-20 dB short at 1-4 kHz, where the strings' growl and the
+///   pick are (Teen Spirit, Back in Black, Enter Sandman).
 ///
 /// About two thirds of a gap is made up: the record's guitar, split from the song, keeps some of
 /// the voice at 1-4 kHz.
@@ -438,6 +440,14 @@ fn tone(preset: &Preset) -> Vec<Filter> {
             LowPass(6000.0, 0.7),
         ],
         24 | 25 => vec![HighPass(60.0, 0.7), LowShelf(250.0, -3.0), HighShelf(1500.0, 12.0), Peak(2000.0, 1.2, 8.0)],
+        32..=39 => vec![
+            HighPass(35.0, 0.7),
+            LowShelf(200.0, -4.0),
+            Peak(600.0, 1.0, -4.0),
+            HighShelf(1500.0, 12.0),
+            Peak(2200.0, 0.8, 8.0),
+            LowPass(5000.0, 0.7),
+        ],
         _ => Vec::new(),
     }
 }
