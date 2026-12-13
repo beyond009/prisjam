@@ -6,6 +6,8 @@ export type Slide = "shift" | "legato" | "inFromBelow" | "inFromAbove" | "outDow
 export type ScoreNote = {
   string: number;
   fret: number;
+  /** MIDI velocity when the file marks a dynamic (forte, 95, otherwise). */
+  velocity?: number;
   tie?: boolean;
   dead?: boolean;
   ghost?: boolean;

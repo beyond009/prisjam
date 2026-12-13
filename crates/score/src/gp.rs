@@ -578,7 +578,7 @@ fn read_note(r: &mut R, string: u8, skipped: &mut Skipped) -> Result<Note> {
         r.skip(2)?; // own duration and tuplet
     }
     if flags & 0x10 != 0 {
-        r.i8()?; // dynamic
+        n.velocity = dynamic_velocity(r.i8()?);
     }
     if flags & 0x20 != 0 {
         n.fret = r.i8()?.clamp(0, 99) as u8;
@@ -1043,6 +1043,9 @@ fn write_note(w: &mut W, n: &Note) {
     if f1 | f2 != 0 {
         flags |= 0x08;
     }
+    if n.velocity.is_some() {
+        flags |= 0x10;
+    }
     w.u8(flags);
     w.u8(if n.tie {
         2
@@ -1051,6 +1054,9 @@ fn write_note(w: &mut W, n: &Note) {
     } else {
         1
     });
+    if let Some(v) = n.velocity {
+        w.i8(velocity_dynamic(v));
+    }
     w.i8(if n.tie { 0 } else { n.fret as i8 });
     w.u8(0);
     if flags & 0x08 == 0 {
@@ -1157,6 +1163,7 @@ mod tests {
         let mut dead = Note::new(4, 0);
         dead.dead = true;
         dead.ghost = true;
+        dead.velocity = Some(47); // p
         let g = |beats: Vec<Beat>| Bar { beats };
         let guitar = Track {
             name: "Guitar".into(),
@@ -1192,7 +1199,11 @@ mod tests {
             capo: 0,
             program: 33,
             bars: vec![
-                g(vec![Beat { dur: Duration::plain(1), notes: vec![Note::new(4, 0)], text: None }]),
+                g(vec![Beat {
+                    dur: Duration::plain(1),
+                    notes: vec![Note { velocity: Some(127), ..Note::new(4, 0) }],
+                    text: None,
+                }]),
                 g(vec![Beat::rest(Duration::plain(1))]),
                 g(vec![Beat::rest(Duration::dotted(2))]),
                 g(vec![Beat::rest(Duration::dotted(2))]),
