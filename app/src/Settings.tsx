@@ -1,11 +1,12 @@
-// Settings, in four panes: colours and language, where splitting runs, foot pedal / MIDI bindings (learned by pressing the pedal) and the models.
+// Settings, in five panes: colours and language, where splitting runs, foot pedal / MIDI bindings (learned by pressing the pedal), the models and the sounds tabs play with.
 import { useEffect, useState } from "react";
 import type { Device, MidiInput, ModelSource } from "./api";
 import { DEFAULT_BINDINGS, PEDAL_ACTIONS, bindingText, sameBinding, type Binding, type PedalAction } from "./practice";
 import { ModelsGroup, type Models } from "./Models";
+import { SoundsGroup, type Sounds } from "./Sounds";
 import { getAppearance, setAppearance, type Appearance } from "./theme";
 import { getLangPref, IS_MAC, setLangPref, t, useLang, type LangPref } from "./i18n";
-import { AppearanceIcon, CloseIcon, ModelIcon, PedalIcon, Segmented, Sheet, StemsIcon, Switch } from "./ui";
+import { AppearanceIcon, CloseIcon, ModelIcon, PedalIcon, Segmented, Sheet, SoundIcon, StemsIcon, Switch } from "./ui";
 
 export type Settings = {
   device: Device;
@@ -42,10 +43,16 @@ type Props = {
   /** The latest MIDI message, with a counter so the same message twice still registers. */
   midi: { n: number; m: MidiInput } | null;
   models: Models;
+  sounds: Sounds;
+  /** The pane to open on. */
+  initialTab?: SettingsTab;
+  onError: (e: string) => void;
   onClose: () => void;
 };
 
-export function SettingsSheet({ settings, onChange, midi, models, onClose }: Props) {
+export type SettingsTab = "appearance" | "splitting" | "pedal" | "models" | "sounds";
+
+export function SettingsSheet({ settings, onChange, midi, models, sounds, initialTab, onError, onClose }: Props) {
   const [learning, setLearning] = useState<PedalAction | null>(null);
   const [midiSeen, setMidiSeen] = useState(midi?.n ?? 0);
   const [appearance, setAppearanceState] = useState<Appearance>(getAppearance);
@@ -87,9 +94,9 @@ export function SettingsSheet({ settings, onChange, midi, models, onClose }: Pro
     ["splitting", "Splitting", <StemsIcon key="s" />],
     ["pedal", "Foot pedal", <PedalIcon key="p" />],
     ["models", "Models", <ModelIcon key="m" />],
+    ["sounds", "Sounds", <SoundIcon key="o" />],
   ] as const;
-  type Tab = (typeof tabs)[number][0];
-  const [tab, setTab] = useState<Tab>("appearance");
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "appearance");
   const index = tabs.findIndex(([id]) => id === tab);
   const missing = models.list?.some((m) => m.required && !m.installed);
 
@@ -309,6 +316,8 @@ export function SettingsSheet({ settings, onChange, midi, models, onClose }: Pro
             <ModelsGroup models={models} />
           </>
         )}
+
+        {tab === "sounds" && <SoundsGroup sounds={sounds} onError={onError} />}
       </div>
     </Sheet>
   );

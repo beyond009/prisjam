@@ -43,8 +43,9 @@ import {
   type PedalAction,
   type Practice,
 } from "./practice";
-import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings } from "./Settings";
+import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings, type SettingsTab } from "./Settings";
 import { NeedsModelBanner, useModels } from "./Models";
+import { useSounds } from "./Sounds";
 import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
@@ -75,6 +76,11 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
+  const openSettings = (tab?: SettingsTab) => {
+    setSettingsTab(tab);
+    setShowSettings(true);
+  };
   const [showKeys, setShowKeys] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showExport, setShowExport] = useState(false);
@@ -88,6 +94,7 @@ export default function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const models = useModels(setError, setToast, () => modelSource(settingsRef.current));
+  const sounds = useSounds(setError, setToast, () => modelSource(settingsRef.current));
   const hasBeats = models.has("beat_this");
   const [view, setView] = useState<View>({ start: 0, span: 1 });
   const [analysis, setAnalysis] = useState<{ id: string; a: Analysis } | null>(null);
@@ -903,7 +910,7 @@ export default function App() {
           <span>{t("Tabs")}</span>
         </button>
         <div className="rail-spacer" />
-        <button onClick={() => setShowSettings(true)}>
+        <button onClick={() => openSettings()}>
           <GearIcon />
           <span>{t("Settings")}</span>
         </button>
@@ -950,7 +957,7 @@ export default function App() {
       </aside>
 
       <main className="stage">
-        <NeedsModelBanner models={models} onOpenSettings={() => setShowSettings(true)} />
+        <NeedsModelBanner models={models} onOpenSettings={() => openSettings("models")} />
         {error && (
           <div className="error" role="alert">
             <span>{error}</span>
@@ -960,7 +967,8 @@ export default function App() {
 
         {mode === "tabs" ? (
           <TabLibrary
-            models={models}
+            sounds={sounds}
+            onManageSounds={() => openSettings("sounds")}
             songs={tracks.map((x) => ({ id: x.id, title: x.title }))}
             onUsed={(song, r) => {
               setSelected(song);
@@ -1249,7 +1257,7 @@ export default function App() {
                   onCapo: (capo) => updatePractice({ capo }),
                   onChange: (spans) => saveChords(loaded.trackId, spans),
                   onRedo: () => workOutChords(loaded.trackId, () => live.current.loaded?.trackId !== loaded.trackId),
-                  onOpenModels: () => setShowSettings(true),
+                  onOpenModels: () => openSettings("models"),
                 }}
                 score={scoreUi}
                 notes={{
@@ -1258,7 +1266,7 @@ export default function App() {
                   shown: notesShown,
                   tabShown,
                   onToggle: toggleNotes,
-                  onOpenModels: () => setShowSettings(true),
+                  onOpenModels: () => openSettings("models"),
                 }}
               />
             ) : (
@@ -1358,7 +1366,7 @@ export default function App() {
           marks={gp5Marks}
           onOpenModels={() => {
             setShowExport(false);
-            setShowSettings(true);
+            openSettings("models");
           }}
           onClose={() => setShowExport(false)}
           onTuningChange={() => setTuningRev((r) => r + 1)}
@@ -1385,7 +1393,18 @@ export default function App() {
           onClose={() => setShowTabSearch(false)}
         />
       )}
-      {showSettings && <SettingsSheet settings={settings} onChange={setSettings} midi={midi} models={models} onClose={() => setShowSettings(false)} />}
+      {showSettings && (
+        <SettingsSheet
+          settings={settings}
+          onChange={setSettings}
+          midi={midi}
+          models={models}
+          sounds={sounds}
+          initialTab={settingsTab}
+          onError={setError}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
 
       {dragging && (
         <div className="drop">

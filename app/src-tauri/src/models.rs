@@ -193,20 +193,7 @@ pub fn download(
     );
     let bases = bases(source)?;
     std::fs::create_dir_all(dir)?;
-    let agent = ureq::Agent::new_with_config(
-        ureq::config::Config::builder()
-            .proxy(ureq::Proxy::try_from_env())
-            .max_redirects(5) // Hugging Face redirects to its CDN
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::NativeTls)
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_body(None)
-            .build(),
-    );
+    let agent = agent();
     let fetched = e.files.iter().filter(|f| !f.built);
     let total: u64 = fetched.clone().map(|f| f.size).sum::<u64>() + e.upstream.as_ref().map_or(0, |u| u.size);
     let mut done = 0u64;
@@ -277,6 +264,35 @@ pub fn download(
 
 /// Fetches `urls` in turn until one answers, into `dest` through a `.part` file, checking the
 /// size and SHA-256. `progress(bytes so far)`.
+/// The HTTP client for downloads: the system's proxy and certificates, redirects followed
+/// (Hugging Face sends files from its CDN).
+pub fn agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .proxy(ureq::Proxy::try_from_env())
+            .max_redirects(5)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_body(None)
+            .build(),
+    )
+}
+
+/// The address of a file on Hugging Face as tried for this source: Hugging Face, the mirror, or
+/// both in turn (`Custom` is for models only and goes to Hugging Face, then the mirror).
+pub fn hf_urls(url: &str, source: &Source) -> Vec<String> {
+    match source {
+        Source::Mirror => vec![mirror_of(url)],
+        Source::HuggingFace => vec![url.to_string()],
+        _ => vec![url.to_string(), mirror_of(url)],
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch(
     agent: &ureq::Agent,
@@ -394,12 +410,8 @@ mod tests {
         for id in ["htdemucs_6s", "htdemucs_ft_bass", "guitar_becruily", "guitar_lead", "chords_lvc", "beat_this"] {
             assert!(ids.contains(&id), "{id} missing from models.json");
         }
-        // every model, that is: sound sets are fonts, fetched from their own address
-        for m in manifest().models.iter().filter(|m| !m.id.starts_with("sounds_")) {
+        for m in &manifest().models {
             assert!(m.files.iter().any(|f| f.name == format!("{}.onnx", m.id)), "{}: no {}.onnx", m.id, m.id);
-        }
-        for m in manifest().models.iter().filter(|m| m.id.starts_with("sounds_")) {
-            assert!(m.files.iter().all(|f| f.url.as_deref().is_some_and(|u| u.contains("/resolve/"))), "{}", m.id);
         }
     }
 

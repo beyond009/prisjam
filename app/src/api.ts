@@ -84,6 +84,21 @@ export type TabArtist = { name: string; path: string };
 export type Voice = { kind: "pluck" } | { kind: "font"; pack: string; bank: number; preset: number };
 export type SoundPreset = { bank: number; preset: number; name: string };
 export type SoundPack = { id: string; builtin: boolean; presets: SoundPreset[] };
+export type SoundGroup = "drums" | "guitar" | "bass";
+export type SoundEntry = {
+  group: SoundGroup;
+  bank: number;
+  preset: number;
+  name: string;
+  /** Download size (0 when built in). */
+  bytes: number;
+  builtin: boolean;
+  installed: boolean;
+  /** Where it plays from, once it can. */
+  pack: string | null;
+};
+export type SoundCatalog = { sounds: SoundEntry[]; online: boolean };
+export type SoundProgress = { bank: number; preset: number; done: number; total: number };
 export type TabHome = { popular: TabHit[]; recent: TabHit[] };
 export type TabFound = { tabs: TabHit[]; artists: TabArtist[] };
 /** A tab in the user's own collection. */
@@ -207,6 +222,15 @@ export const api = {
   cancelModel: (id: string) => invoke<void>("model_cancel", { id }),
   importModel: (id: string, path: string) => invoke<ModelStatus[]>("model_import", { id, path }),
   removeModel: (id: string) => invoke<ModelStatus[]>("model_remove", { id }),
+  /** Every drum kit, guitar and bass: built in, downloaded or to download. */
+  soundsCatalog: (source: ModelSource) => invoke<SoundCatalog>("sounds_catalog", { source }),
+  soundsDownload: (bank: number, preset: number, source: ModelSource) => invoke<void>("sounds_download", { bank, preset, source }),
+  soundsCancel: (bank: number, preset: number) => invoke<void>("sounds_cancel", { bank, preset }),
+  soundsRemove: (bank: number, preset: number) => invoke<void>("sounds_remove", { bank, preset }),
+  /** A few seconds of a sound, as WAV bytes. */
+  soundsPreview: (pack: string, bank: number, preset: number) => invoke<ArrayBuffer>("sounds_preview", { pack, bank, preset }),
+  onSoundProgress: (cb: (p: SoundProgress) => void): Promise<UnlistenFn> =>
+    listen<SoundProgress>("sound-progress", (e) => cb(e.payload)),
   onModelProgress: (cb: (p: ModelProgress) => void): Promise<UnlistenFn> =>
     listen<ModelProgress>("model-progress", (e) => cb(e.payload)),
   onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>

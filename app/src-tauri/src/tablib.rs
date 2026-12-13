@@ -359,8 +359,8 @@ pub async fn tablib_load(
                 .iter()
                 .zip(&voices)
                 .map(|(&p, v)| {
-                    let (sounds, score, dir) = (&*sounds, &score, &state.models_dir);
-                    sc.spawn(move || crate::sounds::render(sounds, dir, score, p, v, rate, frames))
+                    let (sounds, score) = (&*sounds, &score);
+                    sc.spawn(move || crate::sounds::render(sounds, score, p, v, rate, frames))
                 })
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("rendering failed")))).collect()
@@ -402,22 +402,12 @@ pub async fn tablib_voice(
         let p = *parts(&score).get(part).context("no such part")?;
         let rate = rate(&state);
         let frames = (score::synth::length(&score) * rate as f64) as usize;
-        let channels = crate::sounds::render(&sounds, &state.models_dir, &score, p, &voice, rate, frames)?;
+        let channels = crate::sounds::render(&sounds, &score, p, &voice, rate, frames)?;
         crate::with_player(&state, |pl| {
             pl.put_stem(playback::StemInput { name: format!("tab{part}"), channels, sample_rate: rate })
         })
         .map_err(anyhow::Error::msg)?;
         Ok(())
-    })
-    .await
-}
-
-/// The sound sets that can play tabs now, with their sounds.
-#[tauri::command]
-pub async fn sounds_list(app: tauri::AppHandle) -> CmdResult<Vec<crate::sounds::Pack>> {
-    blocking(move || {
-        let state = app.state::<AppState>();
-        Ok(app.state::<crate::sounds::Sounds>().packs(&state.models_dir))
     })
     .await
 }

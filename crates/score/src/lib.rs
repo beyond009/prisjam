@@ -10,6 +10,7 @@ pub mod align;
 pub mod edit;
 pub mod gp;
 pub mod gpif;
+pub mod sf2;
 pub mod sound;
 pub mod synth;
 

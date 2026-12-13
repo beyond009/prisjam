@@ -4139,3 +4139,103 @@ button.icon.small svg {
   color: var(--text);
   border-color: color-mix(in srgb, var(--muted) 60%, transparent);
 }
+
+/* settings → sounds: grouped rows, one sound each, heard before and after downloading */
+.sounds-group {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.sounds-intro,
+.sounds-loading {
+  margin: 0;
+  font-size: 13px;
+  color: var(--bone);
+  max-width: 62ch;
+}
+.sounds-offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ground) 55%, var(--raised));
+  border: 1px solid var(--line);
+}
+.sound-section h4 {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.sound-section h4 small {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--muted);
+}
+.sound-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.sound-list li {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 10px 4px 8px;
+}
+.sound-list li + li {
+  border-top: 1px solid var(--line);
+}
+.sound-list li:not(.installed) .sound-name {
+  color: var(--muted);
+}
+.sound-name {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sound-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.sound-state .tag {
+  margin: 0;
+}
+.sound-play {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+}
+.sound-play svg {
+  width: 12px;
+  height: 12px;
+}
+.sound-play:disabled {
+  opacity: 0.35;
+}
+.sound-play.on {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary, #fff);
+}
+.sound-state .download {
+  font-variant-numeric: tabular-nums;
+}

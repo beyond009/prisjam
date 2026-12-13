@@ -205,6 +205,12 @@ export const ModelIcon = () => (
     <path d="M2.5 4.75L8 7.75l5.5-3M8 7.75v6.5" />
   </svg>
 );
+export const SoundIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
+    <path d="M2.5 6.25h2.25L8 3.5v9L4.75 9.75H2.5z" />
+    <path d="M10.5 5.75a3.2 3.2 0 0 1 0 4.5M12.5 3.75a6 6 0 0 1 0 8.5" />
+  </svg>
+);
 export const TrashIcon = () => (
   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
     <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4 4.25l.6 8.6a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8.6" />
