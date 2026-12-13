@@ -89,6 +89,136 @@ pub enum Edit {
         strings: Vec<u8>,
         capo: u8,
     },
+    /// `count` empty bars before bar `at` (`at` = the number of bars: at the end), in the time
+    /// signature of the bar before them. Not in a score tied to a recording.
+    InsertBars {
+        at: usize,
+        count: usize,
+    },
+    /// Bars `from` .. `from + count`, in every track. Not in a score tied to a recording.
+    DeleteBars {
+        from: usize,
+        count: usize,
+    },
+    /// A new time signature from bar `bar` up to the next bar written in another one. What no
+    /// longer fits a bar is cut off; what is missing is a rest. Not in a score tied to a recording.
+    SetTimeSignature {
+        bar: usize,
+        num: u8,
+        den: u8,
+    },
+    /// The tempo written at the start of a bar, quarter notes per minute; `None` takes a change
+    /// away (bar 0 always has one: the score's tempo).
+    SetTempo {
+        bar: usize,
+        tempo: Option<f32>,
+    },
+    /// Every beat of the range becomes a rest of the same length.
+    ClearRange {
+        range: Range,
+    },
+    /// The notes of the range `semitones` higher (or lower), each on its string where the neck
+    /// allows, else on the nearest string that is free on its beat.
+    Transpose {
+        range: Range,
+        semitones: i8,
+    },
+    /// Writes `clip` (from `copy`) over the track from the start of `at`'s beat on, for as long as
+    /// the clip lasts, across bar lines (a note held over one is tied into the next bar). Past
+    /// the last bar, bars are added (a score tied to a recording stops at its end).
+    Paste {
+        at: Cursor,
+        clip: Clip,
+    },
+}
+
+/// A stretch of one track: from a beat of a bar to a beat of a bar, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Range {
+    pub track: usize,
+    pub from: Spot,
+    pub to: Spot,
+}
+
+/// A beat of a bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spot {
+    pub bar: usize,
+    pub beat: usize,
+}
+
+/// Copied beats, bar lines left out: what `Paste` writes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    pub beats: Vec<Beat>,
+}
+
+/// The beats of `range`, to paste elsewhere.
+pub fn copy(score: &Score, range: &Range) -> Result<Clip> {
+    let spots = spots(score, range)?;
+    let t = &score.tracks[range.track];
+    Ok(Clip { beats: spots.iter().map(|s| t.bars[s.bar].beats[s.beat].clone()).collect() })
+}
+
+/// The beats a range covers, in order (it may be given back to front).
+fn spots(score: &Score, range: &Range) -> Result<Vec<Spot>> {
+    let t = score.tracks.get(range.track).with_context(|| format!("no track {}", range.track))?;
+    let (from, to) = if range.from <= range.to { (range.from, range.to) } else { (range.to, range.from) };
+    let valid = |s: Spot| t.bars.get(s.bar).is_some_and(|b| s.beat < b.beats.len());
+    ensure!(valid(from) && valid(to), "the range is past the track's beats");
+    let mut out = Vec::new();
+    for bar in from.bar..=to.bar {
+        let n = t.bars[bar].beats.len();
+        let first = if bar == from.bar { from.beat } else { 0 };
+        let last = if bar == to.bar { to.beat } else { n - 1 };
+        out.extend((first..=last).map(|beat| Spot { bar, beat }));
+    }
+    Ok(out)
+}
+
+/// Whether the score's bars are where a recording has them (its bars can't be added or moved).
+fn tied(score: &Score) -> bool {
+    score.bars.iter().any(|b| !b.times.is_empty())
+}
+
+fn untied(score: &Score) -> Result<()> {
+    ensure!(
+        !tied(score),
+        "this score follows the song's recording, so its bars can't be added, removed or changed in length"
+    );
+    Ok(())
+}
+
+/// Every track, fretted and drums, mutably.
+fn all_tracks(score: &mut Score) -> impl Iterator<Item = &mut Track> {
+    score.tracks.iter_mut().chain(score.drums.iter_mut())
+}
+
+/// `beats` cut or filled with rests to `ticks`.
+fn refit(beats: &mut Vec<Beat>, ticks: u32) {
+    let mut at = 0;
+    let mut keep = 0;
+    while keep < beats.len() {
+        let len = beats[keep].dur.ticks();
+        if at + len > ticks {
+            break;
+        }
+        at += len;
+        keep += 1;
+    }
+    let cut = beats.get(keep).cloned();
+    beats.truncate(keep);
+    if let Some(b) = cut {
+        // the beat that crosses the new end keeps what fits of it
+        beats.extend(beats_of(ticks - at, &b.notes, b.text));
+        at = ticks;
+    }
+    if at < ticks {
+        beats.extend(beats_of(ticks - at, &[], None));
+    }
 }
 
 impl Edit {
@@ -103,7 +233,14 @@ impl Edit {
             | Edit::MoveString { at, .. }
             | Edit::Toggle { at, .. }
             | Edit::SetText { at, .. } => Some(*at),
-            Edit::SetTuning { .. } => None,
+            Edit::Paste { at, .. } => Some(*at),
+            Edit::SetTuning { .. }
+            | Edit::InsertBars { .. }
+            | Edit::DeleteBars { .. }
+            | Edit::SetTimeSignature { .. }
+            | Edit::SetTempo { .. }
+            | Edit::ClearRange { .. }
+            | Edit::Transpose { .. } => None,
         }
     }
 }
@@ -280,8 +417,198 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             t.strings = strings.clone();
             t.capo = *capo;
         }
+        Edit::InsertBars { at: i, count } => {
+            untied(score)?;
+            ensure!(*i <= score.bars.len(), "no bar {i}");
+            ensure!(*count >= 1 && *count <= 999, "between 1 and 999 bars at a time");
+            let like = score.bars.get(i.saturating_sub(1)).or(score.bars.first()).cloned();
+            let mut bar = like.map_or_else(|| MasterBar::new(4, 4), |b| MasterBar::new(b.num, b.den));
+            bar.triplet_feel = score.bars.get(i.saturating_sub(1)).is_some_and(|b| b.triplet_feel);
+            let ticks = bar.ticks();
+            score.bars.splice(*i..*i, std::iter::repeat_n(bar, *count));
+            for t in all_tracks(score) {
+                let empty = Bar { beats: beats_of(ticks, &[], None) };
+                let at = (*i).min(t.bars.len());
+                t.bars.splice(at..at, std::iter::repeat_n(empty, *count));
+            }
+        }
+        Edit::DeleteBars { from, count } => {
+            untied(score)?;
+            let end = from.checked_add(*count).filter(|e| *e <= score.bars.len()).context("past the last bar")?;
+            ensure!(*count >= 1, "no bars to delete");
+            ensure!(end - from < score.bars.len(), "a score keeps at least one bar");
+            // a tempo written on the first bar removed carries on from the bar after
+            let tempo = score.bars[*from..end].iter().rev().find_map(|b| b.tempo);
+            score.bars.drain(*from..end);
+            if let (Some(t), Some(next)) = (tempo, score.bars.get_mut(*from)) {
+                if next.tempo.is_none() && *from > 0 {
+                    next.tempo = Some(t);
+                }
+            }
+            for t in all_tracks(score) {
+                let e = end.min(t.bars.len());
+                t.bars.drain((*from).min(e)..e);
+            }
+        }
+        Edit::SetTimeSignature { bar, num, den } => {
+            untied(score)?;
+            ensure!(*bar < score.bars.len(), "no bar {bar}");
+            ensure!((1..=32).contains(num), "1 to 32 beats a bar");
+            ensure!(
+                [1, 2, 4, 8, 16, 32].contains(den),
+                "the beat is a whole, half, quarter, eighth, 16th or 32nd note"
+            );
+            let old = (score.bars[*bar].num, score.bars[*bar].den);
+            let end = (*bar..score.bars.len())
+                .find(|&i| (score.bars[i].num, score.bars[i].den) != old)
+                .unwrap_or(score.bars.len());
+            for b in &mut score.bars[*bar..end] {
+                b.num = *num;
+                b.den = *den;
+            }
+            let ticks = score.bars[*bar].ticks();
+            for t in all_tracks(score) {
+                for b in t.bars.iter_mut().take(end).skip(*bar) {
+                    refit(&mut b.beats, ticks);
+                }
+            }
+        }
+        Edit::SetTempo { bar, tempo } => {
+            ensure!(*bar < score.bars.len(), "no bar {bar}");
+            if let Some(t) = tempo {
+                ensure!((20.0..=400.0).contains(t), "a tempo between 20 and 400");
+            }
+            if *bar == 0 {
+                score.tempo = tempo.context("the first bar always has a tempo")?;
+                score.bars[0].tempo = None;
+            } else {
+                score.bars[*bar].tempo = *tempo;
+            }
+        }
+        Edit::ClearRange { range } => {
+            for s in spots(score, range)? {
+                let b = &mut score.tracks[range.track].bars[s.bar].beats[s.beat];
+                b.notes.clear();
+                b.text = None;
+            }
+        }
+        Edit::Transpose { range, semitones } => {
+            let list = spots(score, range)?;
+            let t = &mut score.tracks[range.track];
+            let (strings, frets) = (t.strings.clone(), t.frets as i32);
+            for s in list {
+                let beat = &mut t.bars[s.bar].beats[s.beat];
+                let pitches: Vec<(i32, Note)> = beat
+                    .notes
+                    .iter()
+                    .map(|n| (strings[n.string as usize - 1] as i32 + n.fret as i32 + *semitones as i32, n.clone()))
+                    .collect();
+                let mut placed: Vec<Note> = Vec::new();
+                // the highest notes first, each on its own string if it can stay there
+                for (pitch, n) in pitches {
+                    let free = |k: usize| !placed.iter().any(|p| p.string as usize == k + 1);
+                    let fret_on = |k: usize| pitch - strings[k] as i32;
+                    let on_own = n.string as usize - 1;
+                    let k = if free(on_own) && (0..=frets).contains(&fret_on(on_own)) {
+                        Some(on_own)
+                    } else {
+                        (0..strings.len())
+                            .filter(|&k| free(k) && (0..=frets).contains(&fret_on(k)))
+                            .min_by_key(|&k| (k as i32 - on_own as i32).abs())
+                    };
+                    let k = k.with_context(|| {
+                        format!("a note in bar {} can't be played {semitones:+} semitones away on this neck", s.bar + 1)
+                    })?;
+                    placed.push(Note { string: k as u8 + 1, fret: fret_on(k) as u8, ..n });
+                }
+                placed.sort_by_key(|n| n.string);
+                beat.notes = placed;
+            }
+        }
+        Edit::Paste { at: c, clip } => {
+            ensure!(!clip.beats.is_empty(), "nothing to paste");
+            let t = score.tracks.get(c.track).with_context(|| format!("no track {}", c.track))?;
+            let bar = t.bars.get(c.bar).with_context(|| format!("no bar {}", c.bar))?;
+            ensure!(c.beat <= bar.beats.len(), "no beat {} in bar {}", c.beat, c.bar);
+            let start: u32 = bar.beats[..c.beat].iter().map(|b| b.dur.ticks()).sum();
+            let strings = t.strings.len() as u8;
+            let frets = t.frets;
+            let total: u32 = clip.beats.iter().map(|b| b.dur.ticks()).sum();
+            // bars enough to hold it, added if the track runs out (and the score may grow)
+            let mut need = total;
+            let mut last = c.bar;
+            let mut room = score.bars[c.bar].ticks() - start;
+            while need > room {
+                need -= room;
+                last += 1;
+                if last >= score.bars.len() {
+                    if tied(score) {
+                        break;
+                    }
+                    apply(score, &Edit::InsertBars { at: score.bars.len(), count: 1 })?;
+                }
+                room = score.bars[last].ticks();
+            }
+            let beats: Vec<Beat> = clip
+                .beats
+                .iter()
+                .map(|b| Beat {
+                    notes: b
+                        .notes
+                        .iter()
+                        .filter(|n| n.string >= 1 && n.string <= strings && n.fret <= frets)
+                        .cloned()
+                        .collect(),
+                    ..b.clone()
+                })
+                .collect();
+            write_over(score, c.track, c.bar, start, &beats);
+            at = Some(Cursor { beat: c.beat.min(score.tracks[c.track].bars[c.bar].beats.len() - 1), ..*c });
+        }
     }
     Ok(at)
+}
+
+/// Writes `beats` over a track from `tick` of bar `bar` on, splitting what is there at both ends
+/// and carrying on over bar lines (a beat cut by one goes on, tied, in the next bar), until the
+/// beats or the bars run out.
+fn write_over(score: &mut Score, track: usize, mut bar: usize, mut tick: u32, beats: &[Beat]) {
+    let mut queue: std::collections::VecDeque<Beat> = beats.iter().cloned().collect();
+    while !queue.is_empty() && bar < score.bars.len() {
+        let bar_ticks = score.bars[bar].ticks();
+        // what of the queue fits in this bar
+        let mut here: Vec<Beat> = Vec::new();
+        let mut at = tick;
+        while let Some(b) = queue.pop_front() {
+            let len = b.dur.ticks();
+            if at + len <= bar_ticks {
+                at += len;
+                here.push(b);
+                if at == bar_ticks {
+                    break;
+                }
+            } else {
+                let fits = bar_ticks - at;
+                here.extend(beats_of(fits, &b.notes, b.text.clone()));
+                // the rest of the cut beat goes on in the next bar, held over (tied)
+                let tied: Vec<Note> =
+                    b.notes.iter().map(|n| Note { tie: true, ..Note::new(n.string, n.fret) }).collect();
+                let rest = beats_of(len - fits, &[], None);
+                for r in rest.into_iter().rev() {
+                    queue.push_front(Beat { notes: tied.clone(), ..r });
+                }
+                at = bar_ticks;
+                break;
+            }
+        }
+        let t = &mut score.tracks[track];
+        let b = &mut t.bars[bar];
+        let first = split_at(b, tick, bar_ticks);
+        let last = if at < bar_ticks { split(b, at, bar_ticks, false) } else { b.beats.len() };
+        b.beats.splice(first..last, here);
+        bar += 1;
+        tick = 0;
+    }
 }
 
 /// Puts `note` on its string of the beat, replacing what was there.
@@ -293,6 +620,12 @@ fn set_note(beat: &mut Beat, note: Note) {
 
 /// Makes a beat start at `tick` (splitting the one it falls in) and returns its index.
 fn split_at(bar: &mut Bar, tick: u32, bar_ticks: u32) -> usize {
+    split(bar, tick, bar_ticks, true)
+}
+
+/// As `split_at`; `ringing`: the part after `tick` holds the beat's notes on (tied), else it is a
+/// rest (what was struck there has been written over).
+fn split(bar: &mut Bar, tick: u32, bar_ticks: u32, ringing: bool) -> usize {
     let mut start = 0;
     for i in 0..bar.beats.len() {
         let len = bar.beats[i].dur.ticks();
@@ -303,8 +636,11 @@ fn split_at(bar: &mut Bar, tick: u32, bar_ticks: u32) -> usize {
             let old = bar.beats.remove(i);
             let mut head = beats_of(tick - start, &old.notes, old.text.clone());
             // the rest of the old beat: its notes keep ringing, the new note goes on top
-            let ringing: Vec<Note> =
-                old.notes.iter().map(|n| Note { tie: true, ..Note::new(n.string, n.fret) }).collect();
+            let ringing: Vec<Note> = if ringing {
+                old.notes.iter().map(|n| Note { tie: true, ..Note::new(n.string, n.fret) }).collect()
+            } else {
+                Vec::new()
+            };
             let tail = beats_of(start + len - tick, &ringing, None);
             let at = i + head.len();
             head.extend(tail);
@@ -523,6 +859,120 @@ mod tests {
         assert_eq!(s.tracks[0].bars[0].beats[0].notes[0].bend.as_ref().unwrap().peak(), 2.0);
         apply(&mut s, &Edit::Split { at: at(1, 1) }).unwrap();
         assert_eq!(shape(&s)[1..3], [(480, vec![(1, 0, false)]), (480, vec![])]);
+    }
+
+    fn bars(n: usize, beats: impl Fn(usize) -> Vec<Beat>) -> Score {
+        let mut s = score(beats(0));
+        s.bars = vec![MasterBar::new(4, 4); n];
+        s.tracks[0].bars = (0..n).map(|i| Bar { beats: beats(i) }).collect();
+        s
+    }
+    fn frets(s: &Score, bar: usize) -> Shape {
+        s.tracks[0].bars[bar]
+            .beats
+            .iter()
+            .map(|b| (b.dur.ticks(), b.notes.iter().map(|n| (n.string, n.fret, n.tie)).collect()))
+            .collect()
+    }
+    fn range(from: (usize, usize), to: (usize, usize)) -> Range {
+        Range { track: 0, from: Spot { bar: from.0, beat: from.1 }, to: Spot { bar: to.0, beat: to.1 } }
+    }
+    fn lengths_hold(s: &Score) {
+        for t in &s.tracks {
+            assert_eq!(t.bars.len(), s.bars.len());
+            for (b, m) in t.bars.iter().zip(&s.bars) {
+                assert_eq!(b.ticks(), m.ticks(), "{b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bars_come_and_go() {
+        let mut s = bars(2, |i| vec![q(i as u8); 4]);
+        s.bars[1].tempo = Some(90.0);
+        apply(&mut s, &Edit::InsertBars { at: 1, count: 2 }).unwrap();
+        assert_eq!(s.bars.len(), 4);
+        assert!(s.tracks[0].bars[1].beats.iter().all(|b| b.is_rest()));
+        assert_eq!(frets(&s, 3)[0].1, vec![(1, 1, false)]);
+        lengths_hold(&s);
+        apply(&mut s, &Edit::InsertBars { at: 4, count: 1 }).unwrap();
+        assert_eq!(s.bars.len(), 5);
+        // deleting the bar with the tempo change moves it to the bar after
+        apply(&mut s, &Edit::DeleteBars { from: 3, count: 1 }).unwrap();
+        assert_eq!(s.bars[3].tempo, Some(90.0));
+        assert!(apply(&mut s, &Edit::DeleteBars { from: 0, count: 4 }).is_err());
+        assert!(apply(&mut s, &Edit::DeleteBars { from: 3, count: 2 }).is_err());
+        lengths_hold(&s);
+        // a score on a recording keeps its bars
+        let mut tied = bars(2, |_| vec![q(0); 4]);
+        tied.bars[0].times = vec![0.0, 0.5, 1.0, 1.5, 2.0];
+        assert!(apply(&mut tied, &Edit::InsertBars { at: 1, count: 1 }).is_err());
+        assert!(apply(&mut tied, &Edit::SetTimeSignature { bar: 0, num: 3, den: 4 }).is_err());
+    }
+
+    #[test]
+    fn time_signatures_refit_the_bars() {
+        let mut s = bars(3, |_| vec![q(1), q(2), q(3), q(4)]);
+        s.bars[2] = MasterBar::new(6, 8);
+        s.tracks[0].bars[2].beats = vec![Beat::rest(Duration::dotted(4)), Beat::rest(Duration::dotted(4))];
+        apply(&mut s, &Edit::SetTimeSignature { bar: 0, num: 3, den: 4 }).unwrap();
+        // up to the bar already in another signature
+        assert_eq!((s.bars[1].num, s.bars[2].num), (3, 6));
+        assert_eq!(frets(&s, 0).len(), 3);
+        lengths_hold(&s);
+        apply(&mut s, &Edit::SetTimeSignature { bar: 0, num: 5, den: 4 }).unwrap();
+        assert_eq!(frets(&s, 0)[3], (1920, vec![]));
+        lengths_hold(&s);
+        apply(&mut s, &Edit::SetTempo { bar: 0, tempo: Some(100.0) }).unwrap();
+        apply(&mut s, &Edit::SetTempo { bar: 2, tempo: Some(140.0) }).unwrap();
+        assert_eq!((s.tempo, s.bars[2].tempo), (100.0, Some(140.0)));
+        assert!(apply(&mut s, &Edit::SetTempo { bar: 0, tempo: None }).is_err());
+    }
+
+    #[test]
+    fn transposing_moves_strings_where_it_must() {
+        let mut s = score(vec![
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(1, 3), Note::new(2, 3)], text: None },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 21)], text: None },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(6, 0)], text: None },
+            q(0),
+        ]);
+        apply(&mut s, &Edit::Transpose { range: range((0, 0), (0, 1)), semitones: 2 }).unwrap();
+        assert_eq!(frets(&s, 0)[0].1, vec![(1, 5, false), (2, 5, false)]);
+        // past the 22nd fret: onto the next free string, same pitch
+        let n = &s.tracks[0].bars[0].beats[1].notes[0];
+        assert_eq!((n.string, s.tracks[0].pitch(n.string, n.fret)), (1, 59 + 23));
+        // the low E can't go lower
+        assert!(apply(&mut s, &Edit::Transpose { range: range((0, 2), (0, 2)), semitones: -1 }).is_err());
+    }
+
+    #[test]
+    fn copy_and_paste_over_bar_lines() {
+        let mut s =
+            bars(2, |i| if i == 0 { vec![q(1), q(2), q(3), q(4)] } else { vec![Beat::rest(Duration::plain(1))] });
+        let clip = copy(&s, &range((0, 1), (0, 2))).unwrap();
+        assert_eq!(clip.beats.len(), 2);
+        // a half note's worth from the 4th beat: the second quarter goes into the next bar
+        apply(&mut s, &Edit::Paste { at: Cursor { track: 0, bar: 0, beat: 3, string: 1 }, clip: clip.clone() })
+            .unwrap();
+        assert_eq!(frets(&s, 0)[3], (960, vec![(1, 2, false)]));
+        assert_eq!(frets(&s, 1)[0], (960, vec![(1, 3, false)]));
+        assert_eq!(frets(&s, 1)[1..].iter().map(|b| b.0).sum::<u32>(), 2880);
+        assert!(frets(&s, 1)[1..].iter().all(|b| b.1.is_empty()));
+        lengths_hold(&s);
+        // a whole note pasted on the second beat of the last bar: held over the bar line, tied,
+        // into a bar added for it
+        let long = Clip { beats: vec![Beat { dur: Duration::plain(1), notes: vec![Note::new(3, 7)], text: None }] };
+        apply(&mut s, &Edit::Paste { at: Cursor { track: 0, bar: 1, beat: 1, string: 1 }, clip: long }).unwrap();
+        assert_eq!(frets(&s, 1)[1], (2880, vec![(3, 7, false)]));
+        lengths_hold(&s);
+        let last = s.bars.len() - 1;
+        assert_eq!(last, 2);
+        assert_eq!(frets(&s, 2)[0], (960, vec![(3, 7, true)]));
+        // clearing a range leaves rests of the same length
+        apply(&mut s, &Edit::ClearRange { range: range((0, 0), (1, 0)) }).unwrap();
+        assert!(frets(&s, 0).iter().all(|b| b.1.is_empty()) && frets(&s, 1)[0].1.is_empty());
+        lengths_hold(&s);
     }
 
     #[test]
