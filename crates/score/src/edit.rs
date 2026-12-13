@@ -175,6 +175,11 @@ pub enum Edit {
         at: Cursor,
         n: u8,
     },
+    /// The tuplet group `at` is in, back to the one plain beat it was made from: its notes are
+    /// the group's first notes (a rest if it had none).
+    Untuplet {
+        at: Cursor,
+    },
     /// The repeat signs on a bar: a repeat starts here, it closes here to be played `close`
     /// times (0: no repeat; 2: twice), and on which passes the bar is played (an alternate
     /// ending: bit 0 = the first time; 0: every time). Not in a score tied to a recording.
@@ -343,7 +348,9 @@ impl Edit {
             | Edit::MoveString { at, .. }
             | Edit::Toggle { at, .. }
             | Edit::SetText { at, .. } => Some(*at),
-            Edit::Paste { at, .. } | Edit::SetBend { at, .. } | Edit::Tuplet { at, .. } => Some(*at),
+            Edit::Paste { at, .. } | Edit::SetBend { at, .. } | Edit::Tuplet { at, .. } | Edit::Untuplet { at } => {
+                Some(*at)
+            }
             Edit::SetTuning { .. }
             | Edit::InsertBars { .. }
             | Edit::DeleteBars { .. }
@@ -748,6 +755,36 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             let mut parts = vec![Beat { dur: each, ..beat.clone() }];
             parts.extend((1..*n).map(|_| Beat::rest(each)));
             track_mut(score, at)?.bars[at.bar].beats.splice(at.beat..at.beat + 1, parts);
+        }
+        Edit::Untuplet { at: c } => {
+            let d = beat_mut(score, c)?.dur;
+            let Some([n, m]) = d.tuplet else {
+                return Err(said("This beat isn't part of a tuplet.", &[]));
+            };
+            let beats = &mut track_mut(score, c)?.bars[c.bar].beats;
+            // the run of beats like it, cut into groups of n from its start
+            let mut first = c.beat;
+            while first > 0 && beats[first - 1].dur == d {
+                first -= 1;
+            }
+            let mut last = c.beat;
+            while last + 1 < beats.len() && beats[last + 1].dur == d {
+                last += 1;
+            }
+            let start = first + (c.beat - first) / n as usize * n as usize;
+            let end = (start + n as usize - 1).min(last);
+            let ticks: u32 = beats[start..=end].iter().map(|b| b.dur.ticks()).sum();
+            let notes =
+                beats[start..=end].iter().find(|b| !b.notes.is_empty()).map(|b| b.notes.clone()).unwrap_or_default();
+            let text = beats[start..=end].iter().find_map(|b| b.text.clone());
+            let plain = Duration::plain((d.value as u32 / m as u32).max(1) as u8);
+            let merged = if plain.ticks() == ticks {
+                vec![Beat { dur: plain, notes, text }]
+            } else {
+                beats_of(ticks, &notes, text)
+            };
+            beats.splice(start..=end, merged);
+            at = Some(Cursor { beat: start, ..*c });
         }
         Edit::SetRepeat { bar, open, close, alternate } => {
             untied(score)?;
@@ -1236,6 +1273,13 @@ mod tests {
         assert!(apply(&mut s, &Edit::Tuplet { at: at(0, 1), n: 7 }).is_err());
         assert!(apply(&mut s, &Edit::Tuplet { at: at(1, 1), n: 3 }).is_err());
         assert!(apply(&mut s, &Edit::Tuplet { at: at(0, 1), n: 4 }).is_err());
+        // back to plain: the whole group, from any of its beats
+        apply(&mut s, &Edit::Untuplet { at: at(3, 1) }).unwrap();
+        assert_eq!(s.tracks[0].bars[0].beats[1].dur, Duration::plain(4));
+        assert_eq!(s.tracks[0].bars[0].beats[1].notes[0].fret, 7);
+        assert_eq!(s.tracks[0].bars[0].ticks(), 3840);
+        assert!(apply(&mut s, &Edit::Untuplet { at: at(0, 1) }).is_err());
+        apply(&mut s, &Edit::Tuplet { at: at(1, 1), n: 3 }).unwrap();
         // what a Guitar Pro file keeps of them
         let back = crate::gp::read(&crate::gp::write(&s)).unwrap().0;
         assert_eq!(back.tracks[0].bars[0].beats[1].dur, Duration::triplet(8));

@@ -221,7 +221,7 @@ export function TupletButton({ beat, at, run }: { beat: Beat | undefined; at: Cu
               type="button"
               className="quiet"
               onClick={() => {
-                if (at) run({ op: "setDuration", at, dur: { value: beat.dur.value } });
+                if (at) run({ op: "untuplet", at });
                 close();
               }}
             >

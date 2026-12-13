@@ -882,6 +882,7 @@ const ZH: Record<string, string> = {
   "A string's pitch is out of range.": "有一根弦的音高超出了范围。",
   "A score keeps at least one guitar or bass track.": "谱子至少要留一条吉他或贝斯音轨。",
   "A track needs a name.": "音轨需要一个名字。",
+  "This beat isn't part of a tuplet.": "这一拍不是连音。",
   "Artists on the front page": "首页上的歌手",
   "Artists under {letter}": "{letter} 开头的歌手",
   "Find an artist": "查找歌手",
