@@ -459,6 +459,44 @@ pub fn artist_tabs(path: &str) -> Result<Vec<Hit>> {
     Ok(parse_artist_tabs(&html, &name))
 }
 
+/// Fetches ahead, once at launch, what the library shows first, so a click opens at once: the
+/// front page, each of its tabs' pages, its artists' pages, then the whole artist index letter by
+/// letter. One page at a time with a pause after each the network served (pages still fresh in
+/// the cache cost nothing), and only what has gone stale since the last time: a few dozen
+/// requests a day, a few hundred the first time.
+pub fn warm() {
+    std::thread::spawn(|| {
+        // the app's own start comes first
+        std::thread::sleep(Duration::from_secs(10));
+        let step = |f: &dyn Fn() -> bool| {
+            let t = std::time::Instant::now();
+            let ok = f();
+            if t.elapsed() > Duration::from_millis(60) {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            ok
+        };
+        let Ok(front) = home() else { return };
+        let hits: Vec<&Hit> = front.popular.iter().chain(&front.recent).collect();
+        for h in &hits {
+            step(&|| details(&h.path).is_ok());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for h in &hits {
+            let Some(artist) = h.path.rsplit_once('/').map(|(a, _)| a.to_string()) else { continue };
+            if seen.insert(artist.clone()) {
+                step(&|| artist_tabs(&artist).is_ok());
+            }
+        }
+        for l in std::iter::once("09".to_string()).chain(('a'..='z').map(String::from)) {
+            if !step(&|| letter(&l).is_ok()) {
+                // offline or refused: try again next launch
+                return;
+            }
+        }
+    });
+}
+
 pub fn details(path: &str) -> Result<Details> {
     ensure!(valid_path(path), "not a tab on {SITE}");
     let body = page(&format!("{BASE}{path}"), 4 << 20, 24 * HOUR)?;

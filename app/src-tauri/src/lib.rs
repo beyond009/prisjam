@@ -1050,6 +1050,7 @@ pub fn run() {
             app.manage(tablib::TabLib::open(data.join("tabs")));
             app.manage(sounds::Sounds::new(data.join("sounds")));
             tabsite::set_cache_dir(data.join("cache").join("tabsite"));
+            tabsite::warm();
             preload_separator(app.handle().clone());
             release_idle_models(app.handle().clone());
             let lib = app.state::<AppState>().library.clone();
