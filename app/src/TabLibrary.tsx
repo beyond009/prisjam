@@ -5,7 +5,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText, type LocalTab, type SoundPack, type SoundPreset, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported, type Voice } from "./api";
 import type { Sounds } from "./Sounds";
-import { t } from "./i18n";
+import { IS_MAC, t } from "./i18n";
+import { TabCover } from "./TabCover";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
 import { clampSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS } from "./practice";
@@ -51,6 +52,23 @@ function keyVoice(k: string): Voice {
   if (k === "pluck") return { kind: "pluck" };
   const [pack, bank, preset] = k.split("|");
   return { kind: "font", pack, bank: Number(bank), preset: Number(preset) };
+}
+
+/** Rows standing in for a list that's on its way. */
+function Skeleton() {
+  return (
+    <div className="tablib-skeleton" aria-hidden="true">
+      {Array.from({ length: 8 }, (_, i) => (
+        <div key={i} className="tablib-row skel" style={{ ["--w" as string]: `${45 + ((i * 37) % 40)}%` }}>
+          <span className="tab-cover row" />
+          <span className="tablib-main">
+            <span className="bar" />
+            <span className="bar short" />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /** Speed, as on the song page: a chip that opens a stepper, a slider and the usual steps. */
@@ -532,60 +550,108 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
         </div>
       )}
       {tab === "found" && found && <div className="tablib-label">{found.tabs.length ? t("Songs called “{q}”", { q: found.q }) : null}</div>}
-      {(tab === "popular" || tab === "recent") && !home && <p className="note">{homeFailed ?? t("Loading…")}</p>}
+      {(tab === "popular" || tab === "recent") && !home && homeFailed && <p className="note">{homeFailed}</p>}
       {tab === "found" && searching && <p className="note">{t("Searching…")}</p>}
       {tab === "found" && !searching && found && !found.tabs.length && !found.artists.length && (
         <p className="note">{t("Nothing found. Try the song's name alone, or the artist's name.")}</p>
       )}
       {tab === "artist" && artist && artist.tabs === null && <p className="note">{t("Loading…")}</p>}
-      {hits.map((h) => (
-        <div key={h.path} role="option" aria-selected={picked?.path === h.path} className={`tablib-row${picked?.path === h.path ? " on" : ""}`}
-          onClick={() => pick(h)}
-          onDoubleClick={() => {
-            const lt = local.get(h.path);
-            if (lt) view(lt);
-            else if (busy !== h.path) download(h).then((x) => x && view(x));
-          }}
-          title={t("Double-click to open")}
-        >
-          <span className="tablib-song">{h.song}</span>
-          {tab !== "artist" ? (
+      {(tab === "popular" || tab === "recent") && !home && !homeFailed && <Skeleton />}
+      {hits.map((h) => {
+        const lt = local.get(h.path);
+        const go = () => {
+          if (lt) view(lt);
+          else if (busy !== h.path) download(h).then((x) => x && view(x));
+        };
+        return (
+          <div
+            key={h.path}
+            role="option"
+            aria-selected={picked?.path === h.path}
+            className={`tablib-row${picked?.path === h.path ? " on" : ""}`}
+            onClick={() => pick(h)}
+            onDoubleClick={go}
+            title={t("Double-click to open")}
+          >
+            <TabCover title={h.song} artist={h.artist} size="row" />
+            <span className="tablib-main">
+              <span className="tablib-song">{h.song}</span>
+              {tab !== "artist" ? (
+                <button
+                  className="link tablib-artist"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openArtist(artistOf(h));
+                  }}
+                >
+                  {h.artist}
+                </button>
+              ) : (
+                <span className="tablib-artist">{h.artist}</span>
+              )}
+            </span>
+            <span className="tablib-state">{busy === h.path ? t("Downloading…") : lt ? <span className="tag">{t("Downloaded")}</span> : null}</span>
             <button
-              className="link tablib-artist"
+              className="quiet row-go"
+              disabled={busy === h.path}
               onClick={(e) => {
                 e.stopPropagation();
-                openArtist(artistOf(h));
+                go();
               }}
             >
-              {h.artist}
+              {lt ? t("Open") : t("Download and open")}
             </button>
-          ) : (
-            <span />
-          )}
-          <span className="tablib-state">{busy === h.path ? t("Downloading…") : local.has(h.path) ? <span className="tag">{t("Downloaded")}</span> : ""}</span>
-        </div>
-      ))}
+          </div>
+        );
+      })}
     </div>
   );
 
+  const rating = info?.rating ? /([\d.]+)\s*\/\s*5(?:\D+(\d+))?/.exec(info.rating) : null;
   const siteDetail = picked && (
-    <aside className="tablib-detail">
-      <h2>{picked.song}</h2>
-      <button className="link" onClick={() => openArtist(artistOf(picked))}>
-        {picked.artist}
-      </button>
-      <div className="tab-facts">
-        {d === undefined ? (
-          <span className="note">{t("Looking it up…")}</span>
-        ) : info ? (
-          <>
-            <span>{info.fileType.toUpperCase()}</span>
-            {info.size && <span>{info.size}</span>}
-            {info.downloads && <span>{t("{n} downloads", { n: info.downloads })}</span>}
-            {info.rating && <span>{info.rating}</span>}
-          </>
-        ) : null}
+    <aside className="tablib-detail" key={picked.path}>
+      <TabCover title={picked.song} artist={picked.artist} size="large" />
+      <div className="tablib-title">
+        <h2>{picked.song}</h2>
+        {tab !== "artist" ? (
+          <button className="link tablib-by" onClick={() => openArtist(artistOf(picked))} title={t("More by {artist}", { artist: picked.artist })}>
+            {picked.artist}
+          </button>
+        ) : (
+          <span className="tablib-by">{picked.artist}</span>
+        )}
       </div>
+      <dl className={`tab-stats${d === undefined ? " loading" : ""}`}>
+        <div>
+          <dt>{t("Format")}</dt>
+          <dd>{info?.fileType ? info.fileType.toUpperCase() : "–"}</dd>
+        </div>
+        <div>
+          <dt>{t("Size")}</dt>
+          <dd>{info?.size || "–"}</dd>
+        </div>
+        <div>
+          <dt>{t("Downloads")}</dt>
+          <dd>{info?.downloads || "–"}</dd>
+        </div>
+        <div>
+          <dt>{t("Rating")}</dt>
+          <dd>
+            {rating ? (
+              <>
+                <span className="star" aria-hidden="true">
+                  ★
+                </span>{" "}
+                {rating[1]}
+                {rating[2] && <small> {t("{n} votes", { n: rating[2] })}</small>}
+              </>
+            ) : (
+              info?.rating || "–"
+            )}
+          </dd>
+        </div>
+      </dl>
+      {d === "failed" && <p className="hint">{t("Couldn't look up this tab's details. It can still be downloaded.")}</p>}
       {info && info.fileType && !readable(info.fileType) && <p className="hint bad">{t("This one isn't a Guitar Pro file, so it can't be read. Pick another.")}</p>}
       <div className="tablib-actions">
         {pickedLocal ? (
@@ -606,20 +672,41 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
             {t("Download")}
           </button>
         )}
-        <button className="quiet" onClick={() => api.tabsiteOpen(SITE_URL + picked.path.replace(/^\//, "")).catch(() => {})}>
-          {t("Open its page")}
-        </button>
       </div>
-      {pickedLocal && <p className="note">{t("In your tabs.")}</p>}
+      <p className="tablib-source">
+        {pickedLocal ? t("In your tabs.") + " " : ""}
+        {t("Source:")}{" "}
+        <button className="link" onClick={() => api.tabsiteOpen(SITE_URL + picked.path.replace(/^\//, "")).catch(() => {})}>
+          gprotab.net
+        </button>
+      </p>
     </aside>
   );
 
+  const partsText = (m: LocalTab) => (m.tracks.length ? t("{n} parts", { n: m.tracks.length }) : "");
   const mineList = (
     <div className="tablib-list">
-      <div className="tablib-filter">
-        <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("Filter your tabs")} aria-label={t("Filter your tabs")} />
-      </div>
-      {!mine.length && <p className="note">{t("Tabs you download or add from your computer are kept here.")}</p>}
+      {mine.length > 0 && (
+        <div className="tablib-filter">
+          <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("Filter your tabs")} aria-label={t("Filter your tabs")} />
+        </div>
+      )}
+      {!mine.length && (
+        <div className="tablib-invite">
+          <TabCover title="Prisjam" artist="Prisjam" size="large" />
+          <h3>{t("Your tabs live here")}</h3>
+          <p>{t("Tabs you download from the library or add from Guitar Pro files on your computer are kept here, ready to play offline.")}</p>
+          <div className="tablib-actions">
+            <button className="primary" onClick={() => setTab("popular")}>
+              {t("Browse popular tabs")}
+            </button>
+            <button onClick={addFiles}>
+              <PlusIcon /> {t("Add from files…")}
+            </button>
+          </div>
+        </div>
+      )}
+      {mine.length > 0 && !shownMine.length && <p className="note">{t("No tabs match “{q}”.", { q: filter.trim() })}</p>}
       {shownMine.map((m) => (
         <div
           key={m.id}
@@ -630,29 +717,74 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           onDoubleClick={() => view(m)}
           title={t("Double-click to open")}
         >
-          <span className="tablib-song">{m.title}</span>
-          <span className="tablib-artist muted">{m.artist}</span>
-          <span className="tablib-state">{m.kind.toUpperCase()}</span>
+          <TabCover title={m.title} artist={m.artist} size="row" />
+          <span className="tablib-main">
+            <span className="tablib-song">{m.title}</span>
+            <span className="tablib-artist">{m.artist || t("Unknown artist")}</span>
+          </span>
+          <span className="tablib-state">
+            {m.kind.toUpperCase()}
+            {m.tracks.length > 0 && <> · {partsText(m)}</>}
+          </span>
+          <button
+            className="quiet row-go"
+            disabled={busy === m.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              view(m);
+            }}
+          >
+            {t("Open")}
+          </button>
         </div>
       ))}
     </div>
   );
 
   const mineDetail = mineTab && (
-    <aside className="tablib-detail">
-      <h2>{mineTab.title}</h2>
-      <p className="muted">{mineTab.artist}</p>
-      <div className="tab-facts">
-        <span>{mineTab.kind.toUpperCase()}</span>
-        <span>{t("{n} bars", { n: mineTab.bars })}</span>
-        <span>{new Date(mineTab.addedAt * 1000).toLocaleDateString()}</span>
+    <aside className="tablib-detail" key={mineTab.id}>
+      <TabCover title={mineTab.title} artist={mineTab.artist} size="large" />
+      <div className="tablib-title">
+        <h2>{mineTab.title}</h2>
+        <span className="tablib-by">{mineTab.artist || t("Unknown artist")}</span>
       </div>
-      {mineTab.tracks.length > 0 && (
-        <p className="tablib-tracks">
-          {mineTab.tracks.some(isGeneric) ? t("{n} parts", { n: mineTab.tracks.length }) : mineTab.tracks.join(" · ")}
-        </p>
+      <dl className="tab-stats">
+        <div>
+          <dt>{t("Format")}</dt>
+          <dd>{mineTab.kind.toUpperCase()}</dd>
+        </div>
+        <div>
+          <dt>{t("Length")}</dt>
+          <dd>{t("{n} bars", { n: mineTab.bars })}</dd>
+        </div>
+        <div>
+          <dt>{t("Parts")}</dt>
+          <dd>{mineTab.tracks.length || "–"}</dd>
+        </div>
+        <div>
+          <dt>{t("Added")}</dt>
+          <dd>{new Date(mineTab.addedAt * 1000).toLocaleDateString()}</dd>
+        </div>
+      </dl>
+      {mineTab.tracks.length > 0 && !mineTab.tracks.every(isGeneric) && (
+        <ul className="tablib-parts" aria-label={t("Parts")}>
+          {mineTab.tracks.map((name, i) => (
+            <li key={i}>{name}</li>
+          ))}
+        </ul>
       )}
-      <p className="note">
+      <div className="tablib-actions">
+        <button className="primary" disabled={busy === mineTab.id} onClick={() => view(mineTab)}>
+          {t("Open")}
+        </button>
+        <button className="quiet" onClick={() => api.tablibReveal(mineTab.id).catch((e) => onError(errorText(e)))}>
+          {IS_MAC ? t("Show in Finder") : t("Show in folder")}
+        </button>
+        <button className="quiet danger" onClick={() => remove(mineTab)}>
+          {t("Remove")}
+        </button>
+      </div>
+      <p className="tablib-source">
         {mineTab.source ? (
           <>
             {t("Source:")}{" "}
@@ -665,17 +797,6 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           t("Added from your computer.")
         )}
       </p>
-      <div className="tablib-actions">
-        <button className="primary" disabled={busy === mineTab.id} onClick={() => view(mineTab)}>
-          {t("Open")}
-        </button>
-        <button className="quiet" onClick={() => api.tablibReveal(mineTab.id).catch((e) => onError(errorText(e)))}>
-          {t("Show in Finder")}
-        </button>
-        <button className="quiet danger" onClick={() => remove(mineTab)}>
-          {t("Remove")}
-        </button>
-      </div>
       <div className="tablib-use">
         <span className="tablib-label">{t("Use with a song")}</span>
         <div className="tablib-use-row">
@@ -732,10 +853,10 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           </button>
         ))}
       </nav>
-      <div className="tablib-body">
+      <div className={`tablib-body${tab === "mine" && !mine.length ? " solo" : ""}`}>
         {tab === "mine" ? mineList : siteList}
         {tab === "mine"
-          ? mineDetail || <aside className="tablib-detail empty">{t("Pick a tab to see its parts and open it.")}</aside>
+          ? mine.length > 0 && (mineDetail || <aside className="tablib-detail empty">{t("Pick a tab to see its parts and open it.")}</aside>)
           : siteDetail || <aside className="tablib-detail empty">{t("Pick a tab to see where it's from and download it.")}</aside>}
       </div>
       <footer className="tablib-credit">
