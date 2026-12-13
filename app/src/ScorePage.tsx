@@ -6,6 +6,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { t } from "./i18n";
 import { barAt, barTicks, SIXTEENTH, tickAt, ticks, type Beat, type MasterBar, type Score, type ScoreNote, type ScoreTrack } from "./score";
 import type { Sel } from "./Tab";
+import { partNames } from "./partNames";
 
 const S = 15; // between strings
 const BELOW = 36; // under the bottom string: the rhythm
@@ -188,6 +189,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
   }, []);
   const ti = Math.min(Math.max(0, track), score.tracks.length - 1);
   const tr = score.tracks[ti];
+  const names = useMemo(() => partNames(score.tracks), [score.tracks]);
   const lay = useMemo(() => (tr && width ? layout(score, tr, width) : null), [score, tr, width]);
 
   // where the playhead is: bar, tick, and its system
@@ -252,7 +254,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
           <div className="score-page-print-title">
             <h1>{score.title}</h1>
             {score.artist && <p>{score.artist}</p>}
-            {tr && <p>{tr.name}</p>}
+            {tr && <p>{names[ti]}</p>}
             {score.source && <p className="source">{t("Tab from {site}: {artist} – {title}", { site: score.source.site, artist: score.source.artist, title: score.source.title })}</p>}
           </div>
           {lay && tr && (
@@ -291,7 +293,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
               >
                 <i className="dot" />
                 <div className="score-part-name">
-                  <b>{x.name || t("Track {n}", { n: i + 1 })}</b>
+                  <b title={x.name && x.name !== names[i] ? t("Called “{name}” in the file", { name: x.name }) : undefined}>{names[i]}</b>
                   <small>{partNote?.(i) ?? x.strings.slice().reverse().map(stringName).join(" ")}</small>
                 </div>
                 {partControls && (

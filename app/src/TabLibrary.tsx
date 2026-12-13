@@ -9,6 +9,7 @@ import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
 import { PauseIcon, PlayIcon, PlusIcon, SearchIcon } from "./ui";
 import { Ribbon, type RibbonItem } from "./Ribbon";
+import { isGeneric } from "./partNames";
 import { useTransport } from "./useTransport";
 
 const SITE_URL = "https://gprotab.net/";
@@ -499,7 +500,11 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
         <span>{t("{n} bars", { n: mineTab.bars })}</span>
         <span>{new Date(mineTab.addedAt * 1000).toLocaleDateString()}</span>
       </div>
-      {mineTab.tracks.length > 0 && <p className="tablib-tracks">{mineTab.tracks.join(" · ")}</p>}
+      {mineTab.tracks.length > 0 && (
+        <p className="tablib-tracks">
+          {mineTab.tracks.some(isGeneric) ? t("{n} parts", { n: mineTab.tracks.length }) : mineTab.tracks.join(" · ")}
+        </p>
+      )}
       <p className="note">
         {mineTab.source ? (
           <>
