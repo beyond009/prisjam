@@ -15,7 +15,7 @@ use library::{Library, Prefs, Track};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use tauri::{Emitter, Manager, State};
 
 const DEFAULT_MODEL: &str = "htdemucs_6s";
@@ -86,6 +86,8 @@ struct AppState {
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     player: Mutex<Option<playback::Player>>,
     loaded: Mutex<Option<String>>, // track id in the player
+    /// Counts player_load requests; a load that is no longer the latest leaves the player alone.
+    load_turn: AtomicU64,
     /// Specialist models by name (see SPECIALISTS), used right after the main model.
     specialists: Mutex<HashMap<String, (infer::Device, Specialist)>>,
     /// Loaded on first use: most songs never need it.
@@ -137,30 +139,30 @@ fn release_idle_models(app: tauri::AppHandle) {
             continue;
         }
         let mut freed = Vec::new();
-        if let Ok(mut g) = state.separator.try_lock() {
+        if let Some(mut g) = try_locked(&state.separator) {
             if g.take().is_some() {
                 freed.push(DEFAULT_MODEL.to_string());
             }
         }
-        if let Ok(mut g) = state.specialists.try_lock() {
+        if let Some(mut g) = try_locked(&state.specialists) {
             freed.extend(g.drain().map(|(name, _)| name));
         }
-        if let Ok(mut g) = state.lead_splitter.try_lock() {
+        if let Some(mut g) = try_locked(&state.lead_splitter) {
             if g.take().is_some() {
                 freed.push(GUITAR_LEAD_MODEL.to_string());
             }
         }
-        if let Ok(mut g) = state.chords.try_lock() {
+        if let Some(mut g) = try_locked(&state.chords) {
             if g.take().is_some() {
                 freed.push(CHORD_MODEL.to_string());
             }
         }
-        if let Ok(mut g) = state.analyzer.try_lock() {
+        if let Some(mut g) = try_locked(&state.analyzer) {
             if g.take().is_some() {
                 freed.push(BEAT_MODEL.to_string());
             }
         }
-        if let Ok(mut g) = state.notes.try_lock() {
+        if let Some(mut g) = try_locked(&state.notes) {
             if g.take().is_some() {
                 freed.push(NOTE_MODEL.to_string());
             }
@@ -172,6 +174,23 @@ fn release_idle_models(app: tauri::AppHandle) {
 }
 
 type CmdResult<T> = Result<T, String>;
+
+/// Locks, whatever happened to the last holder. A job that panicked (inside ONNX Runtime, say)
+/// poisons its lock; taking that as an error would keep the model, the player or the cancel list
+/// out of reach until the app restarts. What the locks guard stays valid across a panic: an
+/// `Option` of a loaded model or a map.
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `try_lock`: `None` only while someone else holds the lock.
+fn try_locked<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
@@ -222,7 +241,7 @@ struct PlayerStatus {
     passes: u32,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn library_list(state: State<'_, AppState>) -> CmdResult<Vec<Track>> {
     state.library.list().map_err(err)
 }
@@ -236,11 +255,11 @@ async fn library_import(state: State<'_, AppState>, path: String) -> CmdResult<T
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn library_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    if state.loaded.lock().unwrap().as_deref() == Some(id.as_str()) {
-        *state.player.lock().unwrap() = None; // release the buffers
-        *state.loaded.lock().unwrap() = None;
+    if locked(&state.loaded).as_deref() == Some(id.as_str()) {
+        *locked(&state.player) = None; // release the buffers
+        *locked(&state.loaded) = None;
     }
     state.library.delete(&id).map_err(err)
 }
@@ -248,13 +267,13 @@ fn library_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
 #[tauri::command]
 async fn separate_track(app: tauri::AppHandle, id: String, device: Option<String>) -> CmdResult<Track> {
     let cancel = Arc::new(AtomicBool::new(false));
-    app.state::<AppState>().cancels.lock().unwrap().insert(id.clone(), cancel.clone());
+    locked(&app.state::<AppState>().cancels).insert(id.clone(), cancel.clone());
     let app2 = app.clone();
     let id2 = id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || run_separation(&app2, &id2, device.as_deref(), &cancel))
         .await
         .map_err(|e| e.to_string());
-    app.state::<AppState>().cancels.lock().unwrap().remove(&id);
+    locked(&app.state::<AppState>().cancels).remove(&id);
     res?.map_err(err)
 }
 
@@ -270,11 +289,11 @@ fn run_separation(app: &tauri::AppHandle, id: &str, device: Option<&str>, cancel
     let mix = state.library.read_mix(id)?;
 
     // Busy: either the startup preload or another song's separation. Say which, instead of looking stuck.
-    let mut guard = match state.separator.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
+    let mut guard = match try_locked(&state.separator) {
+        Some(g) => g,
+        None => {
             emit(if state.preloading.load(Ordering::Relaxed) { "loading-model" } else { "queued" }, 0, 0);
-            state.separator.lock().unwrap()
+            locked(&state.separator)
         }
     };
     let warm = matches!(&*guard, Some(w) if w.model == model && w.device.resolve() == device.resolve());
@@ -314,12 +333,12 @@ const GUITAR_LEAD_MODEL: &str = "guitar_lead";
 #[tauri::command]
 async fn split_guitar(app: tauri::AppHandle, id: String, device: Option<String>) -> CmdResult<Track> {
     let cancel = Arc::new(AtomicBool::new(false));
-    app.state::<AppState>().cancels.lock().unwrap().insert(id.clone(), cancel.clone());
+    locked(&app.state::<AppState>().cancels).insert(id.clone(), cancel.clone());
     let (app2, id2) = (app.clone(), id.clone());
     let res = tauri::async_runtime::spawn_blocking(move || run_guitar_split(&app2, &id2, device.as_deref(), &cancel))
         .await
         .map_err(|e| e.to_string());
-    app.state::<AppState>().cancels.lock().unwrap().remove(&id);
+    locked(&app.state::<AppState>().cancels).remove(&id);
     res?.map_err(err)
 }
 
@@ -333,11 +352,11 @@ fn run_guitar_split(app: &tauri::AppHandle, id: &str, device: Option<&str>, canc
     };
     let guitar = state.library.read_stem(id, "guitar")?;
 
-    let mut guard = match state.lead_splitter.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
+    let mut guard = match try_locked(&state.lead_splitter) {
+        Some(g) => g,
+        None => {
             emit("queued", 0, 0);
-            state.lead_splitter.lock().unwrap()
+            locked(&state.lead_splitter)
         }
     };
     if !matches!(&*guard, Some((d, _)) if d.resolve() == device.resolve()) {
@@ -380,7 +399,7 @@ async fn analyze_chords(app: tauri::AppHandle, id: String) -> CmdResult<library:
         let model = model_file(&state, CHORD_MODEL)?;
         let mix = state.library.read_mix(&id)?;
         let t = std::time::Instant::now();
-        let mut guard = state.chords.lock().unwrap();
+        let mut guard = locked(&state.chords);
         if guard.is_none() {
             *guard = Some(analyze::ChordRecognizer::open(&model, infer::Device::Cpu, None)?);
         }
@@ -418,7 +437,7 @@ async fn find_sections(app: tauri::AppHandle, id: String) -> CmdResult<Vec<analy
 }
 
 /// Saves chords the user corrected.
-#[tauri::command]
+#[tauri::command(async)]
 fn chords_set(state: State<'_, AppState>, id: String, spans: Vec<analyze::ChordSpan>) -> CmdResult<()> {
     let model = state.library.chords(&id).ok().flatten().map_or(CHORD_MODEL.to_string(), |c| c.model);
     state.library.save_chords(&id, &library::SongChords { model, edited: true, spans }).map_err(err)
@@ -479,7 +498,7 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
         }
         let model = model_file(&state, NOTE_MODEL)?;
         let t = std::time::Instant::now();
-        let mut guard = state.notes.lock().unwrap();
+        let mut guard = locked(&state.notes);
         if guard.is_none() {
             *guard = Some(analyze::NoteTranscriber::open(&model, infer::Device::Cpu, None)?);
         }
@@ -529,7 +548,7 @@ async fn export_audio(app: tauri::AppHandle, id: String, files: Vec<export::Expo
 
 /// Writes one stem's saved notes as a MIDI file, at the song's tempo when known (note times are
 /// kept exactly; only the grid a sequencer shows depends on the tempo).
-#[tauri::command]
+#[tauri::command(async)]
 fn notes_export_midi(state: State<'_, AppState>, id: String, stem: String, path: String) -> CmdResult<()> {
     let notes = state.library.notes(&id).map_err(err)?.and_then(|mut n| n.stems.remove(&stem));
     let notes = notes.ok_or_else(|| format!("no notes for the {stem} stem yet"))?.notes;
@@ -608,7 +627,7 @@ struct Mark {
 /// Writes the score's tracks of these stems (as edited, or made from the notes) as one Guitar
 /// Pro 5 file, guitars before bass (the first track has the chord names over it), then the drum
 /// parts of a tab laid onto the song, with the sections as markers.
-#[tauri::command]
+#[tauri::command(async)]
 fn notes_export_gp5(
     state: State<'_, AppState>,
     scores: State<'_, tabs::ScoreState>,
@@ -674,7 +693,7 @@ fn run_analysis(app: &tauri::AppHandle, id: &str) -> Result<analyze::Analysis> {
     let mix = state.library.read_mix(id)?;
     let pitched = state.library.read_pitched(id, &mix)?;
     let t = std::time::Instant::now();
-    let mut guard = state.analyzer.lock().unwrap();
+    let mut guard = locked(&state.analyzer);
     if guard.is_none() {
         // CPU: faster than CoreML for this model (2.3 s vs 4.6 s per 3 minutes) and no compile wait
         *guard = Some(analyze::Analyzer::open(&model, infer::Device::Cpu, None)?);
@@ -699,7 +718,7 @@ fn run_specialist(
     let state = app.state::<AppState>();
     let _use = state.model_use();
     let path = model_file(&state, model)?;
-    let mut all = state.specialists.lock().unwrap();
+    let mut all = locked(&state.specialists);
     if !matches!(all.get(model), Some((d, _)) if d.resolve() == device.resolve()) {
         all.remove(model);
         let cache = state.cache_dir.join("coreml").join(model);
@@ -713,7 +732,7 @@ fn run_specialist(
 #[tauri::command]
 async fn improve_stem(app: tauri::AppHandle, id: String, stem: String, device: Option<String>) -> CmdResult<Track> {
     let cancel = Arc::new(AtomicBool::new(false));
-    app.state::<AppState>().cancels.lock().unwrap().insert(id.clone(), cancel.clone());
+    locked(&app.state::<AppState>().cancels).insert(id.clone(), cancel.clone());
     let (app2, id2) = (app.clone(), id.clone());
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<Track> {
         let state = app2.state::<AppState>();
@@ -743,7 +762,7 @@ async fn improve_stem(app: tauri::AppHandle, id: String, stem: String, device: O
     })
     .await
     .map_err(|e| e.to_string());
-    app.state::<AppState>().cancels.lock().unwrap().remove(&id);
+    locked(&app.state::<AppState>().cancels).remove(&id);
     res?.map_err(err)
 }
 
@@ -775,7 +794,7 @@ async fn model_download(
     let source = source.unwrap_or_default();
     let key = format!("model:{id}");
     let cancel = Arc::new(AtomicBool::new(false));
-    app.state::<AppState>().cancels.lock().unwrap().insert(key.clone(), cancel.clone());
+    locked(&app.state::<AppState>().cancels).insert(key.clone(), cancel.clone());
     let app2 = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
@@ -797,14 +816,14 @@ async fn model_download(
     .await
     .map_err(|e| e.to_string());
     let state = app.state::<AppState>();
-    state.cancels.lock().unwrap().remove(&key);
+    locked(&state.cancels).remove(&key);
     res?.map_err(err)?;
     Ok(models::status(&state.models_dir))
 }
 
 #[tauri::command]
 fn model_cancel(state: State<'_, AppState>, id: String) {
-    if let Some(c) = state.cancels.lock().unwrap().get(&format!("model:{id}")) {
+    if let Some(c) = locked(&state.cancels).get(&format!("model:{id}")) {
         c.store(true, Ordering::Relaxed);
     }
 }
@@ -823,7 +842,7 @@ async fn model_import(app: tauri::AppHandle, id: String, path: String) -> CmdRes
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn model_remove(
     state: State<'_, AppState>,
     sounds: State<'_, sounds::Sounds>,
@@ -839,30 +858,30 @@ fn model_remove(
 fn unload(state: &AppState, id: &str) -> Result<()> {
     let busy = || anyhow::anyhow!("that model is working right now; try again when it's done");
     if id == DEFAULT_MODEL {
-        *state.separator.try_lock().map_err(|_| busy())? = None;
+        *try_locked(&state.separator).ok_or_else(busy)? = None;
     } else if id == GUITAR_LEAD_MODEL {
-        *state.lead_splitter.try_lock().map_err(|_| busy())? = None;
+        *try_locked(&state.lead_splitter).ok_or_else(busy)? = None;
     } else if id == BEAT_MODEL {
-        *state.analyzer.try_lock().map_err(|_| busy())? = None;
+        *try_locked(&state.analyzer).ok_or_else(busy)? = None;
     } else if id == CHORD_MODEL {
-        *state.chords.try_lock().map_err(|_| busy())? = None;
+        *try_locked(&state.chords).ok_or_else(busy)? = None;
     } else if id == NOTE_MODEL {
-        *state.notes.try_lock().map_err(|_| busy())? = None;
+        *try_locked(&state.notes).ok_or_else(busy)? = None;
     } else {
-        state.specialists.try_lock().map_err(|_| busy())?.remove(id);
+        try_locked(&state.specialists).ok_or_else(busy)?.remove(id);
     }
     Ok(())
 }
 
 #[tauri::command]
 fn separate_cancel(state: State<'_, AppState>, id: String) {
-    if let Some(c) = state.cancels.lock().unwrap().get(&id) {
+    if let Some(c) = locked(&state.cancels).get(&id) {
         c.store(true, Ordering::Relaxed);
     }
 }
 
 fn with_player<T>(state: &AppState, f: impl FnOnce(&playback::Player) -> Result<T>) -> CmdResult<T> {
-    let mut guard = state.player.lock().unwrap();
+    let mut guard = locked(&state.player);
     if guard.is_none() {
         *guard = Some(playback::Player::new().context("open audio output").map_err(err)?);
     }
@@ -872,6 +891,9 @@ fn with_player<T>(state: &AppState, f: impl FnOnce(&playback::Player) -> Result<
 #[tauri::command]
 async fn player_load(app: tauri::AppHandle, id: String) -> CmdResult<PlayerLoaded> {
     let app2 = app.clone();
+    // counted here, in the order the requests arrive: of two loads running at once the later
+    // request is the one the UI shows, whichever finishes reading first
+    let turn = app.state::<AppState>().load_turn.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
         let t0 = std::time::Instant::now();
@@ -880,12 +902,16 @@ async fn player_load(app: tauri::AppHandle, id: String) -> CmdResult<PlayerLoade
         let stems = inputs.iter().map(|s| s.name.clone()).collect();
         let peaks = peaks(&inputs);
         let t2 = t0.elapsed();
+        // resampled before taking the player: the status polls wait on that lock
+        let rate = with_player(&state, |p| Ok(p.rate()))?;
+        let ready = playback::prepare(inputs, rate).map_err(err)?;
         let duration = with_player(&state, |p| {
-            p.load(inputs)?;
+            anyhow::ensure!(state.load_turn.load(Ordering::SeqCst) == turn, "another song was opened meanwhile");
+            p.install(ready)?;
             Ok(p.duration_secs())
         })?;
         eprintln!("player_load: read {:?}, peaks {:?}, player {:?}", t1, t2 - t1, t0.elapsed() - t2);
-        *state.loaded.lock().unwrap() = Some(id.clone());
+        *locked(&state.loaded) = Some(id.clone());
         Ok(PlayerLoaded { track_id: id, stems, duration, peaks, peak_rate: PEAK_RATE as f64 })
     })
     .await
@@ -904,7 +930,7 @@ fn system_locales() -> Vec<String> {
     sys_locale::get_locales().collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn prefs_set(state: State<'_, AppState>, id: String, prefs: Prefs) -> CmdResult<()> {
     state.library.save_prefs(&id, &prefs).map_err(err)
 }
@@ -1000,7 +1026,7 @@ fn preload_separator(app: tauri::AppHandle) {
         let state = app.state::<AppState>();
         let Ok(model) = model_file(&state, DEFAULT_MODEL) else { return };
         state.preloading.store(true, Ordering::Relaxed); // before locking, so no one sees the lock taken without it
-        let mut guard = state.separator.lock().unwrap();
+        let mut guard = locked(&state.separator);
         if guard.is_some() {
             state.preloading.store(false, Ordering::Relaxed);
             return;
@@ -1039,6 +1065,7 @@ pub fn run() {
                 cancels: Mutex::new(HashMap::new()),
                 player: Mutex::new(None),
                 loaded: Mutex::new(None),
+                load_turn: AtomicU64::new(0),
                 preloading: AtomicBool::new(false),
                 lead_splitter: Mutex::new(None),
                 specialists: Mutex::new(HashMap::new()),

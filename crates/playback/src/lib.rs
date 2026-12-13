@@ -7,7 +7,7 @@
 
 mod engine;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use engine::{Engine, Shared};
@@ -65,6 +65,36 @@ fn to_i16(x: &[f32]) -> Vec<i16> {
     x.iter().map(|&v| (v * SAMPLE_SCALE).round().clamp(-32768.0, 32767.0) as i16).collect()
 }
 
+/// Stems resampled to an output rate and packed, ready for `Player::install`.
+pub struct Prepared {
+    rate: u32,
+    frames: usize,
+    stems: Vec<Arc<[Vec<i16>; 2]>>,
+    names: Vec<String>,
+}
+
+/// Resamples `stems` to `rate` (the player's `rate()`), a thread per stem.
+pub fn prepare(stems: Vec<StemInput>, rate: u32) -> Result<Prepared> {
+    let names: Vec<String> = stems.iter().map(|s| s.name.clone()).collect();
+    let bufs: Vec<Result<Arc<[Vec<i16>; 2]>>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = stems
+            .into_iter()
+            .map(|stem| {
+                s.spawn(move || {
+                    let [l, r] = stem.channels;
+                    let a = audio_io::Audio { sample_rate: stem.sample_rate, channels: vec![l, r] };
+                    let a = audio_io::resample(&a, rate).with_context(|| format!("resample stem {}", stem.name))?;
+                    Ok(Arc::new(a.into_stereo()?.map(|ch| to_i16(&ch))))
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow!("resampling thread panicked")))).collect()
+    });
+    let stems = bufs.into_iter().collect::<Result<Vec<_>>>()?;
+    let frames = stems.iter().map(|b| b[0].len()).max().unwrap_or(0);
+    Ok(Prepared { rate, frames, stems, names })
+}
+
 pub struct Player {
     shared: Arc<Shared>,
     rate: u32,
@@ -100,21 +130,35 @@ impl Player {
 
     /// Replaces what is playing. Stops playback and rewinds.
     pub fn load(&self, stems: Vec<StemInput>) -> Result<()> {
-        let mut bufs = Vec::with_capacity(stems.len());
-        let names: Vec<String> = stems.iter().map(|s| s.name.clone()).collect();
-        for s in stems {
-            let [l, r] = s.channels;
-            let a = audio_io::Audio { sample_rate: s.sample_rate, channels: vec![l, r] };
-            let a = audio_io::resample(&a, self.rate).with_context(|| format!("resample stem {}", s.name))?;
-            bufs.push(Arc::new(a.into_stereo()?.map(|ch| to_i16(&ch))));
-        }
-        let frames = bufs.iter().map(|b| b[0].len()).max().unwrap_or(0);
-        let controls = bufs.iter().map(|_| Arc::new(Control::default())).collect();
+        self.install(prepare(stems, self.rate)?)
+    }
+
+    /// The output device's sample rate: what `prepare` resamples to.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// `load` for stems already made ready by `prepare`: quick, so a caller that shares the
+    /// player behind a lock holds it only for the swap, not for the resampling.
+    pub fn install(&self, ready: Prepared) -> Result<()> {
+        ensure!(ready.rate == self.rate, "the audio output changed while the song was loading");
+        let controls = ready.stems.iter().map(|_| Arc::new(Control::default())).collect();
+        let tracks = Arc::new(Tracks {
+            frames: ready.frames,
+            stems: ready.stems,
+            controls,
+            names: ready.names,
+            continues: false,
+        });
         self.shared.playing.store(false, Relaxed);
-        *self.shared.tracks.lock().map_err(|_| anyhow!("player lock poisoned"))? =
-            Some(Arc::new(Tracks { frames, stems: bufs, controls, names, continues: false }));
+        let old = self.shared.tracks.lock().map_err(|_| anyhow!("player lock poisoned"))?.replace(tracks);
         self.shared.pos.store(0, Relaxed);
         self.shared.passes.store(0, Relaxed);
+        // the callback hands its own copy of the old song back (see `retire`); until it has, hold
+        // ours there too, so the buffers are never freed on the audio thread
+        if let Some(old) = old {
+            self.shared.retire(old);
+        }
         Ok(())
     }
 
@@ -140,8 +184,12 @@ impl Player {
                 stems.len() - 1
             }
         };
-        *self.shared.tracks.lock().map_err(|_| anyhow!("player lock poisoned"))? =
-            Some(Arc::new(Tracks { frames: cur.frames, stems, controls, names, continues: true }));
+        let next = Arc::new(Tracks { frames: cur.frames, stems, controls, names, continues: true });
+        let old = self.shared.tracks.lock().map_err(|_| anyhow!("player lock poisoned"))?.replace(next);
+        // as in `install`: a replaced stem's audio must not be freed on the audio thread
+        if let Some(old) = old {
+            self.shared.retire(old);
+        }
         Ok(index)
     }
 
@@ -206,6 +254,7 @@ impl Player {
     }
 
     pub fn status(&self) -> Status {
+        self.shared.free_retired();
         Status {
             position: self.position_secs(),
             duration: self.duration_secs(),

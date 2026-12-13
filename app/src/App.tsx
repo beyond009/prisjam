@@ -511,10 +511,14 @@ export default function App() {
       { title: t("Remove song?"), kind: "warning", okLabel: t("Remove"), cancelLabel: t("Keep") },
     );
     if (!ok) return;
-    await api.remove(track.id);
-    setSelected(null);
-    setLoaded(null);
-    await refresh();
+    try {
+      await api.remove(track.id);
+      setSelected(null);
+      setLoaded(null);
+    } catch (e) {
+      setError(t("Could not remove {title}: {msg}", { title: track.title, msg: errorText(e) }));
+    }
+    await refresh().catch(() => {});
   };
 
   // ---------- playback ----------
@@ -772,8 +776,8 @@ export default function App() {
   };
   const canExport = !!track && track.stems.length > 0 && ready && !running;
   const openExport = () => canExport && setShowExport(true);
-  const keys = useRef({ mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings });
-  keys.current = { mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings };
+  const keys = useRef({ mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, showExport });
+  keys.current = { mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, showExport };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -793,7 +797,8 @@ export default function App() {
         k.openExport();
         return;
       }
-      if (mod || e.altKey || k.showSettings || k.mode === "tabs") return;
+      // a sheet over the song takes the keys: Space there presses its own buttons
+      if (mod || e.altKey || k.showSettings || k.showExport || k.mode === "tabs") return;
 
       const pedal = k.boundAction({ type: "key", code: e.code });
       if (pedal && k.dur) {
@@ -874,7 +879,7 @@ export default function App() {
         if (was || m.value < 64) return;
       }
       const k = keys.current;
-      if (k.showSettings || !k.dur) return; // learning happens there
+      if (k.showSettings || k.showExport || !k.dur) return; // learning happens there
       const a = k.boundAction({ type: "midi", kind: m.kind, channel: m.channel, number: m.number });
       if (a) k.runAction(a);
     });

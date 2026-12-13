@@ -33,6 +33,8 @@ pub(crate) struct Shared {
     /// Count-in beats still to come, including the one sounding (0 = not counting).
     pub counting: AtomicU32,
     pub tracks: Mutex<Option<Arc<Tracks>>>,
+    /// Songs no longer played, waiting to be freed off the audio thread (`free_retired`).
+    retired: Mutex<Vec<Arc<Tracks>>>,
 }
 
 impl Shared {
@@ -52,9 +54,33 @@ impl Shared {
             passes: AtomicU32::new(0),
             counting: AtomicU32::new(0),
             tracks: Mutex::new(None),
+            retired: Mutex::new(Vec::with_capacity(RETIRED)),
         }
     }
+
+    /// Keeps a replaced song alive until `free_retired`. From the callback this never waits or
+    /// allocates: if the list is busy or full the song is dropped here after all (hundreds of MB
+    /// freed on the audio thread, but nothing is playing at a song change).
+    pub fn retire(&self, old: Arc<Tracks>) {
+        if let Ok(mut r) = self.retired.try_lock() {
+            if r.len() < r.capacity() {
+                r.push(old);
+            }
+        }
+    }
+
+    /// Frees retired songs; called from the UI side.
+    pub fn free_retired(&self) {
+        let old = match self.retired.lock() {
+            Ok(mut r) => std::mem::replace(&mut *r, Vec::with_capacity(RETIRED)),
+            Err(_) => return,
+        };
+        drop(old);
+    }
 }
+
+/// Room in the retired list: two copies of a song (the player's and the callback's) per change.
+const RETIRED: usize = 8;
 
 /// Seamless loop: the old audio fades out over this long while the loop start fades in.
 const LOOP_XFADE_SECS: f64 = 0.012;
@@ -73,6 +99,8 @@ pub(crate) struct Engine {
     tracks: Option<Arc<Tracks>>,
     gain_now: Vec<f32>,
     gain_to: Vec<f32>,
+    /// Scratch for `read_into`: the gains at the start of the block being ramped.
+    gain_from: Vec<f32>,
     stretch: Stretch,
     in_lat: usize,
     out_lat: usize,
@@ -106,6 +134,7 @@ impl Engine {
             tracks: None,
             gain_now: Vec::new(),
             gain_to: Vec::new(),
+            gain_from: Vec::new(),
             stretch,
             in_lat,
             out_lat,
@@ -211,23 +240,38 @@ impl Engine {
         if !same {
             let carry_on = self.tracks.is_some() && guard.as_ref().is_some_and(|t| t.continues);
             let before = std::mem::replace(&mut self.tracks, guard.clone());
+            drop(guard);
             let n = self.tracks.as_ref().map_or(0, |t| t.stems.len());
             if carry_on {
                 // a stem added or swapped: keep going, a new one fades in, a replaced one crossfades
-                self.gain_now.resize(n, 0.0);
-                self.gain_to.resize(n, 0.0);
+                for g in [&mut self.gain_now, &mut self.gain_to, &mut self.gain_from] {
+                    g.resize(n, 0.0);
+                }
                 if let (Some(old), Some(new)) = (before, &self.tracks) {
                     let changed: Vec<bool> =
                         (0..old.stems.len().min(n)).map(|i| !Arc::ptr_eq(&old.stems[i], &new.stems[i])).collect();
                     if changed.iter().any(|&c| c) {
-                        self.swap = Some((old, changed, (self.rate as f64 * SWAP_XFADE_SECS) as usize));
+                        let fade = (self.rate as f64 * SWAP_XFADE_SECS) as usize;
+                        if let Some((older, ..)) = self.swap.replace((old, changed, fade)) {
+                            self.shared.retire(older);
+                        }
+                    } else {
+                        self.shared.retire(old);
                     }
                 }
                 return;
             }
-            self.gain_now = vec![0.0; n];
-            self.gain_to = vec![0.0; n];
-            self.swap = None;
+            // another song: the old one (and one still fading out) is freed off this thread
+            if let Some(old) = before {
+                self.shared.retire(old);
+            }
+            if let Some((old, ..)) = self.swap.take() {
+                self.shared.retire(old);
+            }
+            for g in [&mut self.gain_now, &mut self.gain_to, &mut self.gain_from] {
+                g.clear();
+                g.resize(n, 0.0);
+            }
             self.heard = 0;
             self.primed = false;
             self.was_playing = false;
@@ -347,7 +391,7 @@ impl Engine {
         buf.clear();
         for i in 0..len {
             let p = start + i as i64;
-            let (l, r) = if p < 0 { (0.0, 0.0) } else { self.mix(tracks, p as usize, None) };
+            let (l, r) = if p < 0 { (0.0, 0.0) } else { self.mix(tracks, p as usize, &self.gain_to) };
             buf.push(l);
             buf.push(r);
         }
@@ -367,13 +411,13 @@ impl Engine {
         let gap = looping && self.shared.count_in.load(Relaxed); // count-in mode: silence past the end
         let (a, b) = (self.shared.loop_a.load(Relaxed) as usize, self.shared.loop_b.load(Relaxed) as usize);
         let xf_len = (self.rate as f64 * LOOP_XFADE_SECS) as usize;
-        let start_gain = std::mem::take(&mut self.gain_now);
+        // gains ramp over the block from where they were to `gain_to`; no allocation here
+        self.gain_from.copy_from_slice(&self.gain_now);
         let ramp = 1.0 / m.max(1) as f32;
-        let mut g = start_gain.clone();
         for i in 0..m {
             let k = (i + 1) as f32 * ramp;
-            for (s, gs) in g.iter_mut().enumerate() {
-                *gs = start_gain[s] + (self.gain_to[s] - start_gain[s]) * k;
+            for ((g, &from), &to) in self.gain_now.iter_mut().zip(&self.gain_from).zip(&self.gain_to) {
+                *g = from + (to - from) * k;
             }
             if looping && !gap && self.read >= b && self.heard <= b && !self.wrapped {
                 self.xfade = Some((self.read, xf_len));
@@ -384,11 +428,11 @@ impl Engine {
             let (mut l, mut r) = if gap && self.read >= b && self.heard <= b {
                 (0.0, 0.0)
             } else {
-                self.mix(tracks, self.read, Some(&g))
+                self.mix(tracks, self.read, &self.gain_now)
             };
             if let Some((tail, left)) = self.xfade {
                 let w = left as f32 / xf_len as f32;
-                let (tl, tr) = self.mix(tracks, tail, Some(&g));
+                let (tl, tr) = self.mix(tracks, tail, &self.gain_now);
                 l = l * (1.0 - w) + tl * w;
                 r = r * (1.0 - w) + tr * w;
                 self.xfade = if left > 1 { Some((tail + 1, left - 1)) } else { None };
@@ -399,23 +443,24 @@ impl Engine {
                 for (s, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
                     let (o, nw) = (&old.stems[s], &tracks.stems[s]);
                     let at = |b: &[Vec<i16>; 2], ch: usize| b[ch].get(p).map_or(0.0, |&x| x as f32 / SAMPLE_SCALE);
-                    l += (at(o, 0) - at(nw, 0)) * w * g[s];
-                    r += (at(o, 1) - at(nw, 1)) * w * g[s];
+                    l += (at(o, 0) - at(nw, 0)) * w * self.gain_now[s];
+                    r += (at(o, 1) - at(nw, 1)) * w * self.gain_now[s];
                 }
                 *left -= 1;
                 if *left == 0 {
-                    self.swap = None;
+                    if let Some((old, ..)) = self.swap.take() {
+                        self.shared.retire(old); // the replaced stem is freed off this thread
+                    }
                 }
             }
             buf.push(l);
             buf.push(r);
             self.read += 1;
         }
-        self.gain_now = self.gain_to.clone();
+        self.gain_now.copy_from_slice(&self.gain_to);
     }
 
-    fn mix(&self, tracks: &Tracks, p: usize, gains: Option<&[f32]>) -> (f32, f32) {
-        let gains = gains.unwrap_or(&self.gain_to);
+    fn mix(&self, tracks: &Tracks, p: usize, gains: &[f32]) -> (f32, f32) {
         let (mut l, mut r) = (0.0, 0.0);
         if p >= tracks.frames {
             return (l, r);
