@@ -12,30 +12,32 @@ use crate::*;
 /// What one string does from `start` on (seconds): `pitch` (MIDI, fractional while bending) is
 /// sampled through `pitch_at`.
 #[derive(Debug, Clone)]
-struct Event {
-    start: f64,
+pub(crate) struct Event {
+    pub(crate) start: f64,
     /// When the note is let go (damped) unless the next event on the string comes first.
-    end: f64,
-    pitch: f32,
+    pub(crate) end: f64,
+    pub(crate) pitch: f32,
     /// How hard it is plucked; 0 for a note sounded by the fretting hand alone (hammer-on, legato slide).
-    pluck: f32,
+    pub(crate) pluck: f32,
     /// Seconds the string takes to die away by 60 dB while held.
-    ring: f32,
+    pub(crate) ring: f32,
     /// Brightness of the pluck, 0..1.
-    bright: f32,
-    noisy: bool,
+    pub(crate) bright: f32,
+    pub(crate) noisy: bool,
+    /// Palm muted.
+    pub(crate) palm: bool,
     /// Glide into the pitch from this one over `glide` seconds.
-    from: Option<f32>,
-    glide: f64,
+    pub(crate) from: Option<f32>,
+    pub(crate) glide: f64,
     /// Semitones over the note (0..1 of start..end).
-    bend: Option<Bend>,
-    vibrato: bool,
+    pub(crate) bend: Option<Bend>,
+    pub(crate) vibrato: bool,
     /// Glide away by this many semitones over the end of the note.
-    out: f32,
+    pub(crate) out: f32,
 }
 
 impl Event {
-    fn pitch_at(&self, t: f64) -> f32 {
+    pub(crate) fn pitch_at(&self, t: f64) -> f32 {
         let mut p = self.pitch;
         if let Some(f) = self.from {
             let x = ((t - self.start) / self.glide.max(1e-3)).clamp(0.0, 1.0) as f32;
@@ -68,7 +70,7 @@ fn harmonic_step(fret: u8) -> f32 {
 }
 
 /// The events of each string of a track, in seconds.
-fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
+pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
     let track = &score.tracks[ti];
     let bass = track.instrument == Instrument::Bass;
     let mut strings: Vec<Vec<Event>> = vec![Vec::new(); track.strings.len()];
@@ -134,6 +136,7 @@ fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                     ring,
                     bright,
                     noisy: n.dead,
+                    palm: n.palm_mute,
                     from: None,
                     glide: 0.06,
                     bend: n.bend.clone(),
