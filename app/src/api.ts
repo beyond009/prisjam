@@ -167,6 +167,9 @@ export const api = {
   tablibScore: (id: string) => invoke<Score>("tablib_score", { id }),
   tablibReveal: (id: string) => invoke<void>("tablib_reveal", { id }),
   /** Lays one of the user's tabs onto a song and makes it the song's score. */
+  /** Puts a tab into the player, played by the synth; the song there must be loaded again after. */
+  tablibLoad: (id: string) =>
+    invoke<{ tracks: string[]; duration: number; timeline: { bar: number; times: number[] }[] }>("tablib_load", { id }),
   tablibUse: (id: string, song: string) => invoke<TabImported>("tablib_use", { id, song }),
   tabsiteOpen: (url: string) => invoke<void>("tabsite_open", { url }),
   scoreHear: (id: string, stems: string[]) => invoke<{ stem: string; index: number }[]>("score_hear", { id, stems }),

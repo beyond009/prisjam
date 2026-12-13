@@ -280,6 +280,8 @@ export function installDevMock() {
       }
       case "tablib_score":
         return { ...mockScore("a"), title: "Mock tab" };
+      case "tablib_load":
+        return { tracks: ["Guitar", "Bass"], duration: 60, timeline: [] };
       case "tablib_remove":
       case "tablib_reveal":
         return null;

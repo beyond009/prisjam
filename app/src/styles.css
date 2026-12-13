@@ -3432,3 +3432,28 @@ button.icon.small svg {
   font-size: 12px;
   color: var(--muted);
 }
+.tab-transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+}
+.tab-transport .play {
+  width: 34px;
+  height: 34px;
+  border-radius: 17px;
+  padding: 0;
+  justify-content: center;
+}
+.tab-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  min-width: 84px;
+}
+.tab-mute {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}

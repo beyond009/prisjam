@@ -162,9 +162,14 @@ type Props = {
   /** The close button's words (back to the stems, by default). */
   closeLabel?: string;
   onPrint: () => void;
+  /** When the score plays on its own (not over a recording): its bars as played, repeats
+   * written out, with their beat times. */
+  timeline?: { bar: number; times: number[] }[];
+  /** Controls put in the header (play, speed). */
+  extra?: React.ReactNode;
 };
 
-export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onClose, closeLabel, onPrint }: Props) {
+export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onClose, closeLabel, onPrint, timeline, extra }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -181,7 +186,18 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
 
   // where the playhead is: bar, tick, and its system
   const anchored = score.bars.length > 0 && score.bars.every((b) => (b.times?.length ?? 0) === b.num + 1);
-  const m = anchored ? barAt(score, position) : -1;
+  let m = -1;
+  let playBar: MasterBar | undefined;
+  if (timeline) {
+    const p = timeline.find((x) => x.times[0] <= position && position < x.times[x.times.length - 1]);
+    if (p && score.bars[p.bar]) {
+      m = p.bar;
+      playBar = { ...score.bars[p.bar], times: p.times };
+    }
+  } else if (anchored) {
+    m = barAt(score, position);
+    playBar = m >= 0 ? score.bars[m] : undefined;
+  }
   const at = lay && m >= 0 ? lay.where.get(m) : undefined;
   const sys = at ? at[0] : -1;
   // keep the playing system in view
@@ -222,6 +238,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
           {tr && tr.strings.slice().reverse().map(stringName).join(" ")}
           {tr?.capo ? ` · ${t("capo {n}", { n: tr.capo })}` : ""}
         </span>
+        {extra}
         <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
           {t("Print…")}
         </button>
@@ -245,7 +262,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                 </svg>
               );
             })}
-            <Overlay lay={lay} score={score} ti={ti} position={position} m={m} sel={sel} width={width} />
+            <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} width={width} />
           </div>
         )}
       </div>
@@ -254,14 +271,14 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
 }
 
 /** The playhead and the picked note, over the page. */
-function Overlay({ lay, score, ti, position, m, sel, width }: { lay: Layout; score: Score; ti: number; position: number; m: number; sel: Sel | null; width: number }) {
+function Overlay({ lay, playBar, ti, position, m, sel, width }: { lay: Layout; playBar?: MasterBar; ti: number; position: number; m: number; sel: Sel | null; width: number }) {
   const parts: React.ReactNode[] = [];
-  if (m >= 0) {
+  if (m >= 0 && playBar) {
     const at = lay.where.get(m);
     if (at) {
       const s = lay.systems[at[0]];
       const bar = s.bars[at[1]];
-      const x = xAt(bar, tickAt(score.bars[m], position));
+      const x = xAt(bar, tickAt(playBar, position));
       parts.push(<rect key="bar" className="sp-now-bar" x={bar.x} y={s.y + s.top - 6} width={bar.w} height={lay.staff + 12} />);
       parts.push(<line key="head" className="sp-playhead" x1={x} x2={x} y1={s.y + s.top - 10} y2={s.y + s.top + lay.staff + BELOW - 4} />);
     }

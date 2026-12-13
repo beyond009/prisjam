@@ -533,6 +533,7 @@ const ZH: Record<string, string> = {
   "Start over": "重新生成",
   "Find a tab online…": "在线查找谱子…",
   "Back to the tabs": "回到谱库",
+  "Hear this part": "听这个声部",
   "Guitar Pro files": "Guitar Pro 文件",
   Artists: "歌手",
   "Songs called “{q}”": "歌名含“{q}”的谱",

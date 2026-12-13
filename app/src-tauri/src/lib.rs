@@ -998,6 +998,7 @@ pub fn run() {
             });
             app.manage(tabs::ScoreState::default());
             app.manage(tablib::TabLib::open(data.join("tabs")));
+            tabsite::set_cache_dir(data.join("cache").join("tabsite"));
             preload_separator(app.handle().clone());
             release_idle_models(app.handle().clone());
             let lib = app.state::<AppState>().library.clone();
@@ -1051,6 +1052,7 @@ pub fn run() {
             tablib::tablib_score,
             tablib::tablib_reveal,
             tablib::tablib_use,
+            tablib::tablib_load,
             print_page,
             find_sections,
             player_load,

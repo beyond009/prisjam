@@ -8,10 +8,21 @@ import { t } from "./i18n";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
 import { PlusIcon, SearchIcon } from "./ui";
+import { useTransport } from "./useTransport";
 
 const SITE_URL = "https://gprotab.net/";
 const GP_EXTS = ["gp3", "gp4", "gp5", "gpx", "gp"];
 const readable = (type: string) => /^gp[345x]?$/.test(type);
+
+/** What the page showed, kept while the app runs so coming back to it is instant. */
+const kept = new Map<string, unknown>();
+function useKept<T>(key: string, init: T) {
+  const [v, setV] = useState<T>(() => (kept.has(key) ? (kept.get(key) as T) : init));
+  useEffect(() => {
+    kept.set(key, v);
+  }, [key, v]);
+  return [v, setV] as const;
+}
 
 type Tab = "popular" | "recent" | "mine" | "found" | "artist";
 type Song = { id: string; title: string };
@@ -21,24 +32,31 @@ type Props = {
   /** The song a tab went into, with what happened. */
   onUsed: (song: string, r: TabImported) => void;
   onError: (msg: string) => void;
+  /** Frees the player for a tab (the song in it is paused and let go). */
+  takePlayer: () => Promise<void>;
 };
 
-export function TabLibrary({ songs, onUsed, onError }: Props) {
-  const [tab, setTab] = useState<Tab>("popular");
-  const [home, setHome] = useState<TabHome | null>(null);
+export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
+  const [tab, setTab] = useKept<Tab>("tab", "popular");
+  const [home, setHome] = useKept<TabHome | null>("home", null);
   const [homeFailed, setHomeFailed] = useState<string | null>(null);
-  const [mine, setMine] = useState<LocalTab[]>([]);
-  const [query, setQuery] = useState("");
-  const [found, setFound] = useState<{ q: string; tabs: TabHit[]; artists: TabArtist[] } | null>(null);
+  const [mine, setMine] = useKept<LocalTab[]>("mine", []);
+  const [query, setQuery] = useKept("query", "");
+  const [found, setFound] = useKept<{ q: string; tabs: TabHit[]; artists: TabArtist[] } | null>("found", null);
   const [searching, setSearching] = useState(false);
-  const [artist, setArtist] = useState<{ a: TabArtist; tabs: TabHit[] | null } | null>(null);
-  const [picked, setPicked] = useState<TabHit | null>(null);
-  const [pickedMine, setPickedMine] = useState<string | null>(null);
-  const [details, setDetails] = useState<Record<string, TabDetails | "failed">>({});
+  const [artist, setArtist] = useKept<{ a: TabArtist; tabs: TabHit[] | null } | null>("artist", null);
+  const [picked, setPicked] = useKept<TabHit | null>("picked", null);
+  const [pickedMine, setPickedMine] = useKept<string | null>("pickedMine", null);
+  const [details, setDetails] = useKept<Record<string, TabDetails | "failed">>("details", {});
   const [busy, setBusy] = useState<string | null>(null);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useKept("filter", "");
   const [viewing, setViewing] = useState<{ tab: LocalTab; score: Score; track: number } | null>(null);
-  const [useOn, setUseOn] = useState<string>("");
+  /** The tab in the player: its bars as played. */
+  const [played, setPlayed] = useState<{ id: string; timeline: { bar: number; times: number[] }[]; tracks: string[] } | null>(null);
+  const [muted, setMuted] = useState<boolean[]>([]);
+  const [speed, setSpeedValue] = useState(1);
+  const transport = useTransport(!!played && !!viewing);
+  const [useOn, setUseOn] = useKept<string>("useOn", "");
 
   const loadMine = () => api.tablibList().then(setMine, (e) => onError(errorText(e)));
   useEffect(() => {
@@ -113,6 +131,17 @@ export function TabLibrary({ songs, onUsed, onError }: Props) {
       (score) => {
         setBusy(null);
         setViewing({ tab: lt, score, track: 0 });
+        setPlayed(null);
+        setSpeedValue(1);
+        takePlayer()
+          .then(() => api.tablibLoad(lt.id))
+          .then((l) => {
+            transport.reset(l.duration);
+            transport.setSpeed(1);
+            setMuted(l.tracks.map(() => false));
+            setPlayed({ id: lt.id, timeline: l.timeline, tracks: l.tracks });
+          })
+          .catch((e) => onError(errorText(e)));
       },
       (e) => {
         setBusy(null);
@@ -158,17 +187,90 @@ export function TabLibrary({ songs, onUsed, onError }: Props) {
     }, (e) => onError(errorText(e)));
   };
 
+  // space plays and pauses while a tab is open
+  useEffect(() => {
+    if (!viewing || !played) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.code !== "Space" || el.closest("input, select, textarea")) return;
+      e.preventDefault();
+      transport.toggle();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewing, played, transport.toggle]);
+
+  const close = () => {
+    if (transport.status.playing) transport.pause();
+    setViewing(null);
+  };
+
   if (viewing) {
+    const tl = played?.timeline;
+    const seekBar = (bar: number, tick: number) => {
+      const p = tl?.find((x) => x.bar === bar);
+      if (!p) return;
+      const mb = viewing.score.bars[bar];
+      const beat = tick / (3840 / mb.den);
+      const k = Math.min(p.times.length - 2, Math.floor(beat));
+      transport.seek(p.times[k] + (beat - k) * (p.times[k + 1] - p.times[k]));
+    };
+    const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+    const controls = (
+      <div className="tab-transport">
+        <button className="primary play" disabled={!played} onClick={() => transport.toggle()} aria-label={transport.status.playing ? t("Pause") : t("Play")}>
+          {!played ? "…" : transport.status.playing ? "❚❚" : "▶"}
+        </button>
+        <span className="tab-time">
+          {fmt(transport.position)} / {fmt(transport.status.duration)}
+        </span>
+        <select
+          value={speed}
+          aria-label={t("Speed")}
+          disabled={!played}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setSpeedValue(v);
+            transport.setSpeed(v);
+            api.tempoPitch(v, 0).catch(() => {});
+          }}
+        >
+          {[0.5, 0.6, 0.7, 0.8, 0.9, 1].map((v) => (
+            <option key={v} value={v}>
+              {Math.round(v * 100)}%
+            </option>
+          ))}
+        </select>
+        {played &&
+          played.tracks.length > 1 &&
+          played.tracks.map((name, i) => (
+            <label key={i} className="tab-mute" title={t("Hear this part")}>
+              <input
+                type="checkbox"
+                checked={!muted[i]}
+                onChange={() => {
+                  const m = muted.map((x, j) => (j === i ? !x : x));
+                  setMuted(m);
+                  api.setStem(i, 1, m[i], false).catch(() => {});
+                }}
+              />
+              {name || t("Track {n}", { n: i + 1 })}
+            </label>
+          ))}
+      </div>
+    );
     return (
       <ScorePage
         score={viewing.score}
         track={viewing.track}
         onTrack={(i) => setViewing((v) => (v ? { ...v, track: i } : v))}
-        position={-1}
-        playing={false}
+        position={played ? transport.position : -1}
+        playing={transport.status.playing}
         sel={null}
-        onSelect={() => {}}
-        onClose={() => setViewing(null)}
+        onSelect={(s) => seekBar(s.bar, s.tick)}
+        onClose={close}
+        timeline={tl}
+        extra={controls}
         closeLabel={t("Back to the tabs")}
         onPrint={() => api.printPage().catch((e) => onError(errorText(e)))}
       />

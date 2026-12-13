@@ -296,6 +296,55 @@ pub async fn tablib_use(app: tauri::AppHandle, id: String, song: String) -> CmdR
     .await
 }
 
+/// A bar as it plays: which bar, and its beat times (seconds), repeats written out.
+#[derive(serde::Serialize)]
+pub struct PlayedBar {
+    bar: usize,
+    times: Vec<f64>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabLoaded {
+    /// One player stem per track, in the score's order.
+    tracks: Vec<String>,
+    duration: f64,
+    timeline: Vec<PlayedBar>,
+}
+
+/// Puts one of the user's tabs into the player, each track played by the synth, at the tab's
+/// own tempo. The song that was in the player has to be loaded again afterwards.
+#[tauri::command]
+pub async fn tablib_load(app: tauri::AppHandle, id: String) -> CmdResult<TabLoaded> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let score = app.state::<TabLib>().score(&id)?;
+        ensure!(!score.tracks.is_empty(), "this tab has no guitar or bass parts to play");
+        let rate = 44_100u32;
+        let frames = (score::synth::length(&score) * rate as f64) as usize;
+        let inputs: Vec<playback::StemInput> = (0..score.tracks.len())
+            .map(|ti| {
+                let mono = score::synth::render_track(&score, ti, rate, frames);
+                playback::StemInput { name: format!("tab{ti}"), channels: [mono.clone(), mono], sample_rate: rate }
+            })
+            .collect();
+        *state.loaded.lock().unwrap() = None;
+        let duration = crate::with_player(&state, |p| {
+            p.pause();
+            p.set_loop(None);
+            p.set_count_in(None, 0);
+            p.set_speed(1.0);
+            p.set_pitch(0.0);
+            p.load(inputs)?;
+            Ok(p.duration_secs())
+        })
+        .map_err(anyhow::Error::msg)?;
+        let timeline = score.timeline().into_iter().map(|p| PlayedBar { bar: p.bar, times: p.times }).collect();
+        Ok(TabLoaded { tracks: score.tracks.iter().map(|t| t.name.clone()).collect(), duration, timeline })
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -165,6 +165,8 @@ export default function App() {
   // ---------- loading a song ----------
 
   const loadToken = useRef(0);
+  /** The tab library has the player: the song goes back in when the songs are shown again. */
+  const playerTaken = useRef(false);
   const loadTrack = useCallback(
     async (id: string) => {
       const token = ++loadToken.current;
@@ -206,6 +208,13 @@ export default function App() {
     if (selected) loadTrack(selected);
     else setLoaded(null);
   }, [selected, loadTrack]);
+  useEffect(() => {
+    if (mode === "songs" && playerTaken.current) {
+      playerTaken.current = false;
+      if (selected) loadTrack(selected);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   // ---------- beats, tempo and key ----------
 
@@ -947,6 +956,13 @@ export default function App() {
               );
             }}
             onError={setError}
+            takePlayer={async () => {
+              if (status.playing) await pause();
+              await saveNow();
+              playerTaken.current = true;
+              loadToken.current++;
+              setLoaded(null);
+            }}
           />
         ) : !track ? (
           <div className="empty">

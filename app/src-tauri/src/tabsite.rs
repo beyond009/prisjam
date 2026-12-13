@@ -85,6 +85,60 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<(Vec<u8>, Option<St
     Ok((body, disposition))
 }
 
+/// Where pages from the site are kept between runs (set once at start-up).
+static CACHE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_cache_dir(dir: std::path::PathBuf) {
+    let _ = CACHE.set(dir);
+}
+
+fn cache_file(url: &str) -> Option<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    CACHE.get().map(|d| d.join(format!("{:016x}.html", h.finish())))
+}
+
+/// A page of the site, from the cache when it is younger than `fresh`. An older copy is
+/// returned at once and fetched again in the background; with no copy, or none the network can
+/// replace when asked to, the page is fetched (and an old copy is the fallback when that fails).
+fn page(url: &str, limit: u64, fresh: Duration) -> Result<Vec<u8>> {
+    let file = cache_file(url);
+    let cached = file.as_ref().and_then(|f| {
+        let age = std::fs::metadata(f).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+        Some((std::fs::read(f).ok()?, age))
+    });
+    let fetch = {
+        let url = url.to_string();
+        let file = file.clone();
+        move || -> Result<Vec<u8>> {
+            let (body, _) = get(&agent(), &url, limit)?;
+            if let Some(f) = &file {
+                if let Some(d) = f.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let tmp = f.with_extension("part");
+                if std::fs::write(&tmp, &body).is_ok() {
+                    let _ = std::fs::rename(&tmp, f);
+                }
+            }
+            Ok(body)
+        }
+    };
+    match cached {
+        Some((body, age)) if age < fresh => Ok(body),
+        Some((body, _)) => {
+            std::thread::spawn(move || {
+                let _ = fetch();
+            });
+            Ok(body)
+        }
+        None => fetch(),
+    }
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
 /// Letters and digits only, lower case, single spaces: how the site's search wants it.
 fn plain(s: &str) -> String {
     s.chars()
@@ -262,9 +316,9 @@ fn valid_path(p: &str) -> bool {
             .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
-fn search_once(agent: &ureq::Agent, q: &str) -> Result<Vec<Hit>> {
+fn search_once(q: &str) -> Result<Vec<Hit>> {
     let enc: String = q.split(' ').collect::<Vec<_>>().join("+");
-    let (body, _) = get(agent, &format!("{BASE}/en/search?type=song&q={enc}"), 4 << 20)?;
+    let body = page(&format!("{BASE}/en/search?type=song&q={enc}"), 4 << 20, 24 * HOUR)?;
     Ok(parse_search(&String::from_utf8_lossy(&body)))
 }
 
@@ -272,7 +326,6 @@ fn search_once(agent: &ureq::Agent, q: &str) -> Result<Vec<Hit>> {
 /// matches song names only, so an artist given is used to put that artist's tabs first, and words
 /// are dropped from the front of a query that finds nothing (a leading artist name).
 pub fn search(query: &str) -> Result<Vec<Hit>> {
-    let agent = agent();
     let parts: Vec<String> = query.split(" - ").map(plain).filter(|s| !s.is_empty()).collect();
     ensure!(!parts.is_empty(), "type a song name to search for");
     let mut hits: Vec<Hit> = Vec::new();
@@ -288,7 +341,7 @@ pub fn search(query: &str) -> Result<Vec<Hit>> {
     for q in &tries {
         let mut words: Vec<&str> = q.split(' ').collect();
         loop {
-            let found = search_once(&agent, &words.join(" "))?;
+            let found = search_once(&words.join(" "))?;
             if !found.is_empty() || words.len() <= 1 {
                 add(found, &mut hits);
                 break;
@@ -310,7 +363,7 @@ pub fn search(query: &str) -> Result<Vec<Hit>> {
 }
 
 pub fn home() -> Result<Home> {
-    let (body, _) = get(&agent(), &format!("{BASE}/en/"), 4 << 20)?;
+    let body = page(&format!("{BASE}/en/"), 4 << 20, 3 * HOUR)?;
     Ok(parse_home(&String::from_utf8_lossy(&body)))
 }
 
@@ -332,7 +385,7 @@ pub fn artists(query: &str) -> Result<Vec<Artist>> {
     let all = match cached {
         Some(a) => a,
         None => {
-            let (body, _) = get(&agent(), &format!("{BASE}/en/artists/{letter}"), 8 << 20)?;
+            let body = page(&format!("{BASE}/en/artists/{letter}"), 8 << 20, 7 * 24 * HOUR)?;
             let a = parse_artists(&String::from_utf8_lossy(&body));
             LETTERS.lock().unwrap().get_or_insert_with(Default::default).insert(letter, a.clone());
             a
@@ -368,7 +421,7 @@ pub fn artist_tabs(path: &str) -> Result<Vec<Hit>> {
             && parts[3].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
         "not an artist on {SITE}"
     );
-    let (body, _) = get(&agent(), &format!("{BASE}{path}"), 8 << 20)?;
+    let body = page(&format!("{BASE}{path}"), 8 << 20, 24 * HOUR)?;
     let html = String::from_utf8_lossy(&body);
     let name = html
         .find("<h1>")
@@ -379,7 +432,7 @@ pub fn artist_tabs(path: &str) -> Result<Vec<Hit>> {
 
 pub fn details(path: &str) -> Result<Details> {
     ensure!(valid_path(path), "not a tab on {SITE}");
-    let (body, _) = get(&agent(), &format!("{BASE}{path}"), 4 << 20)?;
+    let body = page(&format!("{BASE}{path}"), 4 << 20, 24 * HOUR)?;
     Ok(parse_details(&String::from_utf8_lossy(&body)))
 }
 
