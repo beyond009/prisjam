@@ -146,7 +146,10 @@ export function useEditKeys(o: EditKeys) {
       }
       if (key === "/") {
         done();
-        return run({ op: "setDuration", at, dur: { ...b.dur, tuplet: b.dur.tuplet ? undefined : [3, 2] } });
+        // the whole group goes back to its plain beat; a plain beat splits in three
+        if (b.dur.tuplet) return run({ op: "untuplet", at });
+        if (!b.dur.dots) run({ op: "tuplet", at, n: 3 });
+        return;
       }
       if (key === ";") {
         done();
