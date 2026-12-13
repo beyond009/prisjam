@@ -6,6 +6,7 @@ mod library;
 mod midi;
 mod models;
 mod sounds;
+mod tabedit;
 mod tablib;
 mod tabs;
 mod tabsite;
@@ -1048,6 +1049,7 @@ pub fn run() {
             });
             app.manage(tabs::ScoreState::default());
             app.manage(tablib::TabLib::open(data.join("tabs")));
+            app.manage(tabedit::TabEditState::default());
             app.manage(sounds::Sounds::new(data.join("sounds")));
             tabsite::set_cache_dir(data.join("cache").join("tabsite"));
             tabsite::warm();
@@ -1107,6 +1109,12 @@ pub fn run() {
             tablib::tablib_use,
             tablib::tablib_load,
             tablib::tablib_voice,
+            tabedit::tabedit_get,
+            tabedit::tabedit_edit,
+            tabedit::tabedit_undo,
+            tabedit::tabedit_redo,
+            tabedit::tabedit_revert,
+            tabedit::tabedit_save_gp5,
             sounds::sounds_list,
             sounds::sounds_models,
             sounds::sounds_rigs,

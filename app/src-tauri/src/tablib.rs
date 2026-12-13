@@ -33,6 +33,9 @@ pub struct LocalTab {
     /// The tab's page on the site, from its root (for "already downloaded").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_path: Option<String>,
+    /// Changed by the user since it came (`tabedit`): filled in by `list`.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 fn now() -> u64 {
@@ -106,6 +109,9 @@ impl TabLib {
     pub fn list(&self) -> Vec<LocalTab> {
         let _g = self.lock.lock().unwrap();
         let mut v: Vec<LocalTab> = self.read_index().into_iter().filter(|t| self.dir.join(&t.file).is_file()).collect();
+        for t in v.iter_mut() {
+            t.edited = crate::tabedit::edited_path(self, &t.id).is_ok_and(|p| p.is_file());
+        }
         v.sort_by_key(|t| std::cmp::Reverse(t.added_at));
         v
     }
@@ -166,6 +172,7 @@ impl TabLib {
             added_at: now(),
             source,
             site_path: site_path.map(str::to_string),
+            edited: false,
         };
         index.push(tab.clone());
         self.write_index(&index)?;
@@ -177,6 +184,9 @@ impl TabLib {
         let mut index = self.read_index();
         if let Some(i) = index.iter().position(|t| t.id == id) {
             let t = index.remove(i);
+            if let Ok(p) = crate::tabedit::edited_path(self, &t.id) {
+                let _ = std::fs::remove_file(p);
+            }
             let _ = std::fs::remove_file(self.dir.join(&t.file));
             self.write_index(&index)?;
         }
@@ -187,8 +197,16 @@ impl TabLib {
         Ok(self.dir.join(self.get(id)?.file))
     }
 
-    /// The tab's score, with its source.
+    /// The tab's score, with its source: as the user changed it (`tabedit`), else as its file has it.
     pub fn score(&self, id: &str) -> Result<score::Score> {
+        match crate::tabedit::load_edited(self, id)? {
+            Some(s) => Ok(s),
+            None => self.original(id),
+        }
+    }
+
+    /// The tab's score as its file has it, with its source.
+    pub fn original(&self, id: &str) -> Result<score::Score> {
         let t = self.get(id)?;
         let bytes = std::fs::read(self.dir.join(&t.file)).with_context(|| format!("reading {}", t.file))?;
         let (mut s, _) = score::read(&bytes)?;
