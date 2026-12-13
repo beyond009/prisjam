@@ -81,7 +81,11 @@ export type TabDetails = { fileType: string; size: string; downloads: string; ra
 export type TabImported = { view: ScoreView; tracks: number; matched: number; cost: number };
 export type TabArtist = { name: string; path: string };
 /** How a part of a tab is played: the plucked-string synth, or a sound of a sound set. */
-export type Voice = { kind: "pluck" } | { kind: "font"; pack: string; bank: number; preset: number };
+export type Voice =
+  | { kind: "pluck" }
+  | { kind: "font"; pack: string; bank: number; preset: number }
+  /** A modelled instrument (strings, pickups, amp, cabinet); `tone` is the preset with its knobs moved. */
+  | { kind: "model"; preset: string; tone?: unknown };
 export type SoundPreset = { bank: number; preset: number; name: string };
 export type SoundPack = { id: string; builtin: boolean; presets: SoundPreset[] };
 export type SoundGroup = "drums" | "guitar" | "bass";

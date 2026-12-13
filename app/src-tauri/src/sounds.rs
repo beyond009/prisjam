@@ -40,6 +40,14 @@ pub enum Voice {
         bank: u16,
         preset: u8,
     },
+    /// A modelled instrument: strings, pickups, amp and cabinet worked out, no samples. `preset`
+    /// names one of `score::model::Model::presets`; `tone`, when set, is that preset with its
+    /// knobs moved.
+    Model {
+        preset: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<score::model::Model>,
+    },
 }
 
 /// A font that can play now, with its sounds.
@@ -397,17 +405,29 @@ pub fn render(
             Ok([mono.clone(), mono])
         }
         (Voice::Pluck, Part::Drums(_)) => render(sounds, score, part, &default_voice(score, part), rate, frames),
+        (Voice::Model { .. }, Part::Drums(_)) => render(sounds, score, part, &default_voice(score, part), rate, frames),
+        (Voice::Model { preset, tone }, Part::Track(ti)) => {
+            let model = match tone {
+                Some(m) => m.clone(),
+                None => score::model::Model::preset(preset)
+                    .unwrap_or_else(|| score::model::Model::for_track(&score.tracks[ti])),
+            };
+            Ok(louder(score::model::render_model(score, part, &model, None, rate, frames)))
+        }
         (Voice::Font { pack, bank, preset }, _) => {
             let font = sounds.font(pack)?;
             let p = Preset { bank: *bank, preset: *preset, name: String::new() };
-            let [mut l, mut r] = sound::render(score, part, &font, &p, rate, frames)?;
-            // the fonts play quieter than the stems; bring them up to sit beside them
-            for x in l.iter_mut().chain(r.iter_mut()) {
-                *x *= 1.6;
-            }
-            Ok([l, r])
+            Ok(louder(sound::render(score, part, &font, &p, rate, frames)?))
         }
     }
+}
+
+/// The fonts and the models play quieter than the stems; bring them up to sit beside them.
+fn louder([mut l, mut r]: [Vec<f32>; 2]) -> [Vec<f32>; 2] {
+    for x in l.iter_mut().chain(r.iter_mut()) {
+        *x *= 1.6;
+    }
+    [l, r]
 }
 
 /// A few seconds to hear a sound by: a rock beat and a fill for a kit, chords and a riff for a
@@ -629,6 +649,23 @@ mod tests {
             assert!(peak > 0.05, "{g:?}: {peak}");
             assert_eq!(wav(&[l, r], 22_050).len(), 44 + frames * 4);
         }
+    }
+
+    #[test]
+    fn modelled_voices_play_and_round_trip() {
+        let s = Sounds::new(PathBuf::from("/nonexistent"));
+        for (g, id) in [(Group::Guitar, "electric-crunch"), (Group::Bass, "bass-finger")] {
+            let (score, part) = demo(g);
+            let frames = (score::synth::length(&score) * 22_050.0) as usize;
+            let v = Voice::Model { preset: id.into(), tone: None };
+            let [l, _] = render(&s, &score, part, &v, 22_050, frames).unwrap();
+            let peak = l.iter().fold(0f32, |m, x| m.max(x.abs()));
+            assert!(peak > 0.05, "{id}: {peak}");
+        }
+        let json = r#"{"kind":"model","preset":"electric-lead"}"#;
+        let v: Voice = serde_json::from_str(json).unwrap();
+        assert_eq!(v, Voice::Model { preset: "electric-lead".into(), tone: None });
+        assert_eq!(serde_json::to_string(&v).unwrap(), json);
     }
 
     /// Lists the real library and downloads one kit from it (network).

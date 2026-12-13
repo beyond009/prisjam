@@ -47,9 +47,10 @@ type Props = {
 /** The sounds a guitar or bass part can use: General MIDI's guitars and basses. */
 const fretted = (p: { bank: number; preset: number }) => p.bank === 0 && p.preset >= 24 && p.preset <= 39;
 // pack ids hold "/", so the parts of a choice are kept apart by "|"
-const voiceKey = (v: Voice) => (v.kind === "pluck" ? "pluck" : `${v.pack}|${v.bank}|${v.preset}`);
+const voiceKey = (v: Voice) => (v.kind === "pluck" ? "pluck" : v.kind === "model" ? `model|${v.preset}` : `${v.pack}|${v.bank}|${v.preset}`);
 function keyVoice(k: string): Voice {
   if (k === "pluck") return { kind: "pluck" };
+  if (k.startsWith("model|")) return { kind: "model", preset: k.slice(6) };
   const [pack, bank, preset] = k.split("|");
   return { kind: "font", pack, bank: Number(bank), preset: Number(preset) };
 }
@@ -123,9 +124,18 @@ function SpeedChip({ speed, disabled, onChange }: { speed: number; disabled: boo
   );
 }
 
+/** The modelled instruments, by preset id (crates/score model.rs), for guitars and for basses. */
+const MODELS: { id: string; name: string; bass: boolean }[] = [
+  { id: "electric-clean", name: "Electric, clean", bass: false },
+  { id: "electric-crunch", name: "Electric, crunch", bass: false },
+  { id: "electric-lead", name: "Electric, lead", bass: false },
+  { id: "bass-finger", name: "Bass, fingers", bass: true },
+  { id: "bass-pick", name: "Bass, pick", bass: true },
+];
+
 /** How a part sounds: the synth, a built-in sound or a downloaded one; the last choice opens the
  * sound library. */
-function VoicePicker({ voice, drums, packs, onPick, onMore }: { voice: Voice; drums: boolean; packs: SoundPack[]; onPick: (v: Voice) => void; onMore: () => void }) {
+function VoicePicker({ voice, drums, bass, packs, onPick, onMore }: { voice: Voice; drums: boolean; bass: boolean; packs: SoundPack[]; onPick: (v: Voice) => void; onMore: () => void }) {
   const fits = (x: { bank: number; preset: number }) => (drums ? x.bank === 128 : fretted(x));
   const builtin = packs.filter((p) => p.builtin).flatMap((p) => p.presets.filter(fits).map((x) => ({ p, x })));
   const downloaded = packs.filter((p) => !p.builtin).flatMap((p) => p.presets.filter(fits).map((x) => ({ p, x })));
@@ -145,7 +155,16 @@ function VoicePicker({ voice, drums, packs, onPick, onMore }: { voice: Voice; dr
         else onPick(keyVoice(e.target.value));
       }}
     >
-      {!drums && <option value="pluck">{t("Plucked strings (synth)")}</option>}
+      {!drums && (
+        <optgroup label={t("Modelled (beta)")}>
+          {MODELS.filter((m) => m.bass === bass).map((m) => (
+            <option key={m.id} value={`model|${m.id}`}>
+              {t(m.name)}
+            </option>
+          ))}
+          <option value="pluck">{t("Plucked strings (synth)")}</option>
+        </optgroup>
+      )}
       <optgroup label={t("Built in")}>{builtin.map(opt)}</optgroup>
       {downloaded.length > 0 && <optgroup label={t("Downloaded")}>{downloaded.map(opt)}</optgroup>}
       <option value="more">{drums ? t("More drum kits…") : t("More sounds…")}</option>
@@ -443,6 +462,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
               <VoicePicker
                 voice={voices[i]}
                 drums={i >= viewing.score.tracks.length}
+                bass={viewing.score.tracks[i]?.instrument === "bass"}
                 packs={packs}
                 onMore={onManageSounds}
                 onPick={(v) => {
