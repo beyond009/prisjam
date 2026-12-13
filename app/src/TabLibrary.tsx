@@ -415,6 +415,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   };
 
   const view = (lt: LocalTab) => {
+    setRecent((r) => [lt.id, ...r.filter((x) => x !== lt.id)].slice(0, 12));
     setBusy(lt.id);
     api.tablibScore(lt.id).then(
       (score) => {
@@ -458,6 +459,21 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   };
 
   const [newTab, setNewTab] = useState(false);
+  /** Tabs opened lately, newest first (ids). */
+  const [recent, setRecentState] = useState<string[]>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem("prisjam.recentTabs") ?? "[]");
+      return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  const setRecent = (f: (r: string[]) => string[]) =>
+    setRecentState((r) => {
+      const next = f(r);
+      localStorage.setItem("prisjam.recentTabs", JSON.stringify(next));
+      return next;
+    });
   /** A tab just made blank: opened, and edited once it's open. */
   const editWhenOpen = useRef<string | null>(null);
   const createTab = (n: NewTab) => {
@@ -835,6 +851,65 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       </div>
     );
   }
+
+  /** The right side with nothing picked: tabs to go back to, and ways to add your own. */
+  const homePanel = (site: boolean) => {
+    const byId = new Map(mine.map((m) => [m.id, m]));
+    const opened = recent.map((id) => byId.get(id)).filter((m): m is LocalTab => !!m);
+    const added = [...mine].sort((a, b) => b.addedAt - a.addedAt).filter((m) => !opened.includes(m));
+    const list = [...opened, ...added].slice(0, 6);
+    const edited = mine.filter((m) => m.edited).length;
+    return (
+      <aside className="tablib-detail tablib-home">
+        {list.length > 0 ? (
+          <>
+            <h3>{opened.length ? t("Pick up where you left off") : t("Your latest tabs")}</h3>
+            <div className="tablib-home-list">
+              {list.map((m) => (
+                <button key={m.id} className="tablib-home-row" onClick={() => view(m)} disabled={busy === m.id} title={t("Open")}>
+                  <TabCover title={m.title} artist={m.artist} size="row" />
+                  <span className="tablib-main">
+                    <span className="tablib-song">{m.title}</span>
+                    <span className="tablib-artist">
+                      {m.artist || t("Unknown artist")}
+                      {m.edited && <span className="tag small">{t("Edited")}</span>}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            {site && mine.length > list.length && (
+              <button className="link" onClick={() => setTab("mine")}>
+                {t("All {n} of your tabs", { n: mine.length })}
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <h3>{t("Nothing picked yet")}</h3>
+            <p className="tablib-home-note">{site ? t("Pick a tab on the left to see where it's from and download it.") : t("Pick a tab to see its parts and open it.")}</p>
+          </>
+        )}
+        <div className="tablib-home-tip">
+          <p>
+            {site
+              ? t("Tabs you download are kept in My tabs, ready offline. You can edit them; the file stays as it was.")
+              : edited
+                ? t("{n} of your tabs have changes of yours; their files are untouched.", { n: edited })
+                : t("Open a tab and press Edit to change notes, rhythm and techniques.")}
+          </p>
+          <div className="tablib-actions">
+            <button onClick={() => setNewTab(true)}>
+              <PencilIcon /> {t("New tab")}
+            </button>
+            <button className="quiet" onClick={addFiles}>
+              <PlusIcon /> {t("Add from files…")}
+            </button>
+          </div>
+        </div>
+      </aside>
+    );
+  };
 
   const hits: TabHit[] =
     tab === "popular" ? (home?.popular ?? []) : tab === "recent" ? (home?.recent ?? []) : tab === "found" ? (found?.tabs ?? []) : tab === "artist" ? (artist?.tabs ?? []) : [];
@@ -1239,8 +1314,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
         {tab === "artists"
           ? null
           : tab === "mine"
-          ? mine.length > 0 && (mineDetail || <aside className="tablib-detail empty">{t("Pick a tab to see its parts and open it.")}</aside>)
-          : siteDetail || <aside className="tablib-detail empty">{t("Pick a tab to see where it's from and download it.")}</aside>}
+          ? mine.length > 0 && (mineDetail || homePanel(false))
+          : (picked && hits.some((h) => h.path === picked.path) ? siteDetail : null) || homePanel(true)}
       </div>
       <footer className="tablib-credit">
         {t("Tabs are shared by the users of")}{" "}

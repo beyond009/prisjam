@@ -6252,6 +6252,7 @@ button.tablib-by:hover {
   font-size: 11px;
   color: var(--faint);
   letter-spacing: 0.04em;
+}
 
 /* a narrow window: the song list is a drawer over the page, and the practice chips show
    their values and icons, their names left to the tooltip and screen readers */
@@ -6339,4 +6340,82 @@ button.tablib-by:hover {
 .sp-loop {
   fill: color-mix(in srgb, var(--loop) 11%, transparent);
   stroke: none;
+}
+/* the library's right side with nothing picked */
+.tablib-home {
+  gap: 12px;
+}
+.tablib-home h3 {
+  margin: 0;
+  font-size: var(--t-md, 15px);
+}
+.tablib-home-list {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+}
+.tablib-home-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  padding: 6px 8px;
+  text-align: left;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+}
+.tablib-home-row:hover:not(:disabled) {
+  background: var(--primary-soft);
+}
+.tablib-home-row .tablib-artist {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tag.small {
+  font-size: 10px;
+  padding: 0 5px;
+}
+.tablib-home-note {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.tablib-home-tip {
+  margin-top: auto;
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.tablib-detail.tablib-home {
+  align-items: stretch;
+}
+.tablib-detail.tablib-home .tablib-home-row {
+  width: 100%;
+  min-height: 52px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  justify-content: flex-start;
+}
+.tablib-detail.tablib-home .tablib-home-row:hover:not(:disabled) {
+  background: var(--primary-soft);
+}
+.tablib-detail.tablib-home .tablib-home-tip {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.tablib-detail.tablib-home .tablib-home-tip p {
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.tablib-detail.tablib-home > .link {
+  align-self: flex-start;
 }
