@@ -7,10 +7,13 @@
 //!   prisjam roformer INPUT OUT_DIR --model M.onnx [--device ...]  (any exported RoFormer)
 //!   prisjam chords INPUT|DIR [OUT.lab|OUT_DIR] [--model models/chords_lvc.onnx] [--device cpu|gpu]
 //!   prisjam notes INPUT|DIR OUT.json|OUT_DIR [--model models/basic_pitch.onnx] [--device cpu|gpu]
-//!                             [--as guitar [--no-power 1]] [--onset T] [--frame T] [--min-ms MS] [--tolerance N]
+//!                             [--as guitar [--no-restrike 1] [--no-power 1]] [--onset T] [--frame T] [--min-ms MS]
+//!                             [--tolerance N] [--post 1]
 //!                                      (notes with Basic Pitch, as JSON plus a .mid beside it; --as guitar:
-//!                                      the guitar's range, power chords completed, as the app does;
-//!                                      a folder in gives <name>.json + <name>.mid per file, as eval_notes.py reads)
+//!                                      the guitar's range, notes picked again split, power chords completed,
+//!                                      as the app does; --post 1 also writes the model's onset and note
+//!                                      outputs; a folder in gives <name>.json + <name>.mid per file, as
+//!                                      eval_notes.py reads)
 //!   prisjam tab INPUT OUT.gp5 [--as guitar|bass] [--beats MIX | --beats-json F] [--notes NOTES.json] [--json OUT]
 //!                             [--also PATH:guitar|bass,...] [--chords CHORDS.lab]
 //!                                      (tablature as a Guitar Pro 5 file: beats from MIX or INPUT, notes
@@ -172,6 +175,15 @@ fn main() -> Result<()> {
                 let mono = audio_io::resample(&audio_io::Audio { sample_rate: rate, channels: vec![m] }, sr)?.channels.remove(0);
                 let t = Instant::now();
                 let post = tr.posteriors(&mono)?;
+                // --post: also write the onset and note outputs (frames x 88, f32 little-endian)
+                // and the frame times (f64) next to OUT.json, for prototyping post-processing
+                if opts.contains_key("post") {
+                    let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+                    std::fs::write(json.with_extension("onset.f32"), bytes(&post.onset))?;
+                    std::fs::write(json.with_extension("note.f32"), bytes(&post.note))?;
+                    let times = analyze::notes::frame_times(post.frames, tr.meta());
+                    std::fs::write(json.with_extension("times.f64"), times.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+                }
                 let mut params = match opts.get("as").map(String::as_str) {
                     Some("guitar") => analyze::NoteParams::guitar(),
                     _ => analyze::NoteParams::default(),
@@ -190,8 +202,15 @@ fn main() -> Result<()> {
                     params.energy_tolerance = v.parse()?;
                 }
                 let mut notes = tr.notes(&post, &params);
-                if opts.get("as").is_some_and(|a| a == "guitar") && !opts.contains_key("no-power") {
-                    notes = analyze::notes::power_chords(notes, &mono, sr);
+                if opts.get("as").is_some_and(|a| a == "guitar") {
+                    // --no-restrike, --no-power: leave out a step of NoteTranscriber::guitar
+                    if !opts.contains_key("no-restrike") {
+                        let times = analyze::notes::frame_times(post.frames, tr.meta());
+                        notes = analyze::notes::restrikes(notes, &mono, sr, &post.onset, &times);
+                    }
+                    if !opts.contains_key("no-power") {
+                        notes = analyze::notes::power_chords(notes, &mono, sr);
+                    }
                 }
                 work_s += t.elapsed().as_secs_f64();
                 audio_s += mono.len() as f64 / sr as f64;
@@ -254,11 +273,7 @@ fn main() -> Result<()> {
                         let mono = analyze::mono_at(&a.into_stereo()?, rate, tr.meta().sample_rate)?;
                         // as note_settings in the app
                         match instrument {
-                            analyze::Instrument::Guitar => analyze::notes::power_chords(
-                                tr.transcribe(&mono, &analyze::NoteParams::guitar())?,
-                                &mono,
-                                tr.meta().sample_rate,
-                            ),
+                            analyze::Instrument::Guitar => tr.guitar(&mono, &analyze::NoteParams::guitar())?,
                             analyze::Instrument::Bass => analyze::notes::monophonic(
                                 tr.transcribe(&mono, &analyze::NoteParams::range(23, 67))?,
                                 0.05,
@@ -412,11 +427,7 @@ fn main() -> Result<()> {
                     let rate = a.sample_rate;
                     let mono = analyze::mono_at(&a.into_stereo()?, rate, tr.meta().sample_rate)?;
                     // as the app does for a guitar stem
-                    let n = analyze::notes::power_chords(
-                        tr.transcribe(&mono, &analyze::NoteParams::guitar())?,
-                        &mono,
-                        tr.meta().sample_rate,
-                    );
+                    let n = tr.guitar(&mono, &analyze::NoteParams::guitar())?;
                     std::fs::write(&notes_path, serde_json::to_vec(&n)?)?;
                     n
                 };

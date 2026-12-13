@@ -214,6 +214,167 @@ pub fn power_chords(mut notes: Vec<Note>, mono: &[f32], rate: u32) -> Vec<Note> 
     notes
 }
 
+/// Onset strength frames: hop and FFT size, at Basic Pitch's 22050 Hz 5.8 ms and 93 ms.
+const ATTACK_HOP: usize = 128;
+const ATTACK_FFT: usize = 2048;
+
+/// Onset strength of `mono` at `rate`, one value per `ATTACK_HOP` samples, as
+/// `librosa.onset.onset_strength(n_mels=128, lag=2, max_size=3)`: the mean over 128 mel bands
+/// (power in dB, floored 80 dB under the loudest) of each band's rise over two frames, measured
+/// from the loudest of it and its neighbours. Shifted, as librosa does, so a peak is at the attack.
+pub fn onset_strength(mono: &[f32], rate: u32) -> Vec<f32> {
+    use realfft::RealFftPlanner;
+    const BANDS: usize = 128;
+    const LAG: usize = 2;
+    let filters: Vec<(usize, Vec<f32>)> = crate::mel::mel_filters(rate, ATTACK_FFT, 0.0, rate as f64 / 2.0, BANDS)
+        .into_iter()
+        .map(|w| {
+            let first = w.iter().position(|&v| v > 0.0).unwrap_or(0);
+            let last = w.iter().rposition(|&v| v > 0.0).map_or(first, |i| i + 1);
+            (first, w[first..last].iter().map(|&v| v as f32).collect())
+        })
+        .collect();
+    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(ATTACK_FFT);
+    let (mut buf, mut spec, mut scratch) = (fft.make_input_vec(), fft.make_output_vec(), fft.make_scratch_vec());
+    let win: Vec<f32> = (0..ATTACK_FFT)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / ATTACK_FFT as f32).cos())
+        .collect();
+    // centred frames, zero padding (librosa's pad_mode="constant")
+    let mut x = vec![0f32; ATTACK_FFT / 2];
+    x.extend_from_slice(mono);
+    x.resize(x.len() + ATTACK_FFT / 2, 0.0);
+    let frames = 1 + (x.len() - ATTACK_FFT) / ATTACK_HOP;
+    let mut db = Vec::with_capacity(frames * BANDS);
+    let mut power = vec![0f32; ATTACK_FFT / 2 + 1];
+    for k in 0..frames {
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = x[k * ATTACK_HOP + i] * win[i];
+        }
+        fft.process_with_scratch(&mut buf, &mut spec, &mut scratch).expect("fft sizes");
+        for (p, z) in power.iter_mut().zip(&spec) {
+            *p = z.norm_sqr();
+        }
+        for (first, w) in &filters {
+            let v: f32 = w.iter().zip(&power[*first..]).map(|(a, b)| a * b).sum();
+            db.push(10.0 * v.max(1e-10).log10());
+        }
+    }
+    let floor = db.iter().fold(f32::MIN, |m, &v| m.max(v)) - 80.0;
+    db.iter_mut().for_each(|v| *v = v.max(floor));
+    // librosa pads LAG + FFT / (2 HOP) frames in front: frame j holds the rise into frame j - 8
+    let shift = ATTACK_FFT / (2 * ATTACK_HOP);
+    let mut env = vec![0f32; frames];
+    for (j, e) in env.iter_mut().enumerate().skip(LAG + shift) {
+        let (now, before) = (&db[(j - shift) * BANDS..][..BANDS], &db[(j - shift - LAG) * BANDS..][..BANDS]);
+        let rise: f32 = (0..BANDS)
+            .map(|b| {
+                let r = before[b.saturating_sub(1)].max(before[b]).max(before[(b + 1).min(BANDS - 1)]);
+                (now[b] - r).max(0.0)
+            })
+            .sum();
+        *e = rise / BANDS as f32;
+    }
+    env
+}
+
+/// An attack is a peak of the onset strength this many times its median over half a second.
+const ATTACK_OVER_MEDIAN: f32 = 3.0;
+
+/// Times of the attacks in an onset strength (`onset_strength`): local maxima (over -3..+2
+/// frames, at least 5 frames apart, as `librosa.util.peak_pick`) standing out from the music.
+fn attacks(env: &[f32], rate: u32) -> Vec<f64> {
+    let n = env.len();
+    let half = (0.5 * rate as f64 / ATTACK_HOP as f64) as usize / 2;
+    let mut win = Vec::with_capacity(2 * half + 1);
+    let mut out = Vec::new();
+    let mut last: Option<usize> = None;
+    for i in 0..n {
+        let lo = i.saturating_sub(3);
+        let hi = (i + 3).min(n);
+        if env[i] <= 0.0 || env[lo..hi].iter().any(|&v| v > env[i]) || last.is_some_and(|l| i <= l + 4) {
+            continue;
+        }
+        win.clear();
+        win.extend_from_slice(&env[i.saturating_sub(half)..(i + half).min(n)]);
+        let mid = win.len() / 2;
+        let median = *win.select_nth_unstable_by(mid, f32::total_cmp).1;
+        if env[i] > ATTACK_OVER_MEDIAN * (median + 1e-6) {
+            out.push(i as f64 * ATTACK_HOP as f64 / rate as f64);
+            last = Some(i);
+        }
+    }
+    out
+}
+
+/// Splits held notes where the string was picked again. Basic Pitch hears a note picked over and
+/// over at one pitch (palm-muted eighths, a strummed chord) as one long note when the onset output
+/// stays under its threshold. A note is cut at an attack of the guitar (`mono` at `rate`) that
+///  - is about as strong as the note's own attack (`AS_STRONG` of it at least),
+///  - has Basic Pitch's onset output for the note's pitch above `RESTRIKE_ONSET` (any attack at all
+///    cuts every note still ringing, wrong on clean guitar where notes ring into each other),
+///  - is not where another note starts (that attack is the other note's),
+///
+/// and leaves both parts at least 80 / 60 ms long. On published tabs of seven rock recordings note
+/// F went 28.8 -> 29.7; on GuitarSet onset F moved 67.9 -> 67.8 (comp) and 80.7 -> 80.4 (solo).
+/// A lower `RESTRIKE_ONSET` (0.3) gave 29.9 but 79.8 on the solos.
+/// `onset` is Basic Pitch's onset output (`Posteriors::onset`) at frame times `times`.
+pub fn restrikes(notes: Vec<Note>, mono: &[f32], rate: u32, onset: &[f32], times: &[f64]) -> Vec<Note> {
+    const RESTRIKE_ONSET: f32 = 0.4;
+    const GAP: f64 = 0.08;
+    const MIN_LEFT: f64 = 0.06;
+    const OTHER: f64 = 0.03;
+    const AS_STRONG: f32 = 0.7;
+    let env = onset_strength(mono, rate);
+    let cand = attacks(&env, rate);
+    // strongest onset strength within `w` s of `t`
+    let strength = |t: f64, w: f64| {
+        let f = |t: f64| (t.max(0.0) * rate as f64 / ATTACK_HOP as f64).round() as usize;
+        env.get(f(t - w)..(f(t + w) + 1).min(env.len())).map_or(0.0, |s| s.iter().fold(0f32, |m, &v| m.max(v)))
+    };
+    let mut starts: Vec<f64> = notes.iter().map(|n| n.start).collect();
+    starts.sort_by(f64::total_cmp);
+    let starts_near = |t: f64| {
+        let i = starts.partition_point(|&s| s < t - OTHER);
+        i < starts.len() && starts[i] <= t + OTHER
+    };
+    let mut out = Vec::with_capacity(notes.len());
+    for n in notes {
+        let bin = n.pitch as usize - MIDI_OFFSET as usize;
+        // the frame of Basic Pitch's strongest onset for the pitch near `t`, if strong enough: the
+        // cut goes there, in step with the other notes (librosa's peaks come ~25 ms after)
+        let picked = |t: f64| {
+            let i = times.partition_point(|&x| x < t);
+            (i.saturating_sub(3)..(i + 4).min(times.len()))
+                .map(|k| (onset[k * N_PITCHES + bin], k))
+                .filter(|&(o, _)| o >= RESTRIKE_ONSET)
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, k)| times[k])
+        };
+        let own = strength(n.start, 0.04);
+        let from = cand.partition_point(|&t| t <= n.start + GAP);
+        let mut cuts = vec![n.start];
+        for &t in cand[from..].iter().take_while(|&&t| t < n.end - MIN_LEFT) {
+            if t - cuts[cuts.len() - 1] < GAP || starts_near(t) || strength(t, 0.012) < AS_STRONG * own {
+                continue;
+            }
+            if let Some(at) = picked(t).filter(|&at| at - cuts[cuts.len() - 1] >= GAP && at < n.end - MIN_LEFT) {
+                cuts.push(at);
+            }
+        }
+        if cuts.len() == 1 {
+            out.push(n);
+            continue;
+        }
+        cuts.push(n.end);
+        for w in cuts.windows(2) {
+            // bends are per frame of the whole note
+            out.push(Note { start: w[0], end: w[1], bends: None, ..n.clone() });
+        }
+    }
+    out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    out
+}
+
 pub struct NoteTranscriber {
     meta: NoteMeta,
     session: Session,
@@ -290,6 +451,20 @@ impl NoteTranscriber {
     pub fn transcribe(&mut self, mono: &[f32], params: &NoteParams) -> Result<Vec<Note>> {
         let p = self.posteriors(mono)?;
         Ok(self.notes(&p, params))
+    }
+
+    /// Notes of a guitar (`params` normally `NoteParams::guitar()`): `transcribe`, then notes
+    /// picked again split (`restrikes`) and power chords completed (`power_chords`).
+    pub fn guitar(&mut self, mono: &[f32], params: &NoteParams) -> Result<Vec<Note>> {
+        let p = self.posteriors(mono)?;
+        Ok(self.guitar_notes(&p, mono, params))
+    }
+
+    /// `guitar` from the model outputs already computed for `mono`.
+    pub fn guitar_notes(&self, p: &Posteriors, mono: &[f32], params: &NoteParams) -> Vec<Note> {
+        let rate = self.meta.sample_rate;
+        let notes = restrikes(self.notes(p, params), mono, rate, &p.onset, &frame_times(p.frames, &self.meta));
+        power_chords(notes, mono, rate)
     }
 
     /// `note_creation.model_output_to_notes` without the MIDI file: notes sorted by start time.
@@ -636,6 +811,56 @@ mod tests {
             pitches(power_chords(vec![n(45), n(52), n(57)], &distorted(&[45, 52], rate, 0.6), rate)),
             [45, 52, 57]
         );
+    }
+
+    #[test]
+    fn restrikes_split_a_note_picked_again() {
+        let rate = 22050;
+        // E2 picked every 250 ms from 0.25 s, each pick dying away (palm muted), through distortion,
+        // over a little noise. The held note starts at the second pick: the first, out of silence,
+        // is a stronger attack than any other.
+        let picks: Vec<f64> = (0..9).map(|i| 0.25 + 0.25 * i as f64).collect();
+        let tone = distorted(&[40], rate, 3.0);
+        let mut seed = 1u32;
+        let mono: Vec<f32> = tone
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let t = i as f64 / rate as f64;
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = 0.02 * (seed >> 8) as f32 / (1 << 24) as f32 - 0.01;
+                // each pick starts the string afresh, so all attacks are alike
+                noise
+                    + picks.iter().rev().find(|&&p| p <= t).map_or(0.0, |&p| {
+                        let since = t - p;
+                        tone[(since * rate as f64) as usize] * (-since / 0.06).exp() as f32
+                    })
+            })
+            .collect();
+        // Basic Pitch heard one note; its onset output for E2 has a bump at each pick (`bump`)
+        let fps = 86.13;
+        let times: Vec<f64> = (0..(3.0 * fps) as usize).map(|i| i as f64 / fps).collect();
+        let onset_at = |bump: f32| {
+            let mut o = vec![0f32; times.len() * N_PITCHES];
+            for &p in &picks {
+                o[(p * fps).round() as usize * N_PITCHES + 40 - 21] = bump;
+            }
+            o
+        };
+        let held = |pitch: u8| Note { start: 0.5, end: 2.45, pitch, amplitude: 0.5, bends: None };
+        let starts = |v: Vec<Note>| v.iter().filter(|n| n.pitch == 40).map(|n| n.start).collect::<Vec<_>>();
+
+        let got = starts(restrikes(vec![held(40)], &mono, rate, &onset_at(0.4), &times));
+        assert_eq!(got.len(), picks.len() - 1, "{got:?}");
+        for (g, p) in got.iter().zip(&picks[1..]) {
+            assert!((g - p).abs() < 0.012, "{got:?}");
+        }
+        // no sign of E2 itself being picked: the attacks are another string's
+        assert_eq!(starts(restrikes(vec![held(40)], &mono, rate, &onset_at(0.1), &times)), [0.5]);
+        // where another note starts, the attack is that note's
+        let other = Note { start: 1.0, end: 1.2, pitch: 47, amplitude: 0.5, bends: None };
+        let got = starts(restrikes(vec![held(40), other], &mono, rate, &onset_at(0.4), &times));
+        assert!(got.len() == picks.len() - 2 && !got.iter().any(|&t| (t - 1.0).abs() < 0.03), "{got:?}");
     }
 
     #[test]

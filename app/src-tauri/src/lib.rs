@@ -418,7 +418,7 @@ fn chords_set(state: State<'_, AppState>, id: String, spans: Vec<analyze::ChordS
 
 const NOTE_MODEL: &str = "basic_pitch";
 /// Saved notes made with other settings are redone: bump when `note_settings` changes.
-const NOTES_VERSION: &str = "basic_pitch/3";
+const NOTES_VERSION: &str = "basic_pitch/4";
 
 /// How a stem's notes are tidied after transcribing.
 #[derive(Clone, Copy, PartialEq)]
@@ -481,12 +481,11 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
             let (params, line) = note_settings(&stem).unwrap();
             let audio = state.library.read_stem(&id, &stem)?;
             let mono = analyze::mono_at(&audio, separate::SAMPLE_RATE, tr.meta().sample_rate)?;
-            let mut notes = tr.transcribe(&mono, &params)?;
-            match line {
-                Line::Mono => notes = analyze::notes::monophonic(notes, 0.05),
-                Line::Guitar => notes = analyze::notes::power_chords(notes, &mono, tr.meta().sample_rate),
-                Line::Free => {}
-            }
+            let mut notes = match line {
+                Line::Mono => analyze::notes::monophonic(tr.transcribe(&mono, &params)?, 0.05),
+                Line::Guitar => tr.guitar(&mono, &params)?,
+                Line::Free => tr.transcribe(&mono, &params)?,
+            };
             for n in &mut notes {
                 n.bends = None; // not drawn; keeps notes.json small
             }
