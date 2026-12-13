@@ -732,8 +732,24 @@ pub fn latin1(s: &str, max: usize) -> Vec<u8> {
 
 /// MIDI channel (0-based) of track `i`, skipping the drum channel; its effect channel is the next one.
 fn channel(i: usize) -> usize {
+    // two channels a track (the second for effects), never the drum channel
     let c = 2 * i;
-    if c >= 9 { c + 2 } else { c }
+    if c + 1 >= 9 { c + 2 } else { c }
+}
+
+/// The drum channel (10th, counted from 0).
+const DRUM_CHANNEL: usize = 9;
+
+/// A drum beat as GP5 keeps it: each note on its own "string" 1..=6 (at most six a beat), the
+/// fret being the percussion key.
+fn drum_beat_out(b: &Beat) -> Beat {
+    let mut out = b.clone();
+    out.notes.truncate(6);
+    for (k, n) in out.notes.iter_mut().enumerate() {
+        n.string = k as u8 + 1;
+        n.tie = false;
+    }
+    out
 }
 
 /// GP's note value byte: -2 whole ... 4 sixty-fourth.
@@ -786,6 +802,7 @@ pub fn write(score: &Score) -> Vec<u8> {
         let track = score.tracks.iter().enumerate().find(|(i, _)| c == channel(*i) || c == channel(*i) + 1);
         let program = match track {
             Some((_, t)) => t.program as i32,
+            None if c == DRUM_CHANNEL && !score.drums.is_empty() => 0,
             None if c % 16 == 9 => -1,
             None => 25,
         };
@@ -801,7 +818,9 @@ pub fn write(score: &Score) -> Vec<u8> {
     }
     w.i32(0); // master reverb
     w.i32(score.bars.len() as i32);
-    w.i32(score.tracks.len() as i32);
+    // the fretted tracks, then the drums
+    let all: Vec<&Track> = score.tracks.iter().chain(&score.drums).collect();
+    w.i32(all.len() as i32);
 
     // bar headers
     let mut previous: Option<&MasterBar> = None;
@@ -871,18 +890,28 @@ pub fn write(score: &Score) -> Vec<u8> {
         previous = Some(b);
     }
 
-    for (i, t) in score.tracks.iter().enumerate() {
+    for (i, t) in all.iter().enumerate() {
+        let drums = t.instrument == Instrument::Drums;
         w.zeros(1);
-        w.u8(0x08); // visible
+        w.u8(if drums { 0x09 } else { 0x08 }); // visible, drum track
         w.byte_size_string(&t.name, 40);
-        w.i32(t.strings.len() as i32);
-        for s in 0..7 {
-            w.i32(t.strings.get(s).copied().unwrap_or(0) as i32);
+        if drums {
+            // six "strings" tuned to nothing; the frets are the percussion keys
+            w.i32(6);
+            for _ in 0..7 {
+                w.i32(0);
+            }
+        } else {
+            w.i32(t.strings.len() as i32);
+            for s in 0..7 {
+                w.i32(t.strings.get(s).copied().unwrap_or(0) as i32);
+            }
         }
         w.i32(1); // port
-        w.i32(channel(i) as i32 + 1);
-        w.i32(channel(i) as i32 + 2);
-        w.i32(t.frets as i32);
+        let ch = if drums { DRUM_CHANNEL } else { channel(i) };
+        w.i32(ch as i32 + 1);
+        w.i32(if drums { ch } else { ch + 1 } as i32 + 1);
+        w.i32(if drums { 99 } else { t.frets as i32 });
         w.i32(t.capo as i32);
         let color = match t.instrument {
             Instrument::Guitar => [214, 140, 69],
@@ -895,7 +924,7 @@ pub fn write(score: &Score) -> Vec<u8> {
         w.u8(0); // auto accentuation
         w.u8(0); // bank
         w.u8(0); // humanize
-        let transpose = if t.strings.last().is_some_and(|&p| p < 35) { 12 } else { 0 };
+        let transpose = if !drums && t.strings.last().is_some_and(|&p| p < 35) { 12 } else { 0 };
         w.i32(transpose);
         w.i32(transpose);
         w.i32(100);
@@ -910,7 +939,8 @@ pub fn write(score: &Score) -> Vec<u8> {
     w.zeros(2);
 
     for (m, bar) in score.bars.iter().enumerate() {
-        for (ti, t) in score.tracks.iter().enumerate() {
+        for (ti, t) in all.iter().enumerate() {
+            let drums = t.instrument == Instrument::Drums;
             let empty = Bar::default();
             let beats = &t.bars.get(m).unwrap_or(&empty).beats;
             if beats.is_empty() {
@@ -921,7 +951,11 @@ pub fn write(score: &Score) -> Vec<u8> {
                 w.i32(beats.len() as i32);
                 for (bi, b) in beats.iter().enumerate() {
                     let tempo = if ti == 0 && bi == 0 { bar.tempo } else { None };
-                    write_beat(&mut w, b, tempo);
+                    if drums {
+                        write_beat(&mut w, &drum_beat_out(b), tempo);
+                    } else {
+                        write_beat(&mut w, b, tempo);
+                    }
                 }
             }
             // second voice: one empty beat
@@ -1186,5 +1220,37 @@ mod tests {
             assert_eq!(a, b, "bar {}", m + 1);
         }
         assert_eq!(back, want);
+    }
+
+    #[test]
+    fn drums_are_written_and_read_back() {
+        let mut s = sample();
+        let hit = |keys: &[u8]| Beat {
+            dur: Duration::plain(4),
+            // the reader's strings say nothing for drums; the writer renumbers them
+            notes: keys.iter().map(|&k| Note::new(7, k)).collect(),
+            text: None,
+        };
+        let groove = Bar { beats: vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])] };
+        s.drums.push(Track {
+            name: "Drums".into(),
+            instrument: Instrument::Drums,
+            stem: None,
+            strings: vec![],
+            frets: 0,
+            capo: 0,
+            program: 0,
+            bars: vec![groove.clone(), groove.clone(), Bar::default(), Bar::default()],
+        });
+        let (back, _) = read(&write(&s)).unwrap();
+        assert_eq!(back.tracks, read(&write(&sample())).unwrap().0.tracks, "the fretted tracks don't change");
+        assert_eq!(back.drums.len(), 1);
+        let d = &back.drums[0];
+        assert_eq!(d.name, "Drums");
+        let keys =
+            |b: &Bar| b.beats.iter().map(|x| x.notes.iter().map(|n| n.fret).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(keys(&d.bars[0]), keys(&groove));
+        assert_eq!(keys(&d.bars[1]), keys(&groove));
+        assert!(d.bars[2].beats.iter().all(|b| b.notes.is_empty()));
     }
 }

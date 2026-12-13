@@ -580,8 +580,8 @@ struct Mark {
 }
 
 /// Writes the score's tracks of these stems (as edited, or made from the notes) as one Guitar
-/// Pro 5 file, guitars before bass (the first track has the chord names over it), with the
-/// sections as markers.
+/// Pro 5 file, guitars before bass (the first track has the chord names over it), then the drum
+/// parts of a tab laid onto the song, with the sections as markers.
 #[tauri::command]
 fn notes_export_gp5(
     state: State<'_, AppState>,
@@ -595,7 +595,8 @@ fn notes_export_gp5(
     let run = || -> Result<()> {
         let mut score = tabs::for_export(&state, &scores, &id, sections, chords)?;
         score.tracks.retain(|t| t.stem.as_ref().is_some_and(|s| stems.contains(s)));
-        anyhow::ensure!(!score.tracks.is_empty(), "no guitar or bass notes to write");
+        // a tab's drum parts go along with the chosen tracks
+        anyhow::ensure!(!score.tracks.is_empty() || !score.drums.is_empty(), "no guitar or bass notes to write");
         std::fs::write(&path, score::gp::write(&score))?;
         Ok(())
     };
