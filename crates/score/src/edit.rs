@@ -163,6 +163,80 @@ pub enum Edit {
         at: Cursor,
         clip: Clip,
     },
+    /// The bend of a note, as points over its length (`None`: unbent). Points are kept in order,
+    /// 0 .. 1 along the note, 0 .. 4 semitones (a pre-bend starts above 0, a release comes down).
+    SetBend {
+        at: Cursor,
+        bend: Option<Bend>,
+    },
+    /// Makes a beat `n` notes in its time (3: a triplet, 5, 6 ...): the first keeps the beat's
+    /// notes, the others are rests to fill in. Setting a beat's duration plainly undoes it.
+    Tuplet {
+        at: Cursor,
+        n: u8,
+    },
+    /// The repeat signs on a bar: a repeat starts here, it closes here to be played `close`
+    /// times (0: no repeat; 2: twice), and on which passes the bar is played (an alternate
+    /// ending: bit 0 = the first time; 0: every time). Not in a score tied to a recording.
+    SetRepeat {
+        bar: usize,
+        open: bool,
+        close: u8,
+        alternate: u8,
+    },
+    /// A section's name from this bar on ("Verse", "Chorus"); `None` takes it away.
+    SetSection {
+        bar: usize,
+        name: Option<String>,
+    },
+    /// A new fretted track at the end, its bars rests: `strings` its open strings' MIDI pitches,
+    /// highest first (4 to 8 of them).
+    AddTrack {
+        name: String,
+        instrument: Instrument,
+        strings: Vec<u8>,
+    },
+    /// A fretted track taken out (a score keeps at least one).
+    RemoveTrack {
+        track: usize,
+    },
+    RenameTrack {
+        track: usize,
+        name: String,
+    },
+}
+
+/// A new score to write in: `bars` empty bars of `num`/`den` at `tempo`, one track in standard
+/// tuning (six-string guitar, or four-string bass).
+pub fn blank(
+    title: &str,
+    artist: &str,
+    instrument: Instrument,
+    tempo: f32,
+    num: u8,
+    den: u8,
+    bars: usize,
+) -> Result<Score> {
+    let mut score = Score {
+        title: title.trim().to_string(),
+        artist: artist.trim().to_string(),
+        tempo: 120.0,
+        bars: vec![MasterBar::new(4, 4)],
+        tracks: Vec::new(),
+        drums: Vec::new(),
+        source: None,
+    };
+    let (name, strings) = match instrument {
+        Instrument::Bass => ("Bass", vec![43, 38, 33, 28]),
+        _ => ("Guitar", vec![64, 59, 55, 50, 45, 40]),
+    };
+    apply(&mut score, &Edit::AddTrack { name: name.into(), instrument, strings })?;
+    apply(&mut score, &Edit::SetTempo { bar: 0, tempo: Some(tempo) })?;
+    apply(&mut score, &Edit::SetTimeSignature { bar: 0, num, den })?;
+    if bars > 1 {
+        apply(&mut score, &Edit::InsertBars { at: 1, count: bars - 1 })?;
+    }
+    Ok(score)
 }
 
 /// A stretch of one track: from a beat of a bar to a beat of a bar, both included.
@@ -269,14 +343,19 @@ impl Edit {
             | Edit::MoveString { at, .. }
             | Edit::Toggle { at, .. }
             | Edit::SetText { at, .. } => Some(*at),
-            Edit::Paste { at, .. } => Some(*at),
+            Edit::Paste { at, .. } | Edit::SetBend { at, .. } | Edit::Tuplet { at, .. } => Some(*at),
             Edit::SetTuning { .. }
             | Edit::InsertBars { .. }
             | Edit::DeleteBars { .. }
             | Edit::SetTimeSignature { .. }
             | Edit::SetTempo { .. }
             | Edit::ClearRange { .. }
-            | Edit::Transpose { .. } => None,
+            | Edit::Transpose { .. }
+            | Edit::SetRepeat { .. }
+            | Edit::SetSection { .. }
+            | Edit::AddTrack { .. }
+            | Edit::RemoveTrack { .. }
+            | Edit::RenameTrack { .. } => None,
         }
     }
 }
@@ -624,6 +703,92 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                 .collect();
             write_over(score, c.track, c.bar, start, &beats);
             at = Some(Cursor { beat: c.beat.min(score.tracks[c.track].bars[c.bar].beats.len() - 1), ..*c });
+        }
+        Edit::SetBend { at, bend } => {
+            let beat = beat_mut(score, at)?;
+            let n = beat
+                .notes
+                .iter_mut()
+                .find(|n| n.string == at.string)
+                .ok_or_else(|| said("There's no note on this string here.", &[]))?;
+            n.bend = match bend {
+                None => None,
+                Some(b) => {
+                    let mut points: Vec<BendPoint> = b
+                        .points
+                        .iter()
+                        .filter(|p| p.at.is_finite() && p.semitones.is_finite())
+                        .map(|p| BendPoint { at: p.at.clamp(0.0, 1.0), semitones: p.semitones.clamp(0.0, 4.0) })
+                        .collect();
+                    points.sort_by(|a, b| a.at.total_cmp(&b.at));
+                    check(points.len() >= 2, "A bend needs at least two points.", &[])?;
+                    // all at 0 is no bend
+                    points.iter().any(|p| p.semitones > 0.0).then_some(Bend { points })
+                }
+            };
+        }
+        Edit::Tuplet { at, n } => {
+            let beat = beat_mut(score, at)?.clone();
+            let d = beat.dur;
+            check(
+                d.dots == 0 && d.tuplet.is_none(),
+                "Only a plain note value (no dot, not already a tuplet) can be split into a tuplet.",
+                &[],
+            )?;
+            check((3..=13).contains(n) && !n.is_power_of_two(), "A tuplet has 3, 5, 6, 7, 9 to 13 notes.", &[])?;
+            // n in the time of the power of two below it: a triplet is 3 in the time of 2
+            let m = 1u8 << (7 - n.leading_zeros());
+            let value = d.value as u32 * m as u32;
+            let each = Duration { value: value.min(255) as u8, dots: 0, tuplet: Some([*n, m]) };
+            check(
+                value <= 64 && each.ticks() * *n as u32 == d.ticks(),
+                "This beat can't be divided into {n} equal notes.",
+                &[("n", n.to_string())],
+            )?;
+            let mut parts = vec![Beat { dur: each, ..beat.clone() }];
+            parts.extend((1..*n).map(|_| Beat::rest(each)));
+            track_mut(score, at)?.bars[at.bar].beats.splice(at.beat..at.beat + 1, parts);
+        }
+        Edit::SetRepeat { bar, open, close, alternate } => {
+            untied(score)?;
+            let b = score.bars.get_mut(*bar).with_context(|| format!("no bar {bar}"))?;
+            check(*close == 0 || (2..=8).contains(close), "A repeat is played 2 to 8 times.", &[])?;
+            b.repeat_open = *open;
+            b.repeat_close = *close;
+            b.alternate = *alternate;
+        }
+        Edit::SetSection { bar, name } => {
+            let b = score.bars.get_mut(*bar).with_context(|| format!("no bar {bar}"))?;
+            b.section = name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        }
+        Edit::AddTrack { name, instrument, strings } => {
+            check(*instrument != Instrument::Drums, "Only guitar and bass tracks can be added here.", &[])?;
+            check((4..=8).contains(&strings.len()), "A track has 4 to 8 strings.", &[])?;
+            check(strings.iter().all(|p| (16..=88).contains(p)), "A string's pitch is out of range.", &[])?;
+            let bars = score.bars.iter().map(|b| Bar { beats: beats_of(b.ticks(), &[], None) }).collect();
+            let name = name.trim();
+            score.tracks.push(Track {
+                name: if name.is_empty() { format!("Track {}", score.tracks.len() + 1) } else { name.to_string() },
+                instrument: *instrument,
+                stem: None,
+                strings: strings.clone(),
+                frets: if *instrument == Instrument::Bass { 20 } else { 24 },
+                capo: 0,
+                program: if *instrument == Instrument::Bass { 33 } else { 27 },
+                bars,
+            });
+            at = Some(Cursor { track: score.tracks.len() - 1, bar: 0, beat: 0, string: 1 });
+        }
+        Edit::RemoveTrack { track } => {
+            ensure!(*track < score.tracks.len(), "no track {track}");
+            check(score.tracks.len() > 1, "A score keeps at least one guitar or bass track.", &[])?;
+            score.tracks.remove(*track);
+        }
+        Edit::RenameTrack { track, name } => {
+            let t = score.tracks.get_mut(*track).with_context(|| format!("no track {track}"))?;
+            let name = name.trim();
+            check(!name.is_empty(), "A track needs a name.", &[])?;
+            t.name = name.to_string();
         }
     }
     Ok(at)
@@ -1041,6 +1206,81 @@ mod tests {
         apply(&mut s, &Edit::ClearRange { range: range((0, 0), (1, 0)) }).unwrap();
         assert!(frets(&s, 0).iter().all(|b| b.1.is_empty()) && frets(&s, 1)[0].1.is_empty());
         lengths_hold(&s);
+    }
+
+    #[test]
+    fn bends_and_tuplets() {
+        let mut s = score(vec![q(5), q(7), q(0), Beat { dur: Duration::dotted(4), notes: vec![], text: None }]);
+        s.tracks[0].bars[0].beats.truncate(3);
+        s.tracks[0].bars[0].beats.push(q(0));
+        let p = |at: f32, semitones: f32| BendPoint { at, semitones };
+        // a bend and release, given out of order and too far: sorted and held to 4 semitones
+        let bend = Bend { points: vec![p(1.0, 0.0), p(0.0, 0.0), p(0.5, 9.0)] };
+        apply(&mut s, &Edit::SetBend { at: at(0, 1), bend: Some(bend) }).unwrap();
+        let b = s.tracks[0].bars[0].beats[0].notes[0].bend.clone().unwrap();
+        assert_eq!(b.points, vec![p(0.0, 0.0), p(0.5, 4.0), p(1.0, 0.0)]);
+        apply(&mut s, &Edit::SetBend { at: at(0, 1), bend: None }).unwrap();
+        assert!(s.tracks[0].bars[0].beats[0].notes[0].bend.is_none());
+        assert!(apply(&mut s, &Edit::SetBend { at: at(0, 3), bend: Some(Bend::up(1.0)) }).is_err());
+
+        // a quarter as a triplet of eighths, as a quintuplet of sixteenths
+        apply(&mut s, &Edit::Tuplet { at: at(1, 1), n: 3 }).unwrap();
+        let bar = &s.tracks[0].bars[0];
+        assert_eq!(bar.beats[1].dur, Duration::triplet(8));
+        assert_eq!((bar.beats.len(), bar.beats[1].notes.len(), bar.beats[2].notes.len()), (6, 1, 0));
+        assert_eq!(bar.ticks(), 3840);
+        apply(&mut s, &Edit::Tuplet { at: at(4, 1), n: 5 }).unwrap();
+        assert_eq!(s.tracks[0].bars[0].beats[4].dur, Duration { value: 16, dots: 0, tuplet: Some([5, 4]) });
+        assert_eq!(s.tracks[0].bars[0].ticks(), 3840);
+        // not evenly, not twice, not a power of two
+        assert!(apply(&mut s, &Edit::Tuplet { at: at(0, 1), n: 7 }).is_err());
+        assert!(apply(&mut s, &Edit::Tuplet { at: at(1, 1), n: 3 }).is_err());
+        assert!(apply(&mut s, &Edit::Tuplet { at: at(0, 1), n: 4 }).is_err());
+        // what a Guitar Pro file keeps of them
+        let back = crate::gp::read(&crate::gp::write(&s)).unwrap().0;
+        assert_eq!(back.tracks[0].bars[0].beats[1].dur, Duration::triplet(8));
+        assert_eq!(back.tracks[0].bars[0].beats[4].dur.tuplet, Some([5, 4]));
+    }
+
+    #[test]
+    fn repeats_sections_and_tracks() {
+        let mut s = bars(4, |i| vec![q(i as u8); 4]);
+        apply(&mut s, &Edit::SetRepeat { bar: 1, open: true, close: 0, alternate: 0 }).unwrap();
+        apply(&mut s, &Edit::SetRepeat { bar: 2, open: false, close: 2, alternate: 1 }).unwrap();
+        apply(&mut s, &Edit::SetRepeat { bar: 3, open: false, close: 0, alternate: 2 }).unwrap();
+        // the first ending the first time, the second the second
+        assert_eq!(s.play_order(), vec![0, 1, 2, 1, 3]);
+        assert!(apply(&mut s, &Edit::SetRepeat { bar: 2, open: false, close: 9, alternate: 0 }).is_err());
+        apply(&mut s, &Edit::SetSection { bar: 1, name: Some(" Chorus ".into()) }).unwrap();
+        assert_eq!(s.bars[1].section.as_deref(), Some("Chorus"));
+        apply(&mut s, &Edit::SetSection { bar: 1, name: Some("".into()) }).unwrap();
+        assert_eq!(s.bars[1].section, None);
+
+        let c = apply(
+            &mut s,
+            &Edit::AddTrack { name: "Bass".into(), instrument: Instrument::Bass, strings: vec![43, 38, 33, 28] },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(c.track, 1);
+        lengths_hold(&s);
+        assert!(s.tracks[1].bars.iter().all(|b| b.beats.iter().all(|b| b.is_rest())));
+        apply(&mut s, &Edit::SetFret { at: Cursor { track: 1, bar: 2, beat: 0, string: 4 }, fret: 3 }).unwrap();
+        apply(&mut s, &Edit::RenameTrack { track: 1, name: "Bass 1".into() }).unwrap();
+        apply(&mut s, &Edit::RemoveTrack { track: 0 }).unwrap();
+        assert_eq!(s.tracks[0].name, "Bass 1");
+        assert!(apply(&mut s, &Edit::RemoveTrack { track: 0 }).is_err());
+        assert!(apply(
+            &mut s,
+            &Edit::AddTrack { name: "x".into(), instrument: Instrument::Guitar, strings: vec![64, 59] }
+        )
+        .is_err());
+
+        let b = blank(" New song ", "", Instrument::Guitar, 96.0, 3, 4, 16).unwrap();
+        assert_eq!((b.title.as_str(), b.tempo, b.bars.len(), b.bars[15].num), ("New song", 96.0, 16, 3));
+        lengths_hold(&b);
+        let back = crate::gp::read(&crate::gp::write(&b)).unwrap().0;
+        assert_eq!((back.bars.len(), back.tracks.len(), back.tempo), (16, 1, 96.0));
     }
 
     #[test]

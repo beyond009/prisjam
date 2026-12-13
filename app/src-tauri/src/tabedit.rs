@@ -155,6 +155,29 @@ pub fn tabedit_revert(lib: State<'_, TabLib>, edits: State<'_, TabEditState>, id
     run().map_err(err)
 }
 
+/// A new, empty tab in the user's tabs, to write in: `bars` bars of `num`/`den` at `tempo`, one
+/// guitar (or bass, `bass`) track in standard tuning.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn tabedit_new(
+    lib: State<'_, TabLib>,
+    title: String,
+    artist: String,
+    bass: bool,
+    tempo: f32,
+    num: u8,
+    den: u8,
+    bars: usize,
+) -> CmdResult<crate::tablib::LocalTab> {
+    let run = || -> Result<crate::tablib::LocalTab> {
+        let title = if title.trim().is_empty() { "Untitled".to_string() } else { title.trim().to_string() };
+        let instrument = if bass { score::Instrument::Bass } else { score::Instrument::Guitar };
+        let score = score::edit::blank(&title, &artist, instrument, tempo, num, den, bars.clamp(1, 999))?;
+        lib.add(&score::gp::write(&score), &format!("{title}.gp5"), Some(&title), Some(&artist), None, None)
+    };
+    run().map_err(err)
+}
+
 /// The tab as it is now, written as a Guitar Pro 5 file at `path`.
 #[tauri::command]
 pub async fn tabedit_save_gp5(app: tauri::AppHandle, id: String, path: String) -> CmdResult<()> {

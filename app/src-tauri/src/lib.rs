@@ -1122,6 +1122,7 @@ pub fn run() {
             tabedit::tabedit_redo,
             tabedit::tabedit_revert,
             tabedit::tabedit_save_gp5,
+            tabedit::tabedit_new,
             sounds::sounds_list,
             sounds::sounds_models,
             sounds::sounds_rigs,
