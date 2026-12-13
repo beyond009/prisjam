@@ -4283,3 +4283,25 @@ select:disabled {
   font-size: 13px;
   color: var(--faint);
 }
+
+/* the tab player's transport: back to the start beside play, a loop chip that clears itself */
+.transport .restart {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  margin-right: -6px;
+  color: var(--muted);
+}
+.transport .restart:hover:not(:disabled) {
+  color: var(--text);
+}
+.chip-x {
+  margin-left: 2px;
+  font-weight: 450;
+  color: var(--muted);
+}
+.tab-practice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

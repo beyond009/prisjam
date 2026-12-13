@@ -2,13 +2,14 @@
 // recent, any search, an artist's whole list) and keeping your own: downloaded or added from
 // disk, looked at as a page, printed, or laid onto a song. Where each tab came from is shown.
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText, type LocalTab, type SoundPack, type SoundPreset, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported, type Voice } from "./api";
 import type { Sounds } from "./Sounds";
 import { t } from "./i18n";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
-import { PauseIcon, PlayIcon, PlusIcon, SearchIcon } from "./ui";
+import { clampSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS } from "./practice";
+import { LoopIcon, MinusIcon, PauseIcon, PlayIcon, PlusIcon, Popover, RestartIcon, SearchIcon, SpeedIcon } from "./ui";
 import { Ribbon, type RibbonItem } from "./Ribbon";
 import { isGeneric } from "./partNames";
 import { useTransport } from "./useTransport";
@@ -50,6 +51,58 @@ function keyVoice(k: string): Voice {
   if (k === "pluck") return { kind: "pluck" };
   const [pack, bank, preset] = k.split("|");
   return { kind: "font", pack, bank: Number(bank), preset: Number(preset) };
+}
+
+/** Speed, as on the song page: a chip that opens a stepper, a slider and the usual steps. */
+function SpeedChip({ speed, disabled, onChange }: { speed: number; disabled: boolean; onChange: (v: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  return (
+    <div className="chip-anchor">
+      <button
+        className={`chip tab-speed-anchor${speed !== 1 ? " on" : ""}`}
+        disabled={disabled}
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={t("Speed (, and . change it)")}
+      >
+        <SpeedIcon />
+        <span className="chip-label">{t("Speed")}</span> {pct(speed)}
+      </button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} anchor=".tab-speed-anchor" className="practice-panel" label={t("Speed")}>
+          <div className="big-stepper">
+            <button className="icon" onClick={() => onChange(speed - 0.05)} aria-label={t("Slower")} disabled={speed <= SPEED_MIN}>
+              <MinusIcon />
+            </button>
+            <output>{pct(speed)}</output>
+            <button className="icon" onClick={() => onChange(speed + 0.05)} aria-label={t("Faster")} disabled={speed >= SPEED_MAX}>
+              <PlusIcon />
+            </button>
+          </div>
+          <input
+            className="slider"
+            type="range"
+            min={SPEED_MIN}
+            max={SPEED_MAX}
+            step={0.01}
+            value={speed}
+            aria-label={t("Speed")}
+            aria-valuetext={pct(speed)}
+            onChange={(e) => onChange(Number(e.target.value))}
+          />
+          <div className="presets">
+            {SPEED_PRESETS.map((v) => (
+              <button key={v} className={`quiet${Math.abs(v - speed) < 0.001 ? " current" : ""}`} onClick={() => onChange(v)}>
+                {pct(v)}
+              </button>
+            ))}
+          </div>
+          <p className="hint">{t("The pitch stays the same at any speed.")}</p>
+        </Popover>
+      )}
+    </div>
+  );
 }
 
 /** How a part sounds: the synth, a built-in sound or a downloaded one; the last choice opens the
@@ -244,18 +297,46 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     }, (e) => onError(errorText(e)));
   };
 
-  // space plays and pauses while a tab is open
+  const changeSpeed = (v: number) => {
+    const s = clampSpeed(v);
+    setSpeedValue(s);
+    transport.setSpeed(s);
+    api.tempoPitch(s, 0).catch(() => {});
+  };
+  /** Where each bar starts, in seconds, as played. */
+  const barStarts = (played?.timeline ?? []).map((x) => x.times[0]).sort((a, b) => a - b);
+  const seekBar = (step: number) => {
+    const now = transport.position;
+    // a little slack so "back" from just past a bar line goes to the bar before
+    const i = barStarts.findIndex((t0) => t0 > now + 0.05) - 1;
+    const here = i < 0 ? (barStarts.length ? barStarts.length - 1 : 0) : i;
+    const atStart = barStarts[here] !== undefined && now - barStarts[here] < 0.3;
+    const target = step < 0 ? (atStart ? here - 1 : here) : here + 1;
+    const t0 = barStarts[Math.max(0, Math.min(barStarts.length - 1, target))];
+    if (t0 !== undefined) transport.seek(t0);
+  };
+  const keys = useRef({ changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek });
+  keys.current = { changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek };
+
+  // while a tab is open: space plays, arrows step bars, Home goes back, , and . change speed
   useEffect(() => {
     if (!viewing || !played) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (e.code !== "Space" || el.closest("input, select, textarea")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || el.closest("input, select, textarea, [role=dialog]")) return;
+      const k = keys.current;
+      if (e.code === "Space") k.toggle();
+      else if (e.key === "ArrowLeft") k.seekBar(-1);
+      else if (e.key === "ArrowRight") k.seekBar(1);
+      else if (e.key === "Home") k.seek(0);
+      else if (e.key === ",") k.changeSpeed(k.speed - 0.05);
+      else if (e.key === ".") k.changeSpeed(k.speed + 0.05);
+      else return;
       e.preventDefault();
-      transport.toggle();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [viewing, played, transport.toggle]);
+  }, [viewing, played]);
 
   const close = () => {
     if (transport.status.playing) transport.pause();
@@ -390,6 +471,9 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
         />
         <footer className="transport">
           <div className="transport-left">
+            <button className="quiet icon restart" disabled={!played} onClick={() => transport.seek(0)} aria-label={t("Back to the start")} title={t("Back to the start (Home)")}>
+              <RestartIcon />
+            </button>
             <button className="play" disabled={!played} onClick={() => transport.toggle()} aria-label={transport.status.playing ? t("Pause") : t("Play")} title={t("Play (Space)")}>
               {transport.status.playing ? <PauseIcon /> : <PlayIcon />}
             </button>
@@ -401,35 +485,21 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
             </div>
           </div>
           <div className="practice tab-practice">
-            <label className="ctl">
-              <span>{t("Speed")}</span>
-              <select
-                value={speed}
-                disabled={!played}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setSpeedValue(v);
-                  transport.setSpeed(v);
-                  api.tempoPitch(v, 0).catch(() => {});
-                }}
-              >
-                {[0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 1].map((v) => (
-                  <option key={v} value={v}>
-                    {Math.round(v * 100)}%
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SpeedChip speed={speed} disabled={!played} onChange={changeSpeed} />
             {loop?.on && (
               <button
-                className="ctl loop-on"
+                className="chip on"
                 onClick={() => {
                   setLoop(null);
                   api.setLoop(null, null).catch(() => {});
                 }}
+                title={t("Stop looping")}
               >
-                <span>{t("Loop")}</span>
-                <b>{t("Stop")}</b>
+                <LoopIcon />
+                {ribbon.find((r) => Math.abs(r.start - loop.start) < 0.05)?.label ?? t("Loop")}
+                <span className="chip-x" aria-hidden="true">
+                  ×
+                </span>
               </button>
             )}
           </div>
