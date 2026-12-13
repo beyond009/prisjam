@@ -500,7 +500,12 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                     <ToneDial
                       preset={(voices[i] as { preset: string }).preset}
                       tone={(voices[i] as { tone?: ToneModel }).tone}
-                      anchorId={String(i)}
+                      title={
+                        <>
+                          {viewing.score.tracks[i]?.name || t("Part {n}", { n: i + 1 })}
+                          <small>{t(MODELS.find((x) => x.id === (voices[i] as { preset: string }).preset)?.name ?? "")}</small>
+                        </>
+                      }
                       onChange={(tone) => {
                         const v: Voice = { kind: "model", preset: (voices[i] as { preset: string }).preset, ...(tone ? { tone } : {}) };
                         setVoices((all) => all.map((x, j) => (j === i ? v : x)));
