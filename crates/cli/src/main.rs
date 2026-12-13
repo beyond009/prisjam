@@ -7,7 +7,7 @@
 //!   prisjam roformer INPUT OUT_DIR --model M.onnx [--device ...]  (any exported RoFormer)
 //!   prisjam chords INPUT|DIR [OUT.lab|OUT_DIR] [--model models/chords_lvc.onnx] [--device cpu|gpu]
 //!   prisjam notes INPUT|DIR OUT.json|OUT_DIR [--model models/basic_pitch.onnx] [--device cpu|gpu]
-//!                             [--as guitar [--no-power 1]]
+//!                             [--as guitar [--no-power 1]] [--onset T] [--frame T] [--min-ms MS] [--tolerance N]
 //!                                      (notes with Basic Pitch, as JSON plus a .mid beside it; --as guitar:
 //!                                      the guitar's range, power chords completed, as the app does;
 //!                                      a folder in gives <name>.json + <name>.mid per file, as eval_notes.py reads)
@@ -172,10 +172,23 @@ fn main() -> Result<()> {
                 let mono = audio_io::resample(&audio_io::Audio { sample_rate: rate, channels: vec![m] }, sr)?.channels.remove(0);
                 let t = Instant::now();
                 let post = tr.posteriors(&mono)?;
-                let params = match opts.get("as").map(String::as_str) {
-                    Some("guitar") => analyze::NoteParams::range(35, 90),
+                let mut params = match opts.get("as").map(String::as_str) {
+                    Some("guitar") => analyze::NoteParams::guitar(),
                     _ => analyze::NoteParams::default(),
                 };
+                // for sweeps: --onset, --frame (thresholds), --min-ms, --tolerance (frames)
+                if let Some(v) = opts.get("onset") {
+                    params.onset_threshold = v.parse()?;
+                }
+                if let Some(v) = opts.get("frame") {
+                    params.frame_threshold = v.parse()?;
+                }
+                if let Some(v) = opts.get("min-ms") {
+                    params.min_note_ms = v.parse()?;
+                }
+                if let Some(v) = opts.get("tolerance") {
+                    params.energy_tolerance = v.parse()?;
+                }
                 let mut notes = tr.notes(&post, &params);
                 if opts.get("as").is_some_and(|a| a == "guitar") && !opts.contains_key("no-power") {
                     notes = analyze::notes::power_chords(notes, &mono, sr);
@@ -242,7 +255,7 @@ fn main() -> Result<()> {
                         // as note_settings in the app
                         match instrument {
                             analyze::Instrument::Guitar => analyze::notes::power_chords(
-                                tr.transcribe(&mono, &analyze::NoteParams::range(35, 90))?,
+                                tr.transcribe(&mono, &analyze::NoteParams::guitar())?,
                                 &mono,
                                 tr.meta().sample_rate,
                             ),
@@ -400,7 +413,7 @@ fn main() -> Result<()> {
                     let mono = analyze::mono_at(&a.into_stereo()?, rate, tr.meta().sample_rate)?;
                     // as the app does for a guitar stem
                     let n = analyze::notes::power_chords(
-                        tr.transcribe(&mono, &analyze::NoteParams::range(35, 90))?,
+                        tr.transcribe(&mono, &analyze::NoteParams::guitar())?,
                         &mono,
                         tr.meta().sample_rate,
                     );

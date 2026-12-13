@@ -102,6 +102,14 @@ impl NoteParams {
         // constrain_frequency keeps bins from round(min) up to, not including, round(max)
         Self { min_freq: Some(hz(lo as f64)), max_freq: Some(hz(hi as f64 + 1.0)), ..Self::default() }
     }
+
+    /// A guitar's range, and notes down to 100 ms: palm-muted eighths in a fast rock song are
+    /// shorter than Basic Pitch's default 128 ms and were dropped. On published tabs of seven rock
+    /// recordings (tools/score-eval) note F went 27.2 -> 28.8 with GuitarSet unchanged; 60 ms
+    /// gave 29.5 but split the ringing notes of clean guitar (GuitarSet solo onset F 80.7 -> 75.4).
+    pub fn guitar() -> Self {
+        Self { min_note_ms: 100.0, ..Self::range(35, 90) }
+    }
 }
 
 /// One note at a time, for an instrument that mostly plays single notes (bass): of notes that
@@ -141,6 +149,7 @@ const POWER_OVER: f32 = 2.0;
 /// when its partials stand out. Tuned on synthetic riffs (single notes and power chords through a
 /// clipping amp, with bass bleed) and checked on the root/fifth pairs Basic Pitch does find in
 /// real recordings: the two readings never swap, and almost no single note gets a fifth.
+/// A root with its fifth also gets the octave above the root (see below).
 /// `mono` is the audio the notes came from, at `rate`.
 pub fn power_chords(mut notes: Vec<Note>, mono: &[f32], rate: u32) -> Vec<Note> {
     use realfft::RealFftPlanner;
@@ -154,6 +163,14 @@ pub fn power_chords(mut notes: Vec<Note>, mono: &[f32], rate: u32) -> Vec<Note> 
         let p = n.pitch as i32;
         let beside =
             |d: &[i32]| notes.iter().any(|m| (m.start - n.start).abs() < TOGETHER && d.contains(&(m.pitch as i32 - p)));
+        // root and fifth without the root an octave up: most rock players play the three-note
+        // shape, and Basic Pitch takes that octave (the root's second harmonic) for an overtone.
+        // Added always: on published tabs of seven rock songs it was right as often as Basic
+        // Pitch's own notes, and a spectral test on 2f didn't do better.
+        if beside(&[7]) && !beside(&[-7, -5, 12]) && p <= 64 {
+            added.push(Note { pitch: (p + 12) as u8, bends: None, ..n.clone() });
+            continue;
+        }
         if beside(&[-7, -5, 5, 7]) || p > 71 {
             continue;
         }
@@ -613,7 +630,12 @@ mod tests {
         // a single note, an octave and a whole chord already there stay as they are
         assert_eq!(pitches(power_chords(vec![n(45)], &distorted(&[45], rate, 0.6), rate)), [45]);
         assert_eq!(pitches(power_chords(vec![n(45)], &distorted(&[45, 57], rate, 0.6), rate)), [45]);
-        assert_eq!(pitches(power_chords(vec![n(45), n(52)], &distorted(&[45, 52], rate, 0.6), rate)), [45, 52]);
+        // a root and fifth get the octave
+        assert_eq!(pitches(power_chords(vec![n(45), n(52)], &distorted(&[45, 52], rate, 0.6), rate)), [45, 52, 57]);
+        assert_eq!(
+            pitches(power_chords(vec![n(45), n(52), n(57)], &distorted(&[45, 52], rate, 0.6), rate)),
+            [45, 52, 57]
+        );
     }
 
     #[test]

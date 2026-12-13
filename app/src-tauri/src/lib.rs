@@ -418,7 +418,7 @@ fn chords_set(state: State<'_, AppState>, id: String, spans: Vec<analyze::ChordS
 
 const NOTE_MODEL: &str = "basic_pitch";
 /// Saved notes made with other settings are redone: bump when `note_settings` changes.
-const NOTES_VERSION: &str = "basic_pitch/2";
+const NOTES_VERSION: &str = "basic_pitch/3";
 
 /// How a stem's notes are tidied after transcribing.
 #[derive(Clone, Copy, PartialEq)]
@@ -434,7 +434,7 @@ enum Line {
 fn note_settings(stem: &str) -> Option<(analyze::NoteParams, Line)> {
     match stem {
         // 7-string low B to the 24th fret of the high E, with a little room
-        "guitar" | "guitar-lead" | "guitar-rhythm" => Some((analyze::NoteParams::range(35, 90), Line::Guitar)),
+        "guitar" | "guitar-lead" | "guitar-rhythm" => Some((analyze::NoteParams::guitar(), Line::Guitar)),
         // 5-string low B to the 24th fret of the G string
         "bass" => Some((analyze::NoteParams::range(23, 67), Line::Mono)),
         "piano" => Some((analyze::NoteParams::default(), Line::Free)),
