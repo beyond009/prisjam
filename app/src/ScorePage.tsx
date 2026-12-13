@@ -179,7 +179,10 @@ type Props = {
   position: number;
   playing: boolean;
   sel: Sel | null;
-  onSelect: (s: Sel) => void;
+  /** A place clicked; `extend` when Shift was held (to stretch a selection). */
+  onSelect: (s: Sel, extend?: boolean) => void;
+  /** Beats picked across, from one place to another (in order), shaded. */
+  range?: { from: Sel; to: Sel } | null;
   onPrint: () => void;
   /** Per track, the controls shown beside its name in the parts panel (mute, solo…). */
   partControls?: (i: number) => React.ReactNode;
@@ -192,7 +195,7 @@ type Props = {
   timeline?: { bar: number; times: number[] }[];
 };
 
-export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onPrint, timeline, partControls, colorOf, partNote }: Props) {
+export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, range, onPrint, timeline, partControls, colorOf, partNote }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -253,7 +256,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
     if (!bar) return;
     const sy = y - s.y - s.top;
     const string = drums ? 1 : Math.max(1, Math.min(tr.strings.length, Math.round(sy / S) + 1));
-    onSelect({ track: ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string });
+    onSelect({ track: ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string }, e.shiftKey);
   };
 
   // the notes sounding now, and the rest of the bar, for the fretboard
@@ -297,7 +300,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                   </svg>
                 );
               })}
-              <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} width={width} />
+              <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} range={range ?? null} width={width} />
             </div>
           )}
         </div>
@@ -426,8 +429,37 @@ function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNo
 }
 
 /** The playhead and the picked note, over the page. */
-function Overlay({ lay, playBar, ti, position, m, sel, width }: { lay: Layout; playBar?: MasterBar; ti: number; position: number; m: number; sel: Sel | null; width: number }) {
+function Overlay({
+  lay,
+  playBar,
+  ti,
+  position,
+  m,
+  sel,
+  range,
+  width,
+}: {
+  lay: Layout;
+  playBar?: MasterBar;
+  ti: number;
+  position: number;
+  m: number;
+  sel: Sel | null;
+  range: { from: Sel; to: Sel } | null;
+  width: number;
+}) {
   const parts: React.ReactNode[] = [];
+  if (range && range.from.track === ti) {
+    for (let mb = range.from.bar; mb <= range.to.bar; mb++) {
+      const at = lay.where.get(mb);
+      if (!at) continue;
+      const s = lay.systems[at[0]];
+      const bar = s.bars[at[1]];
+      const x0 = mb === range.from.bar ? xAt(bar, range.from.tick) - 10 : bar.x;
+      const x1 = mb === range.to.bar ? xAt(bar, range.to.tick) + 10 : bar.x + bar.w;
+      parts.push(<rect key={`r${mb}`} className="sp-range" x={x0} y={s.y + s.top - 9} width={Math.max(4, x1 - x0)} height={lay.staff + 18} rx={3} />);
+    }
+  }
   if (m >= 0 && playBar) {
     const at = lay.where.get(m);
     if (at) {

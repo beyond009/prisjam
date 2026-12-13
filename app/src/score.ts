@@ -84,7 +84,20 @@ export type Edit =
   | { op: "split"; at: Cursor }
   | { op: "moveString"; at: Cursor; by: number }
   | { op: "toggle"; at: Cursor; effect: Effect }
-  | { op: "setText"; at: Cursor; text: string };
+  | { op: "setText"; at: Cursor; text: string }
+  | { op: "insertBars"; at: number; count: number }
+  | { op: "deleteBars"; from: number; count: number }
+  | { op: "setTimeSignature"; bar: number; num: number; den: number }
+  | { op: "setTempo"; bar: number; tempo: number | null }
+  | { op: "clearRange"; range: Range }
+  | { op: "transpose"; range: Range; semitones: number }
+  | { op: "paste"; at: Cursor; clip: Clip };
+/** A beat of a bar. */
+export type Spot = { bar: number; beat: number };
+/** Beats of a track, both ends included. */
+export type Range = { track: number; from: Spot; to: Spot };
+/** Copied beats, bar lines dropped. */
+export type Clip = { beats: Beat[] };
 export type ScoreView = { score: Score; edited: boolean; canUndo: boolean; canRedo: boolean; cursor: Cursor | null };
 
 export const WHOLE = 3840;

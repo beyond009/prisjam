@@ -244,14 +244,42 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const transport = useTransport(!!played && !!viewing);
   /** Editing the open tab; each change plays again, part by part, once the hand rests. */
   const redraw = useRef<{ timer?: number; parts: Set<number> }>({ parts: new Set() });
-  const live = useRef({ played, voices });
-  live.current = { played, voices };
+  const live = useRef({ played, voices, reload: () => {} });
+  live.current = {
+    played,
+    voices,
+    reload: () => {
+      const id = played?.id;
+      if (!id) return;
+      const at = transport.position;
+      const was = transport.status.playing;
+      api.tablibLoad(id).then(
+        (l) => {
+          transport.reset(l.duration);
+          transport.setSpeed(speed);
+          api.tempoPitch(speed, 0).catch(() => {});
+          setVoices(l.voices);
+          setPlayed({ id, timeline: l.timeline, tracks: l.tracks });
+          transport.seek(Math.min(at, Math.max(0, l.duration - 0.5)));
+          if (was) transport.toggle();
+        },
+        (e) => onError(errorText(e)),
+      );
+    },
+  };
   const ed = useTabEdit({
     id: viewing?.tab.id ?? null,
-    onScore: (score, track) => {
+    onScore: (score, track, relayout) => {
       setViewing((v) => (v ? { ...v, score } : v));
       setMine((m) => m.map((x) => (x.id === viewing?.tab.id ? { ...x, edited: true } : x)));
       const r = redraw.current;
+      if (relayout) {
+        // the length may have changed: the whole tab plays again, from about where it was
+        window.clearTimeout(r.timer);
+        r.parts.clear();
+        r.timer = window.setTimeout(() => live.current.reload(), 500);
+        return;
+      }
       if (track === null) score.tracks.forEach((_, i) => r.parts.add(i));
       else r.parts.add(track);
       window.clearTimeout(r.timer);
@@ -563,9 +591,10 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           position={played ? transport.position : -1}
           playing={transport.status.playing}
           sel={ed.sel}
-          onSelect={(s) => {
+          range={ed.span}
+          onSelect={(s, extend) => {
             // a drum part can't be edited yet: clicking it only moves the playhead
-            if (ed.on && s.track < viewing.score.tracks.length) ed.select(s);
+            if (ed.on && s.track < viewing.score.tracks.length) ed.select(s, extend);
             if (!transport.status.playing || !ed.on) seekBar(s.bar, s.tick);
           }}
           onPrint={() => api.printPage().catch((e) => onError(errorText(e)))}

@@ -3,39 +3,67 @@
 // keyboard (editKeys) or the toolbar. The tab's file is never changed: edits are kept beside it
 // (src-tauri tabedit.rs), with undo, going back to the file, and saving a copy as Guitar Pro 5.
 import { ask, save } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorText } from "./api";
 import { beatIndex, cursorAt, useEditKeys } from "./editKeys";
 import { t } from "./i18n";
-import { placeBeats, type Duration, type Edit, type Effect, type Placed, type Score, type ScoreNote, type ScoreView } from "./score";
+import { placeBeats, ticks, type Beat, type Clip, type Duration, type Edit, type Effect, type Placed, type Range, type Score, type ScoreNote, type ScoreView, type Spot } from "./score";
 import type { Sel } from "./Tab";
-import { RedoIcon, UndoIcon } from "./ui";
+import { Popover, RedoIcon, UndoIcon } from "./ui";
 
 type Options = {
   /** The tab in the player. */
   id: string | null;
-  /** The score changed (an edit, undo, going back): the track it changed, when it says. */
-  onScore: (score: Score, track: number | null) => void;
+  /** The score changed (an edit, undo, going back): the track it changed, when it says, and
+   * whether its length may have changed (bars, time signatures, tempo: everything plays again). */
+  onScore: (score: Score, track: number | null, relayout: boolean) => void;
   onError: (msg: string) => void;
 };
+
+/** Copied beats, kept across tabs while the app runs. */
+let clipboard: Clip | null = null;
+
+/** The beat a place falls in: the last one starting at or before it. */
+function spotAt(score: Score, s: Sel): Spot {
+  const beats = score.tracks[s.track]?.bars[s.bar]?.beats ?? [];
+  let tick = 0;
+  let beat = 0;
+  for (let i = 0; i < beats.length; i++) {
+    if (tick > s.tick + 0.5) break;
+    beat = i;
+    tick += ticks(beats[i].dur);
+  }
+  return { bar: s.bar, beat };
+}
+
+/** Two places in order. */
+const ordered = (a: Sel, b: Sel): [Sel, Sel] => (a.bar < b.bar || (a.bar === b.bar && a.tick <= b.tick) ? [a, b] : [b, a]);
 
 export function useTabEdit({ id, onScore, onError }: Options) {
   const [on, setOn] = useState(false);
   const [view, setView] = useState<ScoreView | null>(null);
   const [sel, setSel] = useState<Sel | null>(null);
-  const live = useRef({ id, onScore, onError, sel });
-  live.current = { id, onScore, onError, sel };
+  /** Where a Shift-click selection started. */
+  const [anchor, setAnchor] = useState<Sel | null>(null);
+  const [hasClip, setHasClip] = useState(!!clipboard);
+  const live = useRef({ id, onScore, onError, sel, bars: 0 });
+  live.current = { id, onScore, onError, sel, bars: view?.score.bars.length ?? 0 };
 
   useEffect(() => {
     setOn(false);
     setView(null);
     setSel(null);
+    setAnchor(null);
   }, [id]);
 
-  const take = useCallback((v: ScoreView, track: number | null) => {
+  const take = useCallback((v: ScoreView, track: number | null, relayout = false) => {
     setView(v);
-    live.current.onScore(v.score, track);
-    if (v.cursor) setSel((s) => (s ? { ...s, string: v.cursor!.string } : s));
+    live.current.onScore(v.score, track, relayout);
+    // the place stays on the score as it is now
+    const last = v.score.bars.length - 1;
+    const keep = (s: Sel | null) => (s ? { ...s, bar: Math.min(s.bar, last), ...(v.cursor && !relayout ? { string: v.cursor.string } : {}) } : s);
+    setSel(keep);
+    setAnchor((a) => (relayout ? null : keep(a)));
   }, []);
   const failed = useCallback((e: unknown) => live.current.onError(errorText(e)), []);
 
@@ -50,12 +78,15 @@ export function useTabEdit({ id, onScore, onError }: Options) {
   const stop = useCallback(() => {
     setOn(false);
     setSel(null);
+    setAnchor(null);
   }, []);
   const run = useCallback(
     (edit: Edit) => {
       const id = live.current.id;
       if (!id) return;
-      api.tabeditEdit(id, edit).then((v) => take(v, v.cursor?.track ?? edit.at.track), failed);
+      const relayout = ["insertBars", "deleteBars", "setTimeSignature", "setTempo", "paste"].includes(edit.op);
+      const track = "at" in edit && typeof edit.at === "object" ? edit.at.track : "range" in edit ? edit.range.track : null;
+      api.tabeditEdit(id, edit).then((v) => take(v, v.cursor?.track ?? track, relayout || (edit.op === "paste" && v.score.bars.length !== live.current.bars)), failed);
     },
     [take, failed],
   );
@@ -63,7 +94,7 @@ export function useTabEdit({ id, onScore, onError }: Options) {
     (redo: boolean) => {
       const id = live.current.id;
       if (!id) return;
-      (redo ? api.tabeditRedo(id) : api.tabeditUndo(id)).then((v) => take(v, null), failed);
+      (redo ? api.tabeditRedo(id) : api.tabeditUndo(id)).then((v) => take(v, null, true), failed);
     },
     [take, failed],
   );
@@ -76,7 +107,7 @@ export function useTabEdit({ id, onScore, onError }: Options) {
       okLabel: t("Go back to the file"),
       cancelLabel: t("Cancel"),
     });
-    if (sure) api.tabeditRevert(id).then((v) => take(v, null), failed);
+    if (sure) api.tabeditRevert(id).then((v) => take(v, null, true), failed);
   }, [take, failed]);
   const saveAs = useCallback(
     async (name: string) => {
@@ -90,10 +121,107 @@ export function useTabEdit({ id, onScore, onError }: Options) {
 
   const score = on ? (view?.score ?? null) : null;
   const placed = useMemo(() => (score ? score.tracks.map((_, i) => placeBeats(score, i)) : []), [score]);
-  const select = useCallback((s: Sel) => setSel(s), []);
-  useEditKeys({ sel: on ? sel : null, setSel, select, score, placedOf: (ti) => placed[ti] ?? ([] as Placed[]), run, history });
+  const select = useCallback((s: Sel, extend = false) => {
+    setSel((cur) => {
+      if (extend && cur && cur.track === s.track) setAnchor((a) => a ?? cur);
+      else setAnchor(null);
+      return s;
+    });
+  }, []);
+  const moveTo = useCallback((s: Sel) => {
+    setAnchor(null);
+    setSel(s);
+  }, []);
 
-  return { on, view, score, sel: on ? sel : null, select, start, stop, run, history, revert, saveAs };
+  /** The beats picked across, in order; with none, the picked place's bar. */
+  const span = anchor && sel && anchor.track === sel.track && (anchor.bar !== sel.bar || Math.abs(anchor.tick - sel.tick) > 0.5) ? ordered(anchor, sel) : null;
+  const range = useMemo((): Range | null => {
+    if (!score || !sel) return null;
+    if (span) return { track: sel.track, from: spotAt(score, span[0]), to: spotAt(score, span[1]) };
+    const n = score.tracks[sel.track]?.bars[sel.bar]?.beats.length ?? 0;
+    return n ? { track: sel.track, from: { bar: sel.bar, beat: 0 }, to: { bar: sel.bar, beat: n - 1 } } : null;
+  }, [score, sel, span]);
+  /** The bars the selection covers. */
+  const bars = sel ? (span ? [span[0].bar, span[1].bar] : [sel.bar, sel.bar]) : null;
+
+  const copy = useCallback(() => {
+    if (!score || !range) return false;
+    const tr = score.tracks[range.track];
+    const beats: Beat[] = [];
+    for (let b = range.from.bar; b <= range.to.bar; b++) {
+      const list = tr.bars[b]?.beats ?? [];
+      const lo = b === range.from.bar ? range.from.beat : 0;
+      const hi = b === range.to.bar ? range.to.beat : list.length - 1;
+      beats.push(...list.slice(lo, hi + 1));
+    }
+    clipboard = { beats: structuredClone(beats) };
+    setHasClip(true);
+    return true;
+  }, [score, range]);
+  const cut = useCallback(() => {
+    if (copy() && range) run({ op: "clearRange", range });
+  }, [copy, range, run]);
+  const paste = useCallback(() => {
+    if (!score || !sel || !clipboard) return;
+    const sp = spotAt(score, span ? span[0] : sel);
+    run({ op: "paste", at: { track: sel.track, bar: sp.bar, beat: sp.beat, string: sel.string }, clip: clipboard });
+  }, [score, sel, span, run]);
+  const clear = useCallback(() => range && run({ op: "clearRange", range }), [range, run]);
+  const transpose = useCallback((semitones: number) => range && run({ op: "transpose", range, semitones }), [range, run]);
+  const insertBars = useCallback((after: boolean) => bars && run({ op: "insertBars", at: after ? bars[1] + 1 : bars[0], count: 1 }), [bars, run]);
+  const deleteBars = useCallback(() => bars && run({ op: "deleteBars", from: bars[0], count: bars[1] - bars[0] + 1 }), [bars, run]);
+
+  useEditKeys({
+    sel: on ? sel : null,
+    setSel,
+    select: moveTo,
+    score,
+    placedOf: (ti) => placed[ti] ?? ([] as Placed[]),
+    run,
+    history,
+    before: (e) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === "c") return copy();
+      if (mod && k === "x") return cut(), true;
+      if (mod && k === "v") return paste(), true;
+      if (mod && k === "a" && score && sel) {
+        // the whole track
+        const last = score.bars.length - 1;
+        setAnchor({ ...sel, bar: 0, tick: 0 });
+        setSel({ ...sel, bar: last, tick: 1e9 });
+        return true;
+      }
+      if (span && (e.key === "Delete" || e.key === "Backspace")) return clear(), true;
+      if (span && e.key === "Escape") return setAnchor(null), true;
+      if (span && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown") && e.altKey) return transpose(e.key === "ArrowUp" ? 1 : -1), true;
+      return false;
+    },
+  });
+
+  return {
+    on,
+    view,
+    score,
+    sel: on ? sel : null,
+    span: on && span ? { from: span[0], to: span[1] } : null,
+    bars,
+    hasClip,
+    select,
+    start,
+    stop,
+    run,
+    history,
+    revert,
+    saveAs,
+    copy,
+    cut,
+    paste,
+    clear,
+    transpose,
+    insertBars,
+    deleteBars,
+  };
 }
 
 export type TabEdit = ReturnType<typeof useTabEdit>;
@@ -143,6 +271,149 @@ const EFFECTS: [Effect, string, string, string][] = [
 
 const hasEffect = (n: ScoreNote | undefined, e: Effect) => !!n && (e === "bend" ? !!n.bend : e === "slide" ? !!n.slide : e === "harmonic" ? !!n.harmonic : !!n[e]);
 
+/** A small form in a popover: a time signature or a tempo for the bar picked. */
+function BarSetting({
+  label,
+  title,
+  disabled,
+  anchor,
+  children,
+}: {
+  label: ReactNode;
+  title: string;
+  disabled: boolean;
+  anchor: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className={`tabedit-pop ${anchor}`}>
+      <button className={`tabedit-key wide${open ? " on" : ""}`} disabled={disabled} onClick={() => setOpen((o) => !o)} title={title} aria-expanded={open}>
+        {label}
+      </button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} anchor={`.${anchor}`} className="tabedit-panel" label={title}>
+          {children(() => setOpen(false))}
+        </Popover>
+      )}
+    </span>
+  );
+}
+
+function TimeSignature({ ed, bar }: { ed: TabEdit; bar: number }) {
+  const mb = ed.score?.bars[bar];
+  const [num, setNum] = useState(mb?.num ?? 4);
+  const [den, setDen] = useState(mb?.den ?? 4);
+  return (
+    <BarSetting
+      anchor="ts-anchor"
+      disabled={!mb}
+      title={t("Time signature from bar {n}", { n: bar + 1 })}
+      label={
+        <span className="ts-glyph">
+          <b>{mb?.num ?? 4}</b>
+          <b>{mb?.den ?? 4}</b>
+        </span>
+      }
+    >
+      {(close) => (
+        <form
+          className="tabedit-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            ed.run({ op: "setTimeSignature", bar, num, den });
+            close();
+          }}
+        >
+          <span className="tabedit-form-title">{t("Time signature from bar {n}", { n: bar + 1 })}</span>
+          <div className="ts-pick">
+            <input type="number" min={1} max={32} value={num} onChange={(e) => setNum(Math.max(1, Math.min(32, Number(e.target.value) || 1)))} aria-label={t("Beats in a bar")} autoFocus />
+            <span>/</span>
+            <select value={den} onChange={(e) => setDen(Number(e.target.value))} aria-label={t("Beat value")}>
+              {[1, 2, 4, 8, 16, 32].map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="ts-common">
+            {[
+              [4, 4],
+              [3, 4],
+              [2, 4],
+              [6, 8],
+              [12, 8],
+              [5, 4],
+            ].map(([n, d]) => (
+              <button
+                type="button"
+                key={`${n}/${d}`}
+                className={n === num && d === den ? "on" : ""}
+                onClick={() => {
+                  setNum(n);
+                  setDen(d);
+                }}
+              >
+                {n}/{d}
+              </button>
+            ))}
+          </div>
+          <button className="primary" type="submit">
+            {t("Apply")}
+          </button>
+        </form>
+      )}
+    </BarSetting>
+  );
+}
+
+function Tempo({ ed, bar }: { ed: TabEdit; bar: number }) {
+  const score = ed.score;
+  // the tempo in force at the bar
+  let now = score?.tempo ?? 120;
+  for (let i = 1; i <= bar; i++) if (score?.bars[i]?.tempo) now = score.bars[i].tempo!;
+  const own = bar > 0 && !!score?.bars[bar]?.tempo;
+  const [bpm, setBpm] = useState(Math.round(now));
+  return (
+    <BarSetting anchor="tempo-anchor" disabled={!score} title={t("Tempo from bar {n}", { n: bar + 1 })} label={<>♩ = {Math.round(now)}</>}>
+      {(close) => (
+        <form
+          className="tabedit-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            ed.run({ op: "setTempo", bar, tempo: bpm });
+            close();
+          }}
+        >
+          <span className="tabedit-form-title">{bar === 0 ? t("Tempo of the whole tab") : t("Tempo from bar {n}", { n: bar + 1 })}</span>
+          <div className="ts-pick">
+            <input type="number" min={20} max={400} value={bpm} onChange={(e) => setBpm(Math.max(20, Math.min(400, Number(e.target.value) || 20)))} aria-label="BPM" autoFocus />
+            <span>BPM</span>
+          </div>
+          <div className="tabedit-form-row">
+            {own && (
+              <button
+                type="button"
+                className="quiet"
+                onClick={() => {
+                  ed.run({ op: "setTempo", bar, tempo: null });
+                  close();
+                }}
+              >
+                {t("Remove this change")}
+              </button>
+            )}
+            <button className="primary" type="submit">
+              {t("Apply")}
+            </button>
+          </div>
+        </form>
+      )}
+    </BarSetting>
+  );
+}
+
 export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
   const { score, sel, view } = ed;
   const beat = score && sel ? beatIndex(score, sel) : -1;
@@ -151,8 +422,12 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
   const at = score && sel ? cursorAt(score, sel) : null;
   const dur = (d: Duration) => at && b && ed.run({ op: "setDuration", at, dur: d });
   const drums = !!sel && !!score && sel.track >= score.tracks.length;
+  const bar = ed.bars?.[0] ?? 0;
+  const nBars = ed.bars ? ed.bars[1] - ed.bars[0] + 1 : 0;
+  const can = !!sel && !drums;
   return (
     <div className="tabedit-bar" role="toolbar" aria-label={t("Editing")}>
+      <div className="tabedit-row">
       <div className="tabedit-group">
         <button className="quiet icon" disabled={!view?.canUndo} onClick={() => ed.history(false)} title={t("Undo (⌘Z)")} aria-label={t("Undo")}>
           <UndoIcon />
@@ -195,15 +470,6 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
           </button>
         ))}
       </div>
-      <span className="tabedit-hint">
-        {drums
-          ? t("Drum parts can't be edited yet.")
-          : !sel
-            ? t("Click a place on the tab, then type a fret.")
-            : note
-              ? t("String {s}, fret {f}. Type a fret, ↑↓ for the string, Delete to remove.", { s: sel.string, f: note.fret })
-              : t("String {s}. Type a fret to put a note here.", { s: sel.string })}
-      </span>
       <div className="tabedit-group end">
         <button className="quiet" disabled={!view?.edited} onClick={() => ed.revert()}>
           {t("Go back to the file")}
@@ -214,6 +480,58 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
         <button className="primary" onClick={ed.stop}>
           {t("Done")}
         </button>
+      </div>
+      </div>
+      <div className="tabedit-row">
+      <div className="tabedit-group" role="group" aria-label={t("Bars")}>
+        <button className="tabedit-key wide" disabled={!can} onClick={() => ed.insertBars(false)} title={t("Insert a bar before")}>
+          {t("+ Bar before")}
+        </button>
+        <button className="tabedit-key wide" disabled={!can} onClick={() => ed.insertBars(true)} title={t("Insert a bar after")}>
+          {t("+ Bar after")}
+        </button>
+        <button className="tabedit-key wide" disabled={!can || (ed.score?.bars.length ?? 0) <= nBars} onClick={ed.deleteBars} title={t("Delete the bars picked")}>
+          {nBars > 1 ? t("Delete {n} bars", { n: nBars }) : t("Delete bar")}
+        </button>
+      </div>
+      <div className="tabedit-group">
+        {can ? <TimeSignature key={`ts${bar}-${ed.score?.bars[bar]?.num}/${ed.score?.bars[bar]?.den}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>4/4</button>}
+        {can ? <Tempo key={`tp${bar}-${ed.score?.bars[bar]?.tempo}-${ed.score?.tempo}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>♩</button>}
+      </div>
+      <div className="tabedit-group" role="group" aria-label={t("Clipboard")}>
+        <button className="tabedit-key wide" disabled={!can} onClick={() => ed.copy()} title={t("Copy (⌘C)")}>
+          {t("Copy")}
+        </button>
+        <button className="tabedit-key wide" disabled={!can} onClick={ed.cut} title={t("Cut (⌘X)")}>
+          {t("Cut")}
+        </button>
+        <button className="tabedit-key wide" disabled={!can || !ed.hasClip} onClick={ed.paste} title={t("Paste (⌘V)")}>
+          {t("Paste")}
+        </button>
+        <button className="tabedit-key wide" disabled={!can} onClick={ed.clear} title={t("Clear the notes picked, keeping the rhythm as rests")}>
+          {t("Clear")}
+        </button>
+      </div>
+      <div className="tabedit-group" role="group" aria-label={t("Transpose")}>
+        <button className="tabedit-key" disabled={!can} onClick={() => ed.transpose(-1)} title={t("Down a semitone (⌥↓ with a range)")}>
+          ♭
+        </button>
+        <span className="tabedit-label">{t("Transpose")}</span>
+        <button className="tabedit-key" disabled={!can} onClick={() => ed.transpose(1)} title={t("Up a semitone (⌥↑ with a range)")}>
+          ♯
+        </button>
+      </div>
+      <span className="tabedit-hint">
+        {drums
+          ? t("Drum parts can't be edited yet.")
+          : ed.span
+            ? t("A range is picked: copy, cut, clear or transpose it. Esc lets go.")
+          : !sel
+            ? t("Click a place on the tab and type a fret. Shift-click to pick a range.")
+            : note
+              ? t("String {s}, fret {f}. Type a fret, ↑↓ for the string, Delete to remove.", { s: sel.string, f: note.fret })
+              : t("String {s}. Type a fret to put a note here.", { s: sel.string })}
+      </span>
       </div>
     </div>
   );

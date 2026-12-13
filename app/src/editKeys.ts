@@ -43,6 +43,8 @@ export type EditKeys = {
   placedOf: (track: number) => Placed[];
   run: (e: Edit) => void;
   history: (redo: boolean) => void;
+  /** Keys handled first (copy and paste, a range…): true when it took the key. */
+  before?: (e: KeyboardEvent) => boolean;
 };
 
 export function useEditKeys(o: EditKeys) {
@@ -52,10 +54,15 @@ export function useEditKeys(o: EditKeys) {
   useEffect(() => {
     if (!o.sel) return;
     const onKey = (e: KeyboardEvent) => {
-      const { sel, setSel, score, placedOf, run, history, select } = keys.current;
+      const { sel, setSel, score, placedOf, run, history, select, before } = keys.current;
       if (!sel || !score) return;
       const el = e.target as HTMLElement;
       if (["TEXTAREA", "SELECT", "INPUT"].includes(el.tagName)) return;
+      if (before?.(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const track = score.tracks[sel.track];
       if (!track) return;
       const mod = e.metaKey || e.ctrlKey;
