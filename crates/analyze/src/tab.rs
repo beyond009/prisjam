@@ -9,12 +9,7 @@ use crate::notes::Note;
 /// Grid ticks per beat: sixteenths (3 ticks) and eighth-note triplets (4 ticks) both land on whole ticks.
 pub const TICKS_PER_BEAT: u64 = 12;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Instrument {
-    Guitar,
-    Bass,
-}
+pub use score::Instrument;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

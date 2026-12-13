@@ -16,6 +16,7 @@ infer = { path = "crates/infer" }
 separate = { path = "crates/separate" }
 playback = { path = "crates/playback" }
 analyze = { path = "crates/analyze" }
+score = { path = "crates/score" }
 
 anyhow = "1"
 thiserror = "2"
@@ -51,6 +52,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.infer]
+opt-level = 3
+
+[profile.dev.package.score]
 opt-level = 3
 
 [profile.dev.package.analyze]

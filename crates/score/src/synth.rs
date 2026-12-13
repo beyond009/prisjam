@@ -1,0 +1,403 @@
+//! Plays a track of a score with plucked strings (Karplus-Strong): every string of the instrument
+//! is one delay line that keeps sounding from note to note, so ties, hammer-ons, slides and bends
+//! change the pitch of a string that is already ringing instead of starting a new sound. No samples
+//! or sound fonts are needed.
+//!
+//! A pluck adds a short burst of filtered noise to its string; the string's loss sets how long it
+//! rings (palm mutes and dead notes are short, a released note is damped). Overdriven and distorted
+//! guitar programs go through a soft clipper and a speaker-like low-pass.
+
+use crate::*;
+
+/// What one string does from `start` on (seconds): `pitch` (MIDI, fractional while bending) is
+/// sampled through `pitch_at`.
+#[derive(Debug, Clone)]
+struct Event {
+    start: f64,
+    /// When the note is let go (damped) unless the next event on the string comes first.
+    end: f64,
+    pitch: f32,
+    /// How hard it is plucked; 0 for a note sounded by the fretting hand alone (hammer-on, legato slide).
+    pluck: f32,
+    /// Seconds the string takes to die away by 60 dB while held.
+    ring: f32,
+    /// Brightness of the pluck, 0..1.
+    bright: f32,
+    noisy: bool,
+    /// Glide into the pitch from this one over `glide` seconds.
+    from: Option<f32>,
+    glide: f64,
+    /// Semitones over the note (0..1 of start..end).
+    bend: Option<Bend>,
+    vibrato: bool,
+    /// Glide away by this many semitones over the end of the note.
+    out: f32,
+}
+
+impl Event {
+    fn pitch_at(&self, t: f64) -> f32 {
+        let mut p = self.pitch;
+        if let Some(f) = self.from {
+            let x = ((t - self.start) / self.glide.max(1e-3)).clamp(0.0, 1.0) as f32;
+            p = f + (self.pitch - f) * x;
+        }
+        let len = (self.end - self.start).max(1e-3);
+        let phase = ((t - self.start) / len).clamp(0.0, 1.0) as f32;
+        if let Some(b) = &self.bend {
+            p += b.at(phase);
+        }
+        if self.out != 0.0 && phase > 0.6 {
+            p += self.out * (phase - 0.6) / 0.4;
+        }
+        if self.vibrato && t - self.start > 0.08 {
+            p += 0.25 * (std::f64::consts::TAU * 5.5 * (t - self.start)).sin() as f32;
+        }
+        p
+    }
+}
+
+fn harmonic_step(fret: u8) -> f32 {
+    match fret {
+        12 | 0 => 12.0,
+        7 | 19 => 19.0,
+        5 | 24 => 24.0,
+        4 | 9 | 16 => 28.0,
+        3 => 31.0,
+        _ => 12.0,
+    }
+}
+
+/// The events of each string of a track, in seconds.
+fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
+    let track = &score.tracks[ti];
+    let bass = track.instrument == Instrument::Bass;
+    let mut strings: Vec<Vec<Event>> = vec![Vec::new(); track.strings.len()];
+    // the note before on each string, for ties, hammer-ons and slides
+    let mut last: Vec<Option<Note>> = vec![None; track.strings.len()];
+    for played in score.timeline() {
+        let bar = &score.bars[played.bar];
+        let Some(tb) = track.bars.get(played.bar) else { continue };
+        let mut tick = 0;
+        for beat in &tb.beats {
+            let t0 = played.time(bar, tick.min(bar.ticks()));
+            tick += beat.dur.ticks();
+            let t1 = played.time(bar, tick.min(bar.ticks()));
+            for n in &beat.notes {
+                let s = n.string as usize;
+                if s == 0 || s > track.strings.len() {
+                    continue;
+                }
+                let events = &mut strings[s - 1];
+                let before = last[s - 1].replace(n.clone());
+                if n.tie {
+                    if let Some(e) = events.last_mut() {
+                        e.end = e.end.max(t1);
+                        continue;
+                    }
+                }
+                let mut pitch = track.pitch(n.string, n.fret) as f32;
+                match n.harmonic {
+                    Some(Harmonic::Natural) => pitch = track.pitch(n.string, 0) as f32 + harmonic_step(n.fret),
+                    Some(_) => pitch += 12.0,
+                    None => {}
+                }
+                let level = if n.accent {
+                    1.0
+                } else if n.ghost {
+                    0.35
+                } else {
+                    0.75
+                };
+                let (mut ring, mut bright) = if bass { (2.5, 0.35) } else { (3.0, 0.6) };
+                // lower notes ring longer
+                ring *= (1.0 + (60.0 - pitch) / 48.0).clamp(0.5, 1.6);
+                if n.palm_mute {
+                    ring = 0.2;
+                    bright *= 0.5;
+                }
+                if n.dead {
+                    ring = 0.04;
+                }
+                if n.harmonic.is_some() {
+                    ring *= 1.3;
+                    bright = 0.9;
+                }
+                let mut end = if n.let_ring { t1 + 4.0 } else { t1 };
+                if n.staccato {
+                    end = t0 + (t1 - t0) * 0.5;
+                }
+                let mut e = Event {
+                    start: t0,
+                    end,
+                    pitch,
+                    pluck: level,
+                    ring,
+                    bright,
+                    noisy: n.dead,
+                    from: None,
+                    glide: 0.06,
+                    bend: n.bend.clone(),
+                    vibrato: n.vibrato,
+                    out: 0.0,
+                };
+                // what the note before on this string leads into
+                let prev = events.last().filter(|p| p.end >= t0 - 0.02);
+                if let (Some(b), Some(p)) = (&before, prev) {
+                    if b.hammer {
+                        e.pluck = 0.0;
+                    }
+                    match b.slide {
+                        Some(Slide::Legato) => {
+                            e.pluck = 0.0;
+                            e.from = Some(p.pitch);
+                        }
+                        Some(Slide::Shift) => {
+                            e.pluck *= 0.5;
+                            e.from = Some(p.pitch);
+                        }
+                        _ => {}
+                    }
+                }
+                match n.slide {
+                    Some(Slide::InFromBelow) => e.from = Some(pitch - 3.0),
+                    Some(Slide::InFromAbove) => e.from = Some(pitch + 3.0),
+                    Some(Slide::OutDown) => e.out = -5.0,
+                    Some(Slide::OutUp) => e.out = 5.0,
+                    _ => {}
+                }
+                events.push(e);
+            }
+        }
+    }
+    strings
+}
+
+/// The plucked notes of a track as (start, end, MIDI pitch), in seconds, for checking what the
+/// synth plays.
+pub fn plucks(score: &Score, ti: usize) -> Vec<(f64, f64, f32)> {
+    let mut out: Vec<(f64, f64, f32)> = string_events(score, ti)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.pluck > 0.0)
+        .map(|e| (e.start, e.end, e.pitch))
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// A cheap, repeatable noise source.
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+}
+
+const MAX_DELAY: usize = 1 << 13;
+
+/// Renders one string's events into `out` (added), at `rate`.
+fn render_string(events: &[Event], rate: f64, out: &mut [f32], seed: u32) {
+    let mut buf = vec![0f32; MAX_DELAY];
+    let mut w = 0usize;
+    let mut noise = Noise(seed | 1);
+    let read = |buf: &[f32], w: usize, d: f64| {
+        let d = d.clamp(2.0, (MAX_DELAY - 2) as f64);
+        let i = d.floor() as usize;
+        let f = (d - i as f64) as f32;
+        let a = buf[(w + MAX_DELAY - i) & (MAX_DELAY - 1)];
+        let b = buf[(w + MAX_DELAY - i - 1) & (MAX_DELAY - 1)];
+        a + (b - a) * f
+    };
+    for (k, e) in events.iter().enumerate() {
+        let next = events.get(k + 1).map_or(f64::INFINITY, |n| n.start);
+        let from = (e.start * rate).round().max(0.0) as usize;
+        if from >= out.len() {
+            break;
+        }
+        // until the next event, or until the damped string is quiet
+        let damp_at = e.end.min(next);
+        let last = ((next.min(damp_at + 0.5)) * rate).round().min(out.len() as f64) as usize;
+        if e.pluck > 0.0 {
+            // the pick stops what was ringing
+            for x in buf.iter_mut() {
+                *x *= 0.3;
+            }
+        }
+        // the pluck: filtered noise, one period long, with the pick position's comb
+        let f0 = 440.0 * 2f64.powf((e.pitch as f64 - 69.0) / 12.0);
+        let period = (rate / f0).max(2.0);
+        let burst = period.round() as usize;
+        let mut exc: Vec<f32> = Vec::new();
+        if e.pluck > 0.0 {
+            let a = 0.15 + 0.8 * e.bright;
+            let mut lp = 0.0;
+            exc = (0..burst)
+                .map(|_| {
+                    lp += a * (noise.next() - lp);
+                    lp
+                })
+                .collect();
+            let pick = ((burst as f32) * 0.13).round() as usize;
+            for i in (pick..burst).rev() {
+                exc[i] -= exc[i - pick];
+            }
+            let peak = exc.iter().fold(1e-6f32, |m, x| m.max(x.abs()));
+            let gain = e.pluck / peak;
+            exc.iter_mut().for_each(|x| *x *= gain);
+        }
+        let damp_n = (damp_at * rate) as usize;
+        let mut lp = 0.0f32;
+        for (i, o) in out.iter_mut().enumerate().take(last).skip(from) {
+            let t = i as f64 / rate;
+            let f = 440.0 * 2f64.powf((e.pitch_at(t) as f64 - 69.0) / 12.0);
+            let ring = if i < damp_n { e.ring } else { 0.06 };
+            let g = 10f32.powf(-3.0 / (ring * f as f32));
+            // two-point average as the loop's low-pass (half a sample of delay)
+            let d = rate / f - 0.5;
+            let a = read(&buf, w, d);
+            let b = read(&buf, w, d + 1.0);
+            let mut y = g * 0.5 * (a + b);
+            if e.noisy {
+                y *= 0.9;
+            }
+            if let Some(x) = exc.get(i - from) {
+                y += *x;
+            }
+            lp += 0.5 * (y - lp);
+            buf[w] = y;
+            w = (w + 1) & (MAX_DELAY - 1);
+            *o += if e.noisy { lp } else { y };
+        }
+        if (last as f64) < (next * rate).min(out.len() as f64) {
+            buf.iter_mut().for_each(|x| *x = 0.0);
+        }
+    }
+}
+
+/// One-pole low-pass over a buffer.
+fn lowpass(x: &mut [f32], hz: f64, rate: f64) {
+    let a = (1.0 - (-std::f64::consts::TAU * hz / rate).exp()) as f32;
+    let mut s = 0.0;
+    for v in x.iter_mut() {
+        s += a * (*v - s);
+        *v = s;
+    }
+}
+
+/// One-pole high-pass over a buffer.
+fn highpass(x: &mut [f32], hz: f64, rate: f64) {
+    let a = (1.0 - (-std::f64::consts::TAU * hz / rate).exp()) as f32;
+    let mut s = 0.0;
+    for v in x.iter_mut() {
+        s += a * (*v - s);
+        *v -= s;
+    }
+}
+
+/// A track of the score as mono audio, `frames` long at `rate`.
+pub fn render_track(score: &Score, ti: usize, rate: u32, frames: usize) -> Vec<f32> {
+    let rate_f = rate as f64;
+    let mut out = vec![0f32; frames];
+    for (s, events) in string_events(score, ti).iter().enumerate() {
+        render_string(events, rate_f, &mut out, 0x9e37_79b9 ^ ((ti as u32) << 8) ^ s as u32);
+    }
+    let program = score.tracks[ti].program;
+    match program {
+        // overdriven and distorted guitar
+        29 | 30 => {
+            let drive = if program == 30 { 14.0 } else { 5.0 };
+            highpass(&mut out, 90.0, rate_f);
+            out.iter_mut().for_each(|v| *v = (*v * drive).tanh() * 0.35);
+            lowpass(&mut out, 4500.0, rate_f);
+            lowpass(&mut out, 6000.0, rate_f);
+        }
+        32..=39 => {
+            lowpass(&mut out, 2500.0, rate_f);
+            out.iter_mut().for_each(|v| *v *= 0.5);
+        }
+        _ => {
+            lowpass(&mut out, 7000.0, rate_f);
+            out.iter_mut().for_each(|v| *v *= 0.3);
+        }
+    }
+    out
+}
+
+/// How long the score plays, in seconds.
+pub fn length(score: &Score) -> f64 {
+    score.timeline().last().map_or(0.0, |p| p.end()) + 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_note(n: Note, program: u8) -> Score {
+        let mut bar = MasterBar::new(4, 4);
+        bar.times = vec![0.0, 0.5, 1.0, 1.5, 2.0];
+        Score {
+            title: String::new(),
+            artist: String::new(),
+            tempo: 120.0,
+            bars: vec![bar],
+            tracks: vec![Track {
+                name: "g".into(),
+                instrument: Instrument::Guitar,
+                stem: None,
+                strings: vec![64, 59, 55, 50, 45, 40],
+                frets: 22,
+                capo: 0,
+                program,
+                bars: vec![Bar { beats: vec![Beat { dur: Duration::plain(1), notes: vec![n], text: None }] }],
+            }],
+        }
+    }
+
+    /// The strongest period in a stretch, by autocorrelation, in Hz.
+    fn pitch(x: &[f32], rate: f64) -> f64 {
+        let best = (20..1000)
+            .max_by(|&a, &b| {
+                let c = |l: usize| x.iter().zip(&x[l..]).map(|(p, q)| p * q).sum::<f32>();
+                c(a).total_cmp(&c(b))
+            })
+            .unwrap();
+        rate / best as f64
+    }
+
+    #[test]
+    fn plays_in_tune() {
+        let rate = 44100;
+        // A on the 5th fret of the high E string: 440 Hz
+        let out = render_track(&one_note(Note::new(1, 5), 27), 0, rate, rate as usize * 3);
+        let hz = pitch(&out[4410..8820], rate as f64);
+        assert!((hz - 440.0).abs() < 8.0, "{hz}");
+        let peak = out.iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.05 && peak < 1.0, "{peak}");
+        // silent before the note and after it is let go
+        assert!(out[(2.6 * rate as f64) as usize..].iter().all(|x| x.abs() < 0.01));
+    }
+
+    #[test]
+    fn bends_raise_the_pitch() {
+        let rate = 44100;
+        let mut n = Note::new(1, 5);
+        n.bend = Some(Bend::up(2.0));
+        let out = render_track(&one_note(n, 27), 0, rate, rate as usize * 3);
+        let hz = pitch(&out[(1.2 * rate as f64) as usize..(1.3 * rate as f64) as usize], rate as f64);
+        assert!((hz - 493.9).abs() < 10.0, "{hz}");
+    }
+
+    #[test]
+    fn palm_mutes_are_short() {
+        let rate = 44100;
+        let mut n = Note::new(6, 0);
+        n.palm_mute = true;
+        let out = render_track(&one_note(n, 30), 0, rate, rate as usize * 3);
+        let rms = |a: usize, b: usize| (out[a..b].iter().map(|x| x * x).sum::<f32>() / (b - a) as f32).sqrt();
+        assert!(rms(0, 4410) > 10.0 * rms(44100, 48510), "{} {}", rms(0, 4410), rms(44100, 48510));
+    }
+}

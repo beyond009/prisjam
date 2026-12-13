@@ -1,10 +1,12 @@
-//! Guitar Pro 5 files (version 5.00) from `tab::Tab`s: one track per tab, bars and time signatures
-//! from the beat grid, the tempo following it bar by bar (so playback keeps pace with the
-//! recording), section markers on bars and chord names over the first track. The layout follows
-//! PyGuitarPro's GP5 writer (`guitarpro/gp5.py`), which tools/ci/check_gp5.py reads the result
-//! back with.
+//! Scores from `tab::Tab`s, and Guitar Pro 5 files of them (written by `score::gp`): one track
+//! per tab, bars and time signatures from the beat grid, each bar tied to where it was played,
+//! the tempo following the grid bar by bar (so Guitar Pro's playback keeps pace with the
+//! recording), section markers on bars and chord names over the first track.
+//! tools/ci/check_gp5.py reads the files back with PyGuitarPro.
 
-use crate::tab::{Event, Fretted, Grid, Instrument, Tab, TICKS_PER_BEAT};
+#[cfg(test)]
+use crate::tab::Instrument;
+use crate::tab::{Event, Fretted, Grid, Tab, TICKS_PER_BEAT};
 use anyhow::Result;
 use std::path::Path;
 
@@ -85,6 +87,79 @@ fn nearest_beat(grid: &Grid, t: f64) -> u64 {
     (k as u64 + (f >= 0.5) as u64) * TICKS_PER_BEAT
 }
 
+pub fn encode(song: &Song) -> Vec<u8> {
+    score::gp::write(&to_score(song))
+}
+
+/// The tabs as a score, bars tied to the grid's beats.
+pub fn to_score(song: &Song) -> score::Score {
+    let grid = song.grid;
+    let (tempo, marks) = tempo_marks(grid);
+    let mut bars: Vec<score::MasterBar> = (0..grid.bars.len())
+        .map(|m| {
+            let r = grid.bar(m);
+            let mut b = score::MasterBar::new(r.len() as u8, 4);
+            b.times = grid.beats[r.start..=r.end].to_vec();
+            b.tempo = marks[m].map(|t| t as f32);
+            b
+        })
+        .collect();
+    for (t, name) in &song.sections {
+        if !bars.is_empty() {
+            bars[nearest_bar(grid, *t)].section = Some(name.clone());
+        }
+    }
+
+    // chord names over the first track, each on the beat nearest its start
+    let mut chords: Vec<(u64, &str)> = Vec::new();
+    for (t, name) in &song.chords {
+        let tick = nearest_beat(grid, *t);
+        match chords.last().copied() {
+            // two on one beat: the later one
+            Some((at, _)) if at == tick => chords.last_mut().unwrap().1 = name,
+            Some((_, same)) if same == name => {}
+            _ => chords.push((tick, name)),
+        }
+    }
+    let cuts: Vec<u64> = chords.iter().map(|c| c.0).collect();
+
+    let tracks = song
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(ti, t)| score::Track {
+            name: t.name.to_string(),
+            instrument: t.tab.instrument,
+            stem: None,
+            strings: t.tab.tuning.strings.clone(),
+            frets: t.tab.tuning.frets,
+            capo: 0,
+            program: t.program,
+            bars: (0..grid.bars.len())
+                .map(|m| score::Bar {
+                    beats: bar_beats(t.tab, grid, m, if ti == 0 { &cuts } else { &[] })
+                        .into_iter()
+                        .map(|b| score::Beat {
+                            dur: b.dur.to_score(),
+                            notes: b
+                                .notes
+                                .iter()
+                                .map(|f| score::Note { tie: b.tie, ..score::Note::new(f.string, f.fret) })
+                                .collect(),
+                            text: if ti == 0 {
+                                chords.binary_search_by_key(&b.tick, |c| c.0).ok().map(|i| chords[i].1.to_string())
+                            } else {
+                                None
+                            },
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect();
+    score::Score { title: song.title.to_string(), artist: song.artist.to_string(), tempo: tempo as f32, bars, tracks }
+}
+
 pub fn write(path: &Path, song: &Song) -> Result<()> {
     std::fs::write(path, encode(song))?;
     Ok(())
@@ -96,6 +171,16 @@ struct Dur {
     value: i8,
     dotted: bool,
     triplet: bool,
+}
+
+impl Dur {
+    fn to_score(self) -> score::Duration {
+        score::Duration {
+            value: 1 << (self.value + 2),
+            dots: self.dotted as u8,
+            tuplet: self.triplet.then_some([3, 2]),
+        }
+    }
 }
 
 const fn dur(value: i8, dotted: bool, triplet: bool) -> Dur {
@@ -224,8 +309,10 @@ fn dur_ticks(d: Dur) -> u64 {
     }
 }
 
+#[cfg(test)]
 struct W(Vec<u8>);
 
+#[cfg(test)]
 impl W {
     fn u8(&mut self, v: u8) {
         self.0.push(v);
@@ -258,6 +345,7 @@ impl W {
     }
 }
 
+#[cfg(test)]
 /// Text as Guitar Pro 5 stores it (one byte per character). Anything outside Latin-1, such as a
 /// Chinese title, would come out garbled, so it is left out.
 fn latin1(s: &str, max: usize) -> Vec<u8> {
@@ -275,6 +363,7 @@ fn latin1(s: &str, max: usize) -> Vec<u8> {
     s.chars().take(max).map(|c| c as u8).collect()
 }
 
+#[cfg(test)]
 /// MIDI channel (0-based) of track `i`, skipping the drum channel; its effect channel is the next one.
 fn channel(i: usize) -> usize {
     let c = 2 * i;
@@ -285,7 +374,8 @@ fn channel(i: usize) -> usize {
     }
 }
 
-pub fn encode(song: &Song) -> Vec<u8> {
+#[cfg(test)]
+fn encode_old(song: &Song) -> Vec<u8> {
     let grid = song.grid;
     let mut w = W(Vec::with_capacity(1 << 16));
     w.byte_size_string("FICHIER GUITAR PRO v5.00", 30);
@@ -576,6 +666,51 @@ mod tests {
         assert!((t - grid.beats[*grid.bars.last().unwrap() + 4]).abs() < MAX_DRIFT, "{t}");
     }
 
+    /// The score route writes the same bytes as the old direct writer did, on a busy random tab.
+    #[test]
+    fn same_as_the_direct_writer() {
+        let mut seed = 12345u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let beats: Vec<f64> = (0..130).map(|i| i as f64 * 0.31 + 0.01 * (i % 3) as f64).collect();
+        let downbeats: Vec<f64> = beats.iter().step_by(4).copied().collect();
+        let grid = Grid::new(&beats, &downbeats, Some(4), 0.0);
+        let mut notes = Vec::new();
+        let mut t = 0.2;
+        while t < 38.0 {
+            let len = 0.05 + rnd() * 0.6;
+            for k in 0..1 + (rnd() * 3.0) as usize {
+                notes.push(crate::Note {
+                    start: t,
+                    end: t + len,
+                    pitch: 40 + (rnd() * 36.0) as u8 + k as u8,
+                    amplitude: 0.5,
+                    bends: None,
+                });
+            }
+            t += 0.07 + rnd() * 0.5;
+        }
+        let tab = Tab::new(&notes, &grid, Instrument::Guitar, crate::tab::Tuning::guitar());
+        let song = Song {
+            title: "Random",
+            artist: "Nobody",
+            grid: &grid,
+            tracks: vec![
+                Track { name: "Guitar", tab: &tab, program: 27 },
+                Track { name: "Again", tab: &tab, program: 29 },
+            ],
+            sections: vec![(0.0, "Intro".into()), (10.0, "Verse".into()), (20.5, "Chorus".into())],
+            chords: (0..30).map(|i| (i as f64 * 1.27, ["C", "G", "Am", "F♯m"][i % 4].to_string())).collect(),
+        };
+        let mut s = to_score(&song);
+        for t in &mut s.tracks {
+            t.frets = 24;
+        }
+        assert_eq!(score::gp::write(&s), encode_old(&song));
+    }
+
     #[test]
     fn ties_over_the_bar() {
         let b: Vec<f64> = (0..8).map(|i| i as f64 * 0.5).collect();
@@ -606,5 +741,16 @@ mod tests {
             chords: vec![(1.5, "C".into())],
         });
         assert_eq!(&bytes[1..25], b"FICHIER GUITAR PRO v5.00");
+        let song = Song {
+            title: "t",
+            artist: "",
+            grid: &grid,
+            tracks: vec![Track { name: "Guitar", tab: &tab, program: 27 }],
+            sections: vec![(2.0, "Chorus".into())],
+            chords: vec![(1.5, "C".into())],
+        };
+        let mut s = to_score(&song);
+        s.tracks[0].frets = 24; // the old writer always said 24
+        assert_eq!(score::gp::write(&s), encode_old(&song));
     }
 }

@@ -26,6 +26,10 @@
 //!                                      to the beat model unresampled, as in compare_beats.py)
 //!   prisjam weights CKPT MODEL.json OUT.weights   (a model's .weights from its author's checkpoint,
 //!                                      as the app builds it; see export_roformer.py --graph-only)
+//!   prisjam score IN.gp3|gp4|gp5 [--wav OUT.wav [--track N [--plucks OUT.json]]] [--gp5 OUT.gp5] [--json OUT.json]
+//!                                      (reads a Guitar Pro score; plays every track with the
+//!                                      plucked-string synth into OUT.wav, writes it back as GP5 or
+//!                                      as Prisjam's score JSON)
 //!   prisjam play-check INPUT            (opens the audio output and plays INPUT at gain 0: silent)
 
 use anyhow::{bail, Context, Result};
@@ -46,6 +50,66 @@ fn main() -> Result<()> {
         }
     }
     match cmd.as_str() {
+        "score" => {
+            let input = PathBuf::from(pos.first().context("score IN.gp5")?);
+            let (score, skipped) = score::gp::read(&std::fs::read(&input)?)?;
+            let order = score.play_order();
+            println!(
+                "{:?} by {:?}: {} bars ({} played), tempo {}, {:?}",
+                score.title,
+                score.artist,
+                score.bars.len(),
+                order.len(),
+                score.tempo,
+                skipped
+            );
+            for t in &score.tracks {
+                let notes: usize = t.bars.iter().flat_map(|b| &b.beats).map(|b| b.notes.len()).sum();
+                println!("  {:<24} {:?} program {:3} strings {:?} capo {} notes {}", t.name, t.instrument, t.program, t.strings, t.capo, notes);
+            }
+            if let Some(out) = opts.get("gp5") {
+                std::fs::write(out, score::gp::write(&score))?;
+            }
+            if let Some(out) = opts.get("json") {
+                std::fs::write(out, serde_json::to_string(&score)?)?;
+            }
+            if let Some(out) = opts.get("wav") {
+                let rate = 44100;
+                let frames = (score::synth::length(&score) * rate as f64) as usize;
+                let t = Instant::now();
+                let only: Option<usize> = opts.get("track").map(|t| t.parse()).transpose()?;
+                if let (Some(ti), Some(out)) = (only, opts.get("plucks")) {
+                    let p: Vec<_> = score::synth::plucks(&score, ti).into_iter().map(|(s, e, p)| serde_json::json!({"start": s, "end": e, "pitch": p})).collect();
+                    std::fs::write(out, serde_json::to_string(&p)?)?;
+                }
+                let tracks: Vec<Vec<f32>> = std::thread::scope(|s| {
+                    let jobs: Vec<_> = (0..score.tracks.len())
+                        .filter(|i| only.is_none_or(|o| o == *i))
+                        .map(|i| {
+                            let score = &score;
+                            s.spawn(move || score::synth::render_track(score, i, rate, frames))
+                        })
+                        .collect();
+                    jobs.into_iter().map(|j| j.join().unwrap()).collect()
+                });
+                println!("rendered {:.1} s in {:.2?}", frames as f64 / rate as f64, t.elapsed());
+                // tracks spread a little left and right
+                let mut l = vec![0f32; frames];
+                let mut r = vec![0f32; frames];
+                let n = tracks.len().max(1) as f32;
+                for (i, x) in tracks.iter().enumerate() {
+                    let pan = if tracks.len() == 1 { 0.5 } else { 0.25 + 0.5 * i as f32 / (n - 1.0) };
+                    for (k, v) in x.iter().enumerate() {
+                        l[k] += v * (1.0 - pan);
+                        r[k] += v * pan;
+                    }
+                }
+                let peak = l.iter().chain(&r).fold(1e-6f32, |m, x| m.max(x.abs()));
+                let g = (0.9 / peak).min(1.0);
+                l.iter_mut().chain(r.iter_mut()).for_each(|x| *x *= g);
+                audio_io::write_wav(Path::new(out), &[l, r], rate)?;
+            }
+        }
         "separate" => {
             let input = PathBuf::from(pos.first().context("separate INPUT")?);
             let model = PathBuf::from(opts.get("model").map_or("models/htdemucs_6s.onnx", String::as_str));

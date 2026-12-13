@@ -1,0 +1,12 @@
+[package]
+name = "score"
+description = "Tablature scores: the model, editing, Guitar Pro files and a plucked-string synth."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
