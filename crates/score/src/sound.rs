@@ -172,6 +172,78 @@ fn string_midi(events: &[crate::synth::Event], channels: [u8; 2], tune: f32, out
     }
 }
 
+/// How hard each drum is usually struck (General MIDI keys), as a drummer balances the kit.
+fn drum_base(key: u8) -> f32 {
+    match key {
+        35 | 36 => 100.0,                     // kick
+        38 | 40 => 105.0,                     // snare
+        37 => 80.0,                           // side stick
+        41 | 43 | 45 | 47 | 48 | 50 => 100.0, // toms
+        42 => 75.0,                           // closed hi-hat
+        44 => 60.0,                           // pedal hi-hat
+        46 => 85.0,                           // open hi-hat
+        49 | 52 | 55 | 57 => 110.0,           // crash, china, splash
+        51 | 59 => 85.0,                      // ride
+        53 => 95.0,                           // ride bell
+        _ => 90.0,
+    }
+}
+
+/// A drum part as a drummer plays it: each drum at its own level, the file's dynamics against the
+/// part's usual one, the time-keeping cymbals (hi-hat, ride) leaning on the beat and lighter on
+/// the sixteenths between, the backbeat snare a little stronger, fast notes on one drum
+/// alternating between the hands, and every beat a little early or late (the drums struck
+/// together staying together) and every note a little harder or softer, repeatably.
+fn drum_midi(score: &Score, track: &Track, out: &mut Vec<Ev>) {
+    let usual = crate::synth::usual_velocity(track);
+    // the last stroke on each key: when, and which hand
+    let mut last: [(f64, bool); 128] = [(f64::NEG_INFINITY, false); 128];
+    for (pi, played) in score.timeline().into_iter().enumerate() {
+        let bar = &score.bars[played.bar];
+        let Some(tb) = track.bars.get(played.bar) else { continue };
+        let mut tick = 0;
+        for (bi, beat) in tb.beats.iter().enumerate() {
+            let at = tick;
+            let t0 = played.time(bar, tick.min(bar.ticks()));
+            tick += beat.dur.ticks();
+            let seed = (pi as u32) << 8 | bi as u32;
+            let t = (t0 + 0.004 * (2.0 * crate::synth::hash01(7, seed, 0) as f64 - 1.0)).max(0.0);
+            let in_beat = at % QUARTER;
+            let backbeat = in_beat == 0 && (at / QUARTER) % 2 == 1;
+            for n in &beat.notes {
+                let key = n.fret.min(127);
+                let mut v = drum_base(key) * (n.velocity.unwrap_or(FORTE) as f32 / usual).clamp(0.3, 1.5);
+                if matches!(key, 42 | 44 | 46 | 51 | 53 | 59) {
+                    v += match in_beat {
+                        0 => 10.0,
+                        x if x == QUARTER / 2 => 0.0,
+                        _ => -12.0,
+                    };
+                }
+                if backbeat && matches!(key, 38 | 40) {
+                    v += 5.0;
+                }
+                if n.accent {
+                    v += 20.0;
+                } else if n.ghost {
+                    v = drum_base(key) * 0.4;
+                }
+                // fast strokes on one drum: the other hand, a little softer
+                let (when, hand) = last[key as usize];
+                let hand = if t - when < 0.15 { !hand } else { false };
+                if hand {
+                    v -= 6.0;
+                }
+                last[key as usize] = (t, hand);
+                v += 6.0 * (2.0 * crate::synth::hash01(8, seed, key as u32) - 1.0);
+                let vel = v.round().clamp(1.0, 127.0) as u8;
+                out.push((t, 9, Msg::On(key, vel)));
+                out.push((t + 0.25, 9, Msg::Off(key)));
+            }
+        }
+    }
+}
+
 /// The part's MIDI as played in `take` (another pass of the same part is played a little
 /// differently, and `tune` semitones off).
 fn events(score: &Score, part: Part, take: u32, tune: f32) -> Vec<Ev> {
@@ -188,26 +260,7 @@ fn events(score: &Score, part: Part, take: u32, tune: f32) -> Vec<Ev> {
         }
         Part::Drums(di) => {
             let Some(track) = score.drums.get(di) else { return out };
-            for played in score.timeline() {
-                let bar = &score.bars[played.bar];
-                let Some(tb) = track.bars.get(played.bar) else { continue };
-                let mut tick = 0;
-                for beat in &tb.beats {
-                    let t = played.time(bar, tick.min(bar.ticks()));
-                    tick += beat.dur.ticks();
-                    for n in &beat.notes {
-                        let vel = if n.accent {
-                            120
-                        } else if n.ghost {
-                            50
-                        } else {
-                            96
-                        };
-                        out.push((t, 9, Msg::On(n.fret.min(127), vel)));
-                        out.push((t + 0.25, 9, Msg::Off(n.fret.min(127))));
-                    }
-                }
-            }
+            drum_midi(score, track, &mut out);
         }
     }
     // offs before ons at the same moment, so a note struck again sounds again
@@ -667,6 +720,72 @@ mod tests {
         };
         assert!((pitch(0.1) - 440.0).abs() < 10.0, "{}", pitch(0.1));
         assert!((pitch(1.6) - 493.9).abs() < 12.0, "{}", pitch(1.6));
+    }
+
+    /// A bar of eighth notes on a drum track, each beat these notes.
+    fn drums(beats: Vec<Vec<Note>>) -> Score {
+        let mut s = guitar(vec![]);
+        s.tracks.clear();
+        let mut bar = MasterBar::new(4, 4);
+        bar.times = vec![0.0, 0.5, 1.0, 1.5, 2.0];
+        s.bars = vec![bar];
+        let beats = beats.into_iter().map(|notes| Beat { dur: Duration::plain(8), notes, text: None }).collect();
+        s.drums = vec![Track {
+            name: "Drums".into(),
+            instrument: Instrument::Drums,
+            stem: None,
+            strings: vec![],
+            frets: 0,
+            capo: 0,
+            program: 0,
+            bars: vec![Bar { beats }],
+        }];
+        s
+    }
+
+    fn velocities(s: &Score) -> Vec<(u8, u8)> {
+        events_of(s, Part::Drums(0))
+            .iter()
+            .filter_map(|e| match e.2 {
+                Msg::On(k, v) => Some((k, v)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn drums_lean_on_the_beat() {
+        let hat = Note::new(1, 42);
+        let snare = Note::new(1, 38);
+        let s = drums(
+            (0..8).map(|i| if i % 4 == 2 { vec![hat.clone(), snare.clone()] } else { vec![hat.clone()] }).collect(),
+        );
+        let v = velocities(&s);
+        let hats: Vec<i32> = v.iter().filter(|x| x.0 == 42).map(|x| x.1 as i32).collect();
+        // the hi-hat on the beats louder than between them
+        let on: i32 = hats.iter().step_by(2).sum::<i32>() / 4;
+        let off: i32 = hats.iter().skip(1).step_by(2).sum::<i32>() / 4;
+        assert!(on > off + 4, "{hats:?}");
+        // the snare well over the hi-hat
+        assert!(v.iter().filter(|x| x.0 == 38).all(|x| x.1 as i32 > on + 15), "{v:?}");
+    }
+
+    #[test]
+    fn dynamics_are_taken_against_the_part() {
+        let mut loud = Note::new(1, 38);
+        loud.velocity = Some(127);
+        let mut soft = Note::new(1, 38);
+        soft.velocity = Some(47);
+        // a part marked fff throughout plays at its usual level, not all at the top
+        let fff = velocities(&drums(vec![vec![loud.clone()]; 8]));
+        let f = velocities(&drums(vec![vec![Note::new(1, 38)]; 8]));
+        let mean = |v: &[(u8, u8)]| v.iter().map(|x| x.1 as i32).sum::<i32>() / v.len() as i32;
+        assert!((mean(&fff) - mean(&f)).abs() <= 3, "{fff:?} {f:?}");
+        // a piano note in a forte part is soft
+        let mut beats = vec![vec![Note::new(1, 38)]; 8];
+        beats[4] = vec![soft];
+        let v = velocities(&drums(beats));
+        assert!((v[4].1 as i32) < mean(&f) - 30, "{v:?}");
     }
 
     #[test]

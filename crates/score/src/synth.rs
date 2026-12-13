@@ -69,10 +69,23 @@ fn harmonic_step(fret: u8) -> f32 {
     }
 }
 
+/// The track's usual velocity: the median of its notes' (unmarked notes forte). Dynamics are taken
+/// against it, as some tabs mark a whole track fff.
+pub(crate) fn usual_velocity(track: &Track) -> f32 {
+    let mut v: Vec<u8> =
+        track.bars.iter().flat_map(|b| &b.beats).flat_map(|b| &b.notes).map(|n| n.velocity.unwrap_or(FORTE)).collect();
+    if v.is_empty() {
+        return FORTE as f32;
+    }
+    let mid = v.len() / 2;
+    *v.select_nth_unstable(mid).1 as f32
+}
+
 /// The events of each string of a track, in seconds.
 pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
     let track = &score.tracks[ti];
     let bass = track.instrument == Instrument::Bass;
+    let usual = usual_velocity(track);
     let mut strings: Vec<Vec<Event>> = vec![Vec::new(); track.strings.len()];
     // the note before on each string, for ties, hammer-ons and slides
     let mut last: Vec<Option<Note>> = vec![None; track.strings.len()];
@@ -103,13 +116,16 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                     Some(_) => pitch += 12.0,
                     None => {}
                 }
-                let level = if n.accent {
-                    1.0
-                } else if n.ghost {
-                    0.35
-                } else {
-                    0.75
-                };
+                // the dynamic marked, against the track's usual one
+                let dynamic = (n.velocity.unwrap_or(FORTE) as f32 / usual).clamp(0.4, 1.4);
+                let level = dynamic
+                    * if n.accent {
+                        1.0
+                    } else if n.ghost {
+                        0.35
+                    } else {
+                        0.75
+                    };
                 let (mut ring, mut bright) = if bass { (2.5, 0.35) } else { (3.0, 0.6) };
                 // lower notes ring longer
                 ring *= (1.0 + (60.0 - pitch) / 48.0).clamp(0.5, 1.6);
@@ -176,7 +192,7 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
 }
 
 /// A repeatable number in 0..1 from a few others.
-fn hash01(a: u32, b: u32, c: u32) -> f32 {
+pub(crate) fn hash01(a: u32, b: u32, c: u32) -> f32 {
     let mut h = a.wrapping_mul(0x9e37_79b9) ^ b.wrapping_mul(0x85eb_ca6b) ^ c.wrapping_mul(0xc2b2_ae35);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2c1b_3c6d);
