@@ -237,8 +237,9 @@ fn doubled(score: &Score, part: Part, preset: &Preset) -> bool {
     struck > 0 && chords * 2 >= struck
 }
 
-/// The part as stereo audio at `rate`, `frames` long, played with `preset` of the font. A distorted
-/// rhythm part is played twice, a little differently, one take on each side.
+/// The part as stereo audio at `rate`, `frames` long, played with `preset` of the font, through
+/// the sound of its instrument (`tone`) and a room. A distorted rhythm part is played twice, a
+/// little differently, one take on each side.
 pub fn render(
     score: &Score,
     part: Part,
@@ -247,109 +248,212 @@ pub fn render(
     rate: u32,
     frames: usize,
 ) -> Result<[Vec<f32>; 2]> {
-    let distorted = preset.bank == 0 && (29..=30).contains(&preset.preset);
-    if !doubled(score, part, preset) {
-        let [mut l, mut r] = render_take(score, part, font, preset, rate, frames, 0, 0.0)?;
-        if distorted {
-            cabinet(&mut l, rate);
-            cabinet(&mut r, rate);
+    let [mut left, mut right] = if doubled(score, part, preset) {
+        let [al, ar] = render_take(score, part, font, preset, rate, frames, 0, 0.0)?;
+        let [bl, br] = render_take(score, part, font, preset, rate, frames, 1, 0.06)?;
+        // each take mostly to its side; together about as loud as one in the middle
+        let (near, far) = (0.95f32, 0.3f32);
+        let mut left = vec![0f32; frames];
+        let mut right = vec![0f32; frames];
+        for i in 0..frames {
+            let a = 0.5 * (al[i] + ar[i]);
+            let b = 0.5 * (bl[i] + br[i]);
+            left[i] = near * a + far * b;
+            right[i] = far * a + near * b;
         }
-        room(&mut l, &mut r, rate);
-        return Ok([l, r]);
+        [left, right]
+    } else {
+        render_take(score, part, font, preset, rate, frames, 0, 0.0)?
+    };
+    if !matches!(part, Part::Drums(_)) {
+        let filters = tone(preset);
+        level_kept(&mut left, &mut right, |l, r| {
+            for f in &filters {
+                f.run(l, rate);
+                f.run(r, rate);
+            }
+        });
     }
-    let [al, ar] = render_take(score, part, font, preset, rate, frames, 0, 0.0)?;
-    let [bl, br] = render_take(score, part, font, preset, rate, frames, 1, 0.06)?;
-    // each take mostly to its side; together about as loud as one in the middle
-    let (near, far) = (0.95f32, 0.3f32);
-    let mut left = vec![0f32; frames];
-    let mut right = vec![0f32; frames];
-    for i in 0..frames {
-        let a = 0.5 * (al[i] + ar[i]);
-        let b = 0.5 * (bl[i] + br[i]);
-        left[i] = near * a + far * b;
-        right[i] = far * a + near * b;
-    }
-    cabinet(&mut left, rate);
-    cabinet(&mut right, rate);
     room(&mut left, &mut right, rate);
     Ok([left, right])
 }
 
-/// A two-pole filter (RBJ biquad), run over `x`.
-fn biquad(x: &mut [f32], rate: u32, hz: f32, q: f32, high: bool) {
-    let w = std::f32::consts::TAU * hz / rate as f32;
-    let (sin, cos) = w.sin_cos();
-    let alpha = sin / (2.0 * q);
-    let a0 = 1.0 + alpha;
-    let (b0, b1) = if high { ((1.0 + cos) / 2.0, -(1.0 + cos)) } else { ((1.0 - cos) / 2.0, 1.0 - cos) };
-    let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b0 / a0, -2.0 * cos / a0, (1.0 - alpha) / a0);
-    let (mut x1, mut x2, mut y1, mut y2) = (0f32, 0f32, 0f32, 0f32);
-    for v in x.iter_mut() {
-        let y = b0 * *v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-        x2 = x1;
-        x1 = *v;
-        y2 = y1;
-        y1 = y;
-        *v = y;
+/// A two-pole filter (RBJ's cookbook).
+#[derive(Debug, Clone, Copy)]
+enum Filter {
+    HighPass(f32, f32),
+    LowPass(f32, f32),
+    /// Hz, Q, dB.
+    Peak(f32, f32, f32),
+    /// Below Hz, dB.
+    LowShelf(f32, f32),
+    /// Above Hz, dB.
+    HighShelf(f32, f32),
+}
+
+impl Filter {
+    fn run(self, x: &mut [f32], rate: u32) {
+        let hz = match self {
+            Filter::HighPass(hz, _)
+            | Filter::LowPass(hz, _)
+            | Filter::Peak(hz, _, _)
+            | Filter::LowShelf(hz, _)
+            | Filter::HighShelf(hz, _) => hz,
+        };
+        let w = std::f32::consts::TAU * hz / rate as f32;
+        let (sin, cos) = w.sin_cos();
+        let (b0, b1, b2, a0, a1, a2) = match self {
+            Filter::HighPass(_, q) => {
+                let al = sin / (2.0 * q);
+                ((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + al, -2.0 * cos, 1.0 - al)
+            }
+            Filter::LowPass(_, q) => {
+                let al = sin / (2.0 * q);
+                ((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0, 1.0 + al, -2.0 * cos, 1.0 - al)
+            }
+            Filter::Peak(_, q, db) => {
+                let a = 10f32.powf(db / 40.0);
+                let al = sin / (2.0 * q);
+                (1.0 + al * a, -2.0 * cos, 1.0 - al * a, 1.0 + al / a, -2.0 * cos, 1.0 - al / a)
+            }
+            Filter::LowShelf(_, db) => {
+                let a = 10f32.powf(db / 40.0);
+                // shelf slope 1
+                let al = sin / 2.0 * 2f32.sqrt();
+                let sa = 2.0 * a.sqrt() * al;
+                (
+                    a * ((a + 1.0) - (a - 1.0) * cos + sa),
+                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                    a * ((a + 1.0) - (a - 1.0) * cos - sa),
+                    (a + 1.0) + (a - 1.0) * cos + sa,
+                    -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                    (a + 1.0) + (a - 1.0) * cos - sa,
+                )
+            }
+            Filter::HighShelf(_, db) => {
+                let a = 10f32.powf(db / 40.0);
+                let al = sin / 2.0 * 2f32.sqrt();
+                let sa = 2.0 * a.sqrt() * al;
+                (
+                    a * ((a + 1.0) + (a - 1.0) * cos + sa),
+                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                    a * ((a + 1.0) + (a - 1.0) * cos - sa),
+                    (a + 1.0) - (a - 1.0) * cos + sa,
+                    2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                    (a + 1.0) - (a - 1.0) * cos - sa,
+                )
+            }
+        };
+        let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+        let (mut x1, mut x2, mut y1, mut y2) = (0f32, 0f32, 0f32, 0f32);
+        for v in x.iter_mut() {
+            let y = b0 * *v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = *v;
+            y2 = y1;
+            y1 = y;
+            *v = y;
+        }
     }
 }
 
-/// A guitar speaker cabinet after the distorted sounds: the font's samples keep the amp's fizz
-/// above 6 kHz and too much low rumble, which a 12-inch speaker would not pass (the long-term
-/// spectrum of a distorted rhythm part against the guitars of the record).
-fn cabinet(x: &mut [f32], rate: u32) {
-    biquad(x, rate, 90.0, 0.7, true);
-    biquad(x, rate, 5500.0, 0.7, false);
-    biquad(x, rate, 5500.0, 0.9, false);
+/// What a recorded instrument of this kind sounds like beyond the font's samples, matched on the
+/// long-term spectra of the guitars of records against their tabs played with the built-in sounds
+/// (third octaves, relative to 1 kHz):
+/// - distorted (29, 30): a 12-inch speaker cabinet; the samples kept the amp's fizz above 6 kHz
+///   (6-25 dB too much) and too much rumble (Back in Black, Enter Sandman);
+/// - clean electric (26-28): an amp's speaker; the samples lacked 8-12 dB at 1.2-4 kHz, and the
+///   low body around 140 Hz (Come as You Are);
+/// - acoustic (24, 25): the samples are dull and boomy, 15-25 dB short at 2-8 kHz and 10 dB over
+///   at 100-250 Hz (Wonderwall).
+///
+/// About two thirds of a gap is made up: the record's guitar, split from the song, keeps some of
+/// the voice at 1-4 kHz.
+fn tone(preset: &Preset) -> Vec<Filter> {
+    use Filter::*;
+    if preset.bank != 0 {
+        return Vec::new();
+    }
+    match preset.preset {
+        29 | 30 => vec![HighPass(90.0, 0.7), LowPass(5500.0, 0.7), LowPass(5500.0, 0.9)],
+        26..=28 => vec![
+            HighPass(70.0, 0.7),
+            Peak(140.0, 1.0, 5.0),
+            HighShelf(1200.0, 8.0),
+            Peak(2500.0, 1.0, 7.0),
+            LowPass(6000.0, 0.7),
+            LowPass(6000.0, 0.7),
+        ],
+        24 | 25 => vec![HighPass(60.0, 0.7), LowShelf(250.0, -3.0), HighShelf(1500.0, 12.0), Peak(2000.0, 1.2, 8.0)],
+        _ => Vec::new(),
+    }
 }
 
-/// A small room around the part, as a player hears it (Schroeder: four damped combs into two
-/// all-passes, a pair each side): `ROOM_SEND` of the sound comes back over about 0.8 s.
-const ROOM_SEND: f32 = 0.22;
+/// Runs `f` over the part and brings it back to the loudness it had (over its sounding stretches).
+fn level_kept(left: &mut [f32], right: &mut [f32], f: impl FnOnce(&mut [f32], &mut [f32])) {
+    let power = |l: &[f32], r: &[f32]| l.iter().chain(r).map(|x| (x * x) as f64).sum::<f64>();
+    let before = power(left, right);
+    f(left, right);
+    let after = power(left, right);
+    if before > 0.0 && after > 0.0 {
+        let g = (before / after).sqrt() as f32;
+        left.iter_mut().chain(right.iter_mut()).for_each(|x| *x *= g);
+    }
+}
 
+/// How much of the part comes back from the room's walls (early reflections) and from the room
+/// (the tail, about `ROOM_TIME` seconds long).
+const EARLY: f32 = 0.5;
+const TAIL: f32 = 0.1;
+const ROOM_TIME: f32 = 0.6;
+
+/// A small room around the part: a few early reflections, different on each side (they give
+/// the part its place and width without the ring of a single echo), then a dense, soft tail
+/// (eight damped combs into four all-passes, Freeverb's lengths), kept low: a sparse or loud tail
+/// is what makes a part sound hollow.
 fn room(left: &mut [f32], right: &mut [f32], rate: u32) {
-    let ms = |x: f32| ((x * rate as f32 / 1000.0) as usize).max(1);
+    let at = |ms: f32| ((ms * rate as f32 / 1000.0) as usize).max(1);
+    let scale = rate as f32 / 44_100.0;
     struct Comb {
         buf: Vec<f32>,
         i: usize,
         lp: f32,
         fb: f32,
     }
-    impl Comb {
-        fn tick(&mut self, x: f32) -> f32 {
-            let y = self.buf[self.i];
-            // damping: the highs die sooner than the lows
-            self.lp = 0.6 * y + 0.4 * self.lp;
-            self.buf[self.i] = x + self.fb * self.lp;
-            self.i = (self.i + 1) % self.buf.len();
-            y
-        }
-    }
     struct AllPass {
         buf: Vec<f32>,
         i: usize,
     }
-    impl AllPass {
-        fn tick(&mut self, x: f32) -> f32 {
-            let b = self.buf[self.i];
-            let y = b - 0.5 * x;
-            self.buf[self.i] = x + 0.5 * b;
-            self.i = (self.i + 1) % self.buf.len();
-            y
-        }
+    fn comb_tick(c: &mut Comb, x: f32) -> f32 {
+        let y = c.buf[c.i];
+        // the highs die sooner than the lows
+        c.lp = 0.6 * y + 0.4 * c.lp;
+        c.buf[c.i] = x + c.fb * c.lp;
+        c.i = (c.i + 1) % c.buf.len();
+        y
     }
-    // feedback for a 60 dB fall in `rt` seconds over a comb of `len` samples
-    let rt = 0.8f32;
-    let comb = |len_ms: f32| {
-        let n = ms(len_ms);
-        Comb { buf: vec![0.0; n], i: 0, lp: 0.0, fb: 10f32.powf(-3.0 * n as f32 / (rt * rate as f32)) }
+    fn ap_tick(a: &mut AllPass, x: f32) -> f32 {
+        let b = a.buf[a.i];
+        let y = b - x;
+        a.buf[a.i] = x + 0.5 * b;
+        a.i = (a.i + 1) % a.buf.len();
+        y
+    }
+    let comb = |len: usize| {
+        let n = ((len as f32 * scale) as usize).max(1);
+        Comb { buf: vec![0.0; n], i: 0, lp: 0.0, fb: 10f32.powf(-3.0 * n as f32 / (ROOM_TIME * rate as f32)) }
     };
-    let ap = |len_ms: f32| AllPass { buf: vec![0.0; ms(len_ms)], i: 0 };
-    let mut combs = [comb(29.7), comb(37.1), comb(41.1), comb(43.7)];
-    let (mut apl, mut apr) = ([ap(5.0), ap(1.7)], [ap(5.3), ap(1.9)]);
-    let pre = ms(12.0);
-    let mut delay = vec![0f32; pre];
-    let mut d = 0usize;
+    let ap = |len: usize| AllPass { buf: vec![0.0; ((len as f32 * scale) as usize).max(1)], i: 0 };
+    let mut combs: Vec<Comb> = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617].into_iter().map(comb).collect();
+    let mut apl: Vec<AllPass> = [556, 441, 341, 225].into_iter().map(ap).collect();
+    let mut apr: Vec<AllPass> = [579, 464, 364, 248].into_iter().map(ap).collect();
+    // early reflections off the walls, a little duller than the sound itself
+    let taps_l = [(7.1, 0.32), (11.3, 0.25), (16.9, 0.19), (23.7, 0.14), (31.3, 0.1)].map(|(ms, g)| (at(ms), g));
+    let taps_r = [(8.3, 0.31), (12.7, 0.24), (18.1, 0.18), (26.3, 0.13), (33.9, 0.09)].map(|(ms, g)| (at(ms), g));
+    let hist = taps_l.iter().chain(&taps_r).map(|t| t.0).max().unwrap() + 1;
+    let mut past = vec![0f32; hist];
+    let mut p = 0usize;
+    let mut dull = 0f32;
     let mut quiet = 0usize;
     for i in 0..left.len() {
         let x = 0.5 * (left[i] + right[i]);
@@ -362,14 +466,16 @@ fn room(left: &mut [f32], right: &mut [f32], rate: u32) {
         } else {
             quiet = 0;
         }
-        let x_in = delay[d];
-        delay[d] = x;
-        d = (d + 1) % pre;
-        let wet: f32 = combs.iter_mut().map(|c| c.tick(x_in)).sum::<f32>() * 0.25 * ROOM_SEND;
-        let wl = apl.iter_mut().fold(wet, |v, a| a.tick(v));
-        let wr = apr.iter_mut().fold(wet, |v, a| a.tick(v));
-        left[i] += wl;
-        right[i] += wr;
+        dull += 0.5 * (x - dull);
+        past[p] = dull;
+        let tap = |taps: &[(usize, f32)]| taps.iter().map(|&(d, g)| g * past[(p + hist - d) % hist]).sum::<f32>();
+        let (el, er) = (tap(&taps_l), tap(&taps_r));
+        p = (p + 1) % hist;
+        let wet = combs.iter_mut().map(|c| comb_tick(c, dull)).sum::<f32>() / 8.0 * TAIL;
+        let wl = apl.iter_mut().fold(wet, |v, a| ap_tick(a, v));
+        let wr = apr.iter_mut().fold(wet, |v, a| ap_tick(a, v));
+        left[i] += EARLY * el + wl;
+        right[i] += EARLY * er + wr;
     }
 }
 
