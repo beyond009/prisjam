@@ -107,12 +107,13 @@ fn bend_value(semitones: f32) -> u16 {
 /// The notes of one string as MIDI on its own channel: a note is struck once and its pitch then
 /// follows the string (bends, slides, vibrato; hammer-ons, pull-offs and legato slides bend the
 /// ringing note instead of striking a new one).
-fn string_midi(events: &[crate::synth::Event], channels: [u8; 2], out: &mut Vec<Ev>) {
+fn string_midi(events: &[crate::synth::Event], channels: [u8; 2], tune: f32, out: &mut Vec<Ev>) {
     // the key sounding on the string and its channel, and the bend last sent on each channel
     let mut sounding: Option<u8> = None;
     let mut turn = 1;
     let mut ch = channels[0];
     let mut sent = [bend_value(0.0); 2];
+    let bend_value = |semitones: f32| bend_value(semitones + tune);
     let bend = |out: &mut Vec<Ev>, t: f64, ch: u8, v: u16, sent: &mut u16| {
         if v != *sent {
             out.push((t, ch, Msg::Bend(v)));
@@ -171,7 +172,9 @@ fn string_midi(events: &[crate::synth::Event], channels: [u8; 2], out: &mut Vec<
     }
 }
 
-fn events(score: &Score, part: Part) -> Vec<Ev> {
+/// The part's MIDI as played in `take` (another pass of the same part is played a little
+/// differently, and `tune` semitones off).
+fn events(score: &Score, part: Part, take: u32, tune: f32) -> Vec<Ev> {
     let mut out: Vec<Ev> = Vec::new();
     match part {
         Part::Track(ti) => {
@@ -179,8 +182,8 @@ fn events(score: &Score, part: Part) -> Vec<Ev> {
                 return out;
             }
             let strings = score.tracks[ti].strings.len();
-            for (s, events) in crate::synth::string_events(score, ti).iter().enumerate() {
-                string_midi(events, string_channels(s, strings), &mut out);
+            for (s, events) in crate::synth::played(score, ti, take).iter().enumerate() {
+                string_midi(events, string_channels(s, strings), tune, &mut out);
             }
         }
         Part::Drums(di) => {
@@ -212,7 +215,30 @@ fn events(score: &Score, part: Part) -> Vec<Ev> {
     out
 }
 
-/// The part as stereo audio at `rate`, `frames` long, played with `preset` of the font.
+/// Whether a track is a distorted rhythm part (chords more often than single notes): such parts
+/// are recorded twice in rock, one take on each side.
+fn doubled(score: &Score, part: Part, preset: &Preset) -> bool {
+    let Part::Track(ti) = part else { return false };
+    let Some(track) = score.tracks.get(ti) else { return false };
+    if preset.bank != 0 || !(29..=30).contains(&preset.preset) {
+        return false;
+    }
+    let (mut struck, mut chords) = (0usize, 0usize);
+    for beat in track.bars.iter().flat_map(|b| &b.beats) {
+        match beat.notes.iter().filter(|n| !n.tie).count() {
+            0 => {}
+            1 => struck += 1,
+            _ => {
+                struck += 1;
+                chords += 1;
+            }
+        }
+    }
+    struck > 0 && chords * 2 >= struck
+}
+
+/// The part as stereo audio at `rate`, `frames` long, played with `preset` of the font. A distorted
+/// rhythm part is played twice, a little differently, one take on each side.
 pub fn render(
     score: &Score,
     part: Part,
@@ -221,7 +247,146 @@ pub fn render(
     rate: u32,
     frames: usize,
 ) -> Result<[Vec<f32>; 2]> {
-    let settings = SynthesizerSettings::new(rate as i32);
+    let distorted = preset.bank == 0 && (29..=30).contains(&preset.preset);
+    if !doubled(score, part, preset) {
+        let [mut l, mut r] = render_take(score, part, font, preset, rate, frames, 0, 0.0)?;
+        if distorted {
+            cabinet(&mut l, rate);
+            cabinet(&mut r, rate);
+        }
+        room(&mut l, &mut r, rate);
+        return Ok([l, r]);
+    }
+    let [al, ar] = render_take(score, part, font, preset, rate, frames, 0, 0.0)?;
+    let [bl, br] = render_take(score, part, font, preset, rate, frames, 1, 0.06)?;
+    // each take mostly to its side; together about as loud as one in the middle
+    let (near, far) = (0.95f32, 0.3f32);
+    let mut left = vec![0f32; frames];
+    let mut right = vec![0f32; frames];
+    for i in 0..frames {
+        let a = 0.5 * (al[i] + ar[i]);
+        let b = 0.5 * (bl[i] + br[i]);
+        left[i] = near * a + far * b;
+        right[i] = far * a + near * b;
+    }
+    cabinet(&mut left, rate);
+    cabinet(&mut right, rate);
+    room(&mut left, &mut right, rate);
+    Ok([left, right])
+}
+
+/// A two-pole filter (RBJ biquad), run over `x`.
+fn biquad(x: &mut [f32], rate: u32, hz: f32, q: f32, high: bool) {
+    let w = std::f32::consts::TAU * hz / rate as f32;
+    let (sin, cos) = w.sin_cos();
+    let alpha = sin / (2.0 * q);
+    let a0 = 1.0 + alpha;
+    let (b0, b1) = if high { ((1.0 + cos) / 2.0, -(1.0 + cos)) } else { ((1.0 - cos) / 2.0, 1.0 - cos) };
+    let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b0 / a0, -2.0 * cos / a0, (1.0 - alpha) / a0);
+    let (mut x1, mut x2, mut y1, mut y2) = (0f32, 0f32, 0f32, 0f32);
+    for v in x.iter_mut() {
+        let y = b0 * *v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1;
+        x1 = *v;
+        y2 = y1;
+        y1 = y;
+        *v = y;
+    }
+}
+
+/// A guitar speaker cabinet after the distorted sounds: the font's samples keep the amp's fizz
+/// above 6 kHz and too much low rumble, which a 12-inch speaker would not pass (the long-term
+/// spectrum of a distorted rhythm part against the guitars of the record).
+fn cabinet(x: &mut [f32], rate: u32) {
+    biquad(x, rate, 90.0, 0.7, true);
+    biquad(x, rate, 5500.0, 0.7, false);
+    biquad(x, rate, 5500.0, 0.9, false);
+}
+
+/// A small room around the part, as a player hears it (Schroeder: four damped combs into two
+/// all-passes, a pair each side): `ROOM_SEND` of the sound comes back over about 0.8 s.
+const ROOM_SEND: f32 = 0.22;
+
+fn room(left: &mut [f32], right: &mut [f32], rate: u32) {
+    let ms = |x: f32| ((x * rate as f32 / 1000.0) as usize).max(1);
+    struct Comb {
+        buf: Vec<f32>,
+        i: usize,
+        lp: f32,
+        fb: f32,
+    }
+    impl Comb {
+        fn tick(&mut self, x: f32) -> f32 {
+            let y = self.buf[self.i];
+            // damping: the highs die sooner than the lows
+            self.lp = 0.6 * y + 0.4 * self.lp;
+            self.buf[self.i] = x + self.fb * self.lp;
+            self.i = (self.i + 1) % self.buf.len();
+            y
+        }
+    }
+    struct AllPass {
+        buf: Vec<f32>,
+        i: usize,
+    }
+    impl AllPass {
+        fn tick(&mut self, x: f32) -> f32 {
+            let b = self.buf[self.i];
+            let y = b - 0.5 * x;
+            self.buf[self.i] = x + 0.5 * b;
+            self.i = (self.i + 1) % self.buf.len();
+            y
+        }
+    }
+    // feedback for a 60 dB fall in `rt` seconds over a comb of `len` samples
+    let rt = 0.8f32;
+    let comb = |len_ms: f32| {
+        let n = ms(len_ms);
+        Comb { buf: vec![0.0; n], i: 0, lp: 0.0, fb: 10f32.powf(-3.0 * n as f32 / (rt * rate as f32)) }
+    };
+    let ap = |len_ms: f32| AllPass { buf: vec![0.0; ms(len_ms)], i: 0 };
+    let mut combs = [comb(29.7), comb(37.1), comb(41.1), comb(43.7)];
+    let (mut apl, mut apr) = ([ap(5.0), ap(1.7)], [ap(5.3), ap(1.9)]);
+    let pre = ms(12.0);
+    let mut delay = vec![0f32; pre];
+    let mut d = 0usize;
+    let mut quiet = 0usize;
+    for i in 0..left.len() {
+        let x = 0.5 * (left[i] + right[i]);
+        // nothing in and nothing left ringing: skip ahead
+        if x == 0.0 {
+            quiet += 1;
+            if quiet > rate as usize * 2 {
+                continue;
+            }
+        } else {
+            quiet = 0;
+        }
+        let x_in = delay[d];
+        delay[d] = x;
+        d = (d + 1) % pre;
+        let wet: f32 = combs.iter_mut().map(|c| c.tick(x_in)).sum::<f32>() * 0.25 * ROOM_SEND;
+        let wl = apl.iter_mut().fold(wet, |v, a| a.tick(v));
+        let wr = apr.iter_mut().fold(wet, |v, a| a.tick(v));
+        left[i] += wl;
+        right[i] += wr;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_take(
+    score: &Score,
+    part: Part,
+    font: &Arc<SoundFont>,
+    preset: &Preset,
+    rate: u32,
+    frames: usize,
+    take: u32,
+    tune: f32,
+) -> Result<[Vec<f32>; 2]> {
+    // the synthesizer's own reverb and chorus took most of the time; `room` stands in for them
+    let mut settings = SynthesizerSettings::new(rate as i32);
+    settings.enable_reverb_and_chorus = false;
     let mut synth = Synthesizer::new(font, &settings).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     match part {
         Part::Drums(_) => synth.process_midi_message(9, 0xC0, preset.preset as i32, 0),
@@ -251,7 +416,7 @@ pub fn render(
             *at += n;
         }
     };
-    for (t, ch, msg) in events(score, part) {
+    for (t, ch, msg) in events(score, part, take, tune) {
         let frame = ((t * rate as f64) as usize).min(frames);
         block(&mut synth, frame, &mut at);
         let ch = ch as i32;
@@ -294,13 +459,22 @@ mod tests {
         }
     }
 
+    fn events_of(s: &Score, part: Part) -> Vec<Ev> {
+        events(s, part, 0, 0.0)
+    }
+
+    /// The notes struck as (time to 10 ms, channel, key), by channel: struck notes come a few
+    /// milliseconds early or late.
     fn ons(ev: &[Ev]) -> Vec<(f64, u8, u8)> {
-        ev.iter()
+        let mut v: Vec<(f64, u8, u8)> = ev
+            .iter()
             .filter_map(|&(t, ch, m)| match m {
-                Msg::On(k, _) => Some((t, ch, k)),
+                Msg::On(k, _) => Some(((t * 100.0).round() / 100.0, ch, k)),
                 _ => None,
             })
-            .collect()
+            .collect();
+        v.sort_by_key(|x| x.1);
+        v
     }
 
     #[test]
@@ -308,7 +482,7 @@ mod tests {
         let mut a = Note::new(3, 5);
         a.hammer = true;
         let b = Note::new(3, 7);
-        let ev = events(&guitar(vec![vec![a], vec![b]]), Part::Track(0));
+        let ev = events_of(&guitar(vec![vec![a], vec![b]]), Part::Track(0));
         // struck once, on a G string channel, then bent up two semitones
         assert_eq!(ons(&ev), vec![(0.0, 4, 60)]);
         let up = ev.iter().find(|e| e.0 >= 0.5 && matches!(e.2, Msg::Bend(_))).unwrap();
@@ -322,24 +496,48 @@ mod tests {
         bent.bend = Some(Bend::up(2.0));
         let mut pm = Note::new(6, 0);
         pm.palm_mute = true;
-        let ev = events(&guitar(vec![vec![bent, pm]]), Part::Track(0));
+        let ev = events_of(&guitar(vec![vec![bent, pm]]), Part::Track(0));
         assert_eq!(ons(&ev), vec![(0.0, 2, 67), (0.0, 11, 40)]);
         // the bend goes on the B string's channel only, up to a whole step
         let bends: Vec<u16> = ev.iter().filter_map(|e| if let Msg::Bend(v) = e.2 { Some(v) } else { None }).collect();
         assert!(ev.iter().filter(|e| matches!(e.2, Msg::Bend(_))).all(|e| e.1 == 2));
         assert_eq!(bends.iter().max(), Some(&bend_value(2.0)));
         let off = ev.iter().find(|e| e.1 == 11 && matches!(e.2, Msg::Off(_))).unwrap();
-        assert!(off.0 <= PALM + 1e-9, "{}", off.0);
+        assert!(off.0 <= PALM + 0.01, "{}", off.0);
     }
 
     #[test]
     fn a_new_note_leaves_the_bent_one_alone() {
         let mut bent = Note::new(2, 8);
         bent.bend = Some(Bend::up(2.0));
-        let ev = events(&guitar(vec![vec![bent], vec![Note::new(2, 5)]]), Part::Track(0));
+        let ev = events_of(&guitar(vec![vec![bent], vec![Note::new(2, 5)]]), Part::Track(0));
         // the second note on the other B string channel, the first one's bend untouched
         assert_eq!(ons(&ev), vec![(0.0, 2, 67), (0.5, 3, 64)]);
-        assert!(!ev.iter().any(|e| e.1 == 2 && e.0 >= 0.5 && matches!(e.2, Msg::Bend(_))));
+        assert!(!ev.iter().any(|e| e.1 == 2 && e.0 >= 0.45 && matches!(e.2, Msg::Bend(_))));
+    }
+
+    #[test]
+    fn chords_are_strummed() {
+        let chord = |frets: [u8; 3]| frets.iter().enumerate().map(|(i, &f)| Note::new(6 - i as u8, f)).collect();
+        let s = guitar(vec![chord([0, 2, 2]), vec![], chord([3, 5, 5]), vec![]]);
+        let mut s8 = s.clone();
+        // the second chord an eighth later: struck up
+        s8.tracks[0].bars[0].beats[0].dur = Duration::plain(8);
+        for (s, down) in [(s, true), (s8, false)] {
+            let ev = events_of(&s, Part::Track(0));
+            let mut second: Vec<(f64, u8)> = ev
+                .iter()
+                .filter_map(|&(t, _, m)| match m {
+                    Msg::On(k, _) if t > 0.2 => Some((t, k)),
+                    _ => None,
+                })
+                .collect();
+            second.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let keys: Vec<u8> = second.iter().map(|x| x.1).collect();
+            assert_eq!(keys, if down { vec![43, 50, 55] } else { vec![55, 50, 43] }, "{second:?}");
+            let spread = second[2].0 - second[0].0;
+            assert!(spread > 0.004 && spread < 0.03, "{spread}");
+        }
     }
 
     #[test]
