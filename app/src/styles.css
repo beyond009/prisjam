@@ -6085,3 +6085,165 @@ button.tablib-by:hover {
 .newtab-form .seg button {
   flex: 1;
 }
+/* the edit toolbar, second pass: named groups, words, a status line under the score */
+.tabedit-row {
+  align-items: flex-end;
+}
+.tabedit-group {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.tabedit-group.end {
+  flex-direction: row;
+  align-items: center;
+  align-self: center;
+}
+.tabedit-caption {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  padding-left: 4px;
+  white-space: nowrap;
+}
+.tabedit-keys {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.tabedit-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--line);
+}
+.tabedit-key.fx {
+  font-size: var(--t-xs);
+  font-weight: 600;
+  padding: 0 7px;
+}
+.fx-group .tabedit-pop .tabedit-key {
+  font-size: var(--t-xs);
+  font-weight: 600;
+  padding: 0 7px;
+}
+.tabedit-help {
+  font-weight: 800;
+  font-size: 14px;
+  border-radius: 50%;
+  width: 28px;
+  height: 28px;
+}
+.tabedit-help.on {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.keys-panel {
+  left: auto;
+  right: 0;
+}
+.keys-sheet {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 14px 22px;
+  width: 560px;
+}
+.keys-sheet h4 {
+  margin: 0 0 6px;
+  font-size: var(--t-sm);
+}
+.keys-sheet dl {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+.keys-sheet dl > div {
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  gap: 8px;
+  align-items: baseline;
+}
+.keys-sheet dd {
+  margin: 0;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.keys-sheet kbd {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.tabedit-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 6px;
+  padding: 5px 12px;
+  border-radius: var(--r-sm);
+  background: var(--panel);
+  font-size: var(--t-xs);
+}
+.tabedit-where {
+  display: flex;
+  gap: 10px;
+  font-weight: 700;
+  color: var(--bone);
+  white-space: nowrap;
+}
+.tabedit-where span + span::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  margin-right: 10px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.tabedit-status .tabedit-hint {
+  flex: 1;
+  min-width: 0;
+}
+.tabedit-status .quiet-hint {
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+.more-anchor .tabedit-panel {
+  left: auto;
+  right: 0;
+  min-width: 190px;
+}
+.tabedit-menu {
+  display: grid;
+  gap: 2px;
+}
+.tabedit-menu button {
+  justify-content: flex-start;
+  border: 0;
+  background: transparent;
+  height: 32px;
+  padding: 0 10px;
+}
+.tabedit-menu button:hover:not(:disabled) {
+  background: var(--primary-soft);
+}
+.more-anchor .tabedit-key {
+  font-size: 16px;
+  font-weight: 800;
+}
+.tabedit-row {
+  column-gap: 10px;
+}
+.tabedit-key.fx,
+.fx-group .tabedit-pop .tabedit-key {
+  padding: 0 5px;
+}
+.tabedit-key.note {
+  min-width: 26px;
+}

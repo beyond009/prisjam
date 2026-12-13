@@ -9,7 +9,7 @@ import { beatIndex, cursorAt, useEditKeys } from "./editKeys";
 import { t } from "./i18n";
 import { placeBeats, ticks, type Beat, type Clip, type Duration, type Edit, type Effect, type Placed, type Range, type Score, type ScoreNote, type ScoreView, type Spot } from "./score";
 import type { Sel } from "./Tab";
-import { BendButton, PartsButton, RepeatButton, SectionButton, TupletButton } from "./TabEditMore";
+import { BendButton, Panel, PartsButton, RepeatButton, SectionButton, TupletButton } from "./TabEditMore";
 import { Popover, RedoIcon, UndoIcon } from "./ui";
 
 type Options = {
@@ -287,20 +287,20 @@ function NoteGlyph({ value }: { value: number }) {
   );
 }
 
-// English text, translated where shown; the key that does the same
+// English text, translated where shown: the button's word, the full name, the key that does the same
 const EFFECTS: [Effect, string, string, string][] = [
-  ["hammer", "H", "Hammer-on / pull-off", "H"],
-  ["slide", "S", "Slide", "S"],
-  ["bend", "B", "Bend", "B"],
-  ["vibrato", "~", "Vibrato", "V"],
+  ["hammer", "Hammer", "Hammer-on / pull-off", "H"],
+  ["slide", "Slide", "Slide", "S"],
+  ["bend", "Bend", "Bend", "B"],
+  ["vibrato", "Vibrato", "Vibrato", "V"],
   ["palmMute", "P.M.", "Palm mute", "P"],
-  ["letRing", "L.R.", "Let ring", "R"],
-  ["dead", "✕", "Dead note", "X"],
-  ["ghost", "( )", "Ghost note", "G"],
-  ["accent", ">", "Accent", "A"],
-  ["staccato", "·", "Staccato", "K"],
-  ["harmonic", "◇", "Harmonic", "N"],
-  ["tie", "⌒", "Tie", "T"],
+  ["letRing", "Ring", "Let ring", "R"],
+  ["dead", "Dead", "Dead note", "X"],
+  ["ghost", "Ghost", "Ghost note", "G"],
+  ["accent", "Accent", "Accent", "A"],
+  ["staccato", "Staccato", "Staccato", "K"],
+  ["harmonic", "Harmonic", "Harmonic", "N"],
+  ["tie", "Tie", "Tie", "T"],
 ];
 
 const hasEffect = (n: ScoreNote | undefined, e: Effect) => !!n && (e === "bend" ? !!n.bend : e === "slide" ? !!n.slide : e === "harmonic" ? !!n.harmonic : !!n[e]);
@@ -448,6 +448,145 @@ function Tempo({ ed, bar }: { ed: TabEdit; bar: number }) {
   );
 }
 
+/** A group of the toolbar, named above its buttons. */
+const Group = ({ label, children, className }: { label?: string; children: ReactNode; className?: string }) => (
+  <div className={`tabedit-group${className ? ` ${className}` : ""}`} role="group" aria-label={label}>
+    {label && <span className="tabedit-caption">{label}</span>}
+    <div className="tabedit-keys">{children}</div>
+  </div>
+);
+
+// English text, translated where shown
+const SHORTCUTS: [string, [string, string][]][] = [
+  [
+    "Notes",
+    [
+      ["0–9", "Type a fret (two digits quickly for 10 and up)"],
+      ["↑ ↓", "Move to another string"],
+      ["⌥↑ ⌥↓", "Move the note to another string"],
+      ["← →", "Previous or next note"],
+      ["⇧← ⇧→", "A sixteenth at a time"],
+      ["Delete", "Remove the note (⇧ the whole beat)"],
+    ],
+  ],
+  [
+    "Rhythm",
+    [
+      ["+ −", "Shorter or longer"],
+      [".", "Dotted"],
+      ["/", "Triplet, or back to a plain note"],
+      [";", "Split the beat in two"],
+    ],
+  ],
+  [
+    "Techniques",
+    [
+      ["H S B V", "Hammer-on, slide, bend, vibrato"],
+      ["P R X G", "Palm mute, let ring, dead note, ghost note"],
+      ["A K N T", "Accent, staccato, harmonic, tie"],
+    ],
+  ],
+  [
+    "Picking and history",
+    [
+      ["⇧ click", "Pick a range"],
+      ["⌘A", "Pick the whole part"],
+      ["⌘C ⌘X ⌘V", "Copy, cut, paste"],
+      ["⌥↑ ⌥↓", "Transpose a range"],
+      ["⌘Z ⇧⌘Z", "Undo, redo"],
+      ["Esc", "Let go"],
+    ],
+  ],
+];
+
+/** "?": every key, in one sheet. Also opened with the ? key while editing. */
+function ShortcutSheet() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key === "?" && !el.closest("input, textarea, select")) {
+        e.preventDefault();
+        setOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <span className="tabedit-pop keys-anchor">
+      <button className={`quiet icon tabedit-help${open ? " on" : ""}`} onClick={() => setOpen((o) => !o)} title={t("Keyboard shortcuts (?)")} aria-label={t("Keyboard shortcuts")} aria-expanded={open}>
+        ?
+      </button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} anchor=".keys-anchor" className="tabedit-panel keys-panel" label={t("Keyboard shortcuts")}>
+          <div className="keys-sheet">
+            {SHORTCUTS.map(([group, rows]) => (
+              <section key={group}>
+                <h4>{t(group)}</h4>
+                <dl>
+                  {rows.map(([k, what]) => (
+                    <div key={k + what}>
+                      <dt>
+                        <kbd>{k}</kbd>
+                      </dt>
+                      <dd>{t(what)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ))}
+          </div>
+        </Popover>
+      )}
+    </span>
+  );
+}
+
+const DUR_NAMES: Record<number, string> = { 1: "Whole", 2: "Half", 4: "Quarter", 8: "Eighth", 16: "Sixteenth", 32: "Thirty-second", 64: "Sixty-fourth" };
+
+/** Under the score while editing: where the cursor is, what's there, and what to do next. */
+export function TabEditStatus({ ed }: { ed: TabEdit }) {
+  if (!ed.on) return null;
+  const { score, sel } = ed;
+  const drums = !!sel && !!score && sel.track >= score.tracks.length;
+  const beat = score && sel ? beatIndex(score, sel) : -1;
+  const b = score && sel && beat >= 0 ? score.tracks[sel.track]?.bars[sel.bar]?.beats[beat] : undefined;
+  const note = b?.notes?.find((n) => n.string === sel?.string);
+  const where = sel && score && !drums
+    ? [
+        score.tracks[sel.track]?.name,
+        t("Bar {n}", { n: sel.bar + 1 }),
+        t("String {s}", { s: sel.string }),
+        note ? t("Fret {f}", { f: note.fret }) : null,
+        b ? t(DUR_NAMES[b.dur.value] ?? "") + (b.dur.dots ? ` ${t("dotted")}` : "") + (b.dur.tuplet ? ` ${b.dur.tuplet[0]}:${b.dur.tuplet[1]}` : "") : null,
+      ].filter(Boolean)
+    : [];
+  return (
+    <div className="tabedit-status" role="status">
+      {where.length > 0 && (
+        <span className="tabedit-where">
+          {where.map((w, i) => (
+            <span key={i}>{w}</span>
+          ))}
+        </span>
+      )}
+      <span className="tabedit-hint">
+        {drums
+          ? t("Drum parts can't be edited yet.")
+          : ed.span
+            ? t("A range is picked: copy, cut, clear or transpose it. Esc lets go.")
+            : !sel
+              ? t("Click a place on the tab and type a fret. Shift-click to pick a range.")
+              : note
+                ? t("Type a fret to change it, ↑↓ for the string, Delete to remove.")
+                : t("Type a fret to put a note here.")}
+      </span>
+      <span className="tabedit-hint quiet-hint">{t("Press ? for every key")}</span>
+    </div>
+  );
+}
+
 export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
   const { score, sel, view } = ed;
   const beat = score && sel ? beatIndex(score, sel) : -1;
@@ -462,127 +601,134 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
   return (
     <div className="tabedit-bar" role="toolbar" aria-label={t("Editing")}>
       <div className="tabedit-row">
-      <div className="tabedit-group">
-        <button className="quiet icon" disabled={!view?.canUndo} onClick={() => ed.history(false)} title={t("Undo (⌘Z)")} aria-label={t("Undo")}>
-          <UndoIcon />
-        </button>
-        <button className="quiet icon" disabled={!view?.canRedo} onClick={() => ed.history(true)} title={t("Redo (⇧⌘Z)")} aria-label={t("Redo")}>
-          <RedoIcon />
-        </button>
-      </div>
-      <div className="tabedit-group" role="group" aria-label={t("Duration")}>
-        {VALUES.map(([v, name]) => (
-          <button
-            key={v}
-            className={`tabedit-key note${b?.dur.value === v ? " on" : ""}`}
-            disabled={!b}
-            aria-pressed={b?.dur.value === v}
-            title={`${t(name)}  (+ / −)`}
-            onClick={() => b && dur({ ...b.dur, value: v })}
-          >
-            <NoteGlyph value={v} />
+        <Group>
+          <button className="quiet icon" disabled={!view?.canUndo} onClick={() => ed.history(false)} title={t("Undo (⌘Z)")} aria-label={t("Undo")}>
+            <UndoIcon />
           </button>
-        ))}
-        <button className={`tabedit-key${b?.dur.dots ? " on" : ""}`} disabled={!b} aria-pressed={!!b?.dur.dots} title={`${t("Dotted")}  (.)`} onClick={() => b && dur({ ...b.dur, dots: b.dur.dots ? 0 : 1 })}>
-          •
-        </button>
-        <TupletButton beat={b} at={at} run={ed.run} />
-      </div>
-      <div className="tabedit-group" role="group" aria-label={t("Effects")}>
-        {EFFECTS.map(([e, mark, name, key]) =>
-          e === "bend" ? (
-            <BendButton key={e} note={note} at={at} run={ed.run} />
-          ) : (
-          <button
-            key={e}
-            className={`tabedit-key fx${hasEffect(note, e) ? " on" : ""}`}
-            disabled={!note}
-            aria-pressed={hasEffect(note, e)}
-            title={`${t(name)}  (${key})`}
-            onClick={() => at && ed.run({ op: "toggle", at, effect: e })}
-          >
-            {mark}
+          <button className="quiet icon" disabled={!view?.canRedo} onClick={() => ed.history(true)} title={t("Redo (⇧⌘Z)")} aria-label={t("Redo")}>
+            <RedoIcon />
           </button>
-          ),
-        )}
-      </div>
-      <div className="tabedit-group end">
-        <button className="quiet" disabled={!view?.edited} onClick={() => ed.revert()}>
-          {t("Go back to the file")}
-        </button>
-        <button className="quiet" onClick={() => ed.saveAs(title)}>
-          {t("Save as Guitar Pro…")}
-        </button>
-        <button className="primary" onClick={ed.stop}>
-          {t("Done")}
-        </button>
-      </div>
+        </Group>
+        <Group label={t("Duration")}>
+          {VALUES.map(([v, name]) => (
+            <button
+              key={v}
+              className={`tabedit-key note${b?.dur.value === v ? " on" : ""}`}
+              disabled={!b}
+              aria-pressed={b?.dur.value === v}
+              aria-label={t(name)}
+              title={`${t(name)}  (+ / −)`}
+              onClick={() => b && dur({ ...b.dur, value: v })}
+            >
+              <NoteGlyph value={v} />
+            </button>
+          ))}
+          <button className={`tabedit-key${b?.dur.dots ? " on" : ""}`} disabled={!b} aria-pressed={!!b?.dur.dots} aria-label={t("Dotted")} title={`${t("Dotted")}  (.)`} onClick={() => b && dur({ ...b.dur, dots: b.dur.dots ? 0 : 1 })}>
+            •
+          </button>
+          <TupletButton beat={b} at={at} run={ed.run} />
+        </Group>
+        <Group label={t("Techniques")} className="fx-group">
+          {EFFECTS.map(([e, word, name, key]) =>
+            e === "bend" ? (
+              <BendButton key={e} note={note} at={at} run={ed.run} />
+            ) : (
+              <button
+                key={e}
+                className={`tabedit-key fx${hasEffect(note, e) ? " on" : ""}`}
+                disabled={!note}
+                aria-pressed={hasEffect(note, e)}
+                title={`${t(name)}  (${key})`}
+                onClick={() => at && ed.run({ op: "toggle", at, effect: e })}
+              >
+                {t(word)}
+              </button>
+            ),
+          )}
+        </Group>
+        <div className="tabedit-group end">
+          <ShortcutSheet />
+          <Panel anchor="more-anchor" label="⋯" title={t("More")}>
+            {(close) => (
+              <div className="tabedit-menu" role="menu">
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    close();
+                    ed.saveAs(title);
+                  }}
+                >
+                  {t("Save as Guitar Pro…")}
+                </button>
+                <button
+                  role="menuitem"
+                  disabled={!view?.edited}
+                  onClick={() => {
+                    close();
+                    ed.revert();
+                  }}
+                >
+                  {t("Go back to the file")}
+                </button>
+              </div>
+            )}
+          </Panel>
+          <button className="primary" onClick={ed.stop}>
+            {t("Done")}
+          </button>
+        </div>
       </div>
       <div className="tabedit-row">
-      <div className="tabedit-group" role="group" aria-label={t("Bars")}>
-        <button className="tabedit-key wide" disabled={!can} onClick={() => ed.insertBars(false)} title={t("Insert a bar before")}>
-          {t("+ Bar before")}
-        </button>
-        <button className="tabedit-key wide" disabled={!can} onClick={() => ed.insertBars(true)} title={t("Insert a bar after")}>
-          {t("+ Bar after")}
-        </button>
-        <button className="tabedit-key wide" disabled={!can || (ed.score?.bars.length ?? 0) <= nBars} onClick={ed.deleteBars} title={t("Delete the bars picked")}>
-          {nBars > 1 ? t("Delete {n} bars", { n: nBars }) : t("Delete bar")}
-        </button>
-      </div>
-      <div className="tabedit-group">
-        {can ? <TimeSignature key={`ts${bar}-${ed.score?.bars[bar]?.num}/${ed.score?.bars[bar]?.den}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>4/4</button>}
-        {can ? <Tempo key={`tp${bar}-${ed.score?.bars[bar]?.tempo}-${ed.score?.tempo}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>♩</button>}
-      </div>
-      <div className="tabedit-group">
-        <RepeatButton key={`rp${bar}`} bar={bar} state={can ? ed.score?.bars[bar] : undefined} run={ed.run} />
-        <SectionButton key={`sc${bar}-${ed.score?.bars[bar]?.section ?? ""}`} bar={bar} state={can ? ed.score?.bars[bar] : undefined} run={ed.run} />
-        <PartsButton key={`pt${sel?.track ?? 0}-${ed.score?.tracks.length}-${ed.score?.tracks[sel?.track ?? 0]?.name}`} tracks={ed.score?.tracks ?? []} track={sel?.track ?? 0} run={ed.run} />
-      </div>
-      <div className="tabedit-group" role="group" aria-label={t("Clipboard")}>
-        <button className="tabedit-key wide" disabled={!can} onClick={() => ed.copy()} title={t("Copy (⌘C)")}>
-          {t("Copy")}
-        </button>
-        <button className="tabedit-key wide" disabled={!can} onClick={ed.cut} title={t("Cut (⌘X)")}>
-          {t("Cut")}
-        </button>
-        <button className="tabedit-key wide" disabled={!can || !ed.hasClip} onClick={ed.paste} title={t("Paste (⌘V)")}>
-          {t("Paste")}
-        </button>
-        <button className="tabedit-key wide" disabled={!can} onClick={ed.clear} title={t("Clear the notes picked, keeping the rhythm as rests")}>
-          {t("Clear")}
-        </button>
-      </div>
-      <div className="tabedit-group" role="group" aria-label={t("Transpose")}>
-        <button className="tabedit-key" disabled={!can} onClick={() => ed.transpose(-1)} title={t("Down a semitone (⌥↓ with a range)")}>
-          ♭
-        </button>
-        <span className="tabedit-label">{t("Transpose")}</span>
-        <button className="tabedit-key" disabled={!can} onClick={() => ed.transpose(1)} title={t("Up a semitone (⌥↑ with a range)")}>
-          ♯
-        </button>
-      </div>
-      {ed.offerTune && (
-        <span className="tabedit-offer">
-          <button className="primary" onClick={ed.tuneDown}>
-            {t("Tune the whole part down {n}", { n: -ed.offerTune.by })}
+        <Group label={nBars > 1 ? t("Bars {a}–{b}", { a: bar + 1, b: bar + nBars }) : sel ? t("Bar {n}", { n: bar + 1 }) : t("Bars")}>
+          <button className="tabedit-key wide" disabled={!can} onClick={() => ed.insertBars(false)} title={t("Insert a bar before")}>
+            {t("+ Bar before")}
           </button>
-          <button className="quiet icon" onClick={ed.dismissTune} aria-label={t("Close")}>
-            ×
+          <button className="tabedit-key wide" disabled={!can} onClick={() => ed.insertBars(true)} title={t("Insert a bar after")}>
+            {t("+ Bar after")}
           </button>
-        </span>
-      )}
-      <span className="tabedit-hint">
-        {drums
-          ? t("Drum parts can't be edited yet.")
-          : ed.span
-            ? t("A range is picked: copy, cut, clear or transpose it. Esc lets go.")
-          : !sel
-            ? t("Click a place on the tab and type a fret. Shift-click to pick a range.")
-            : note
-              ? t("String {s}, fret {f}. Type a fret, ↑↓ for the string, Delete to remove.", { s: sel.string, f: note.fret })
-              : t("String {s}. Type a fret to put a note here.", { s: sel.string })}
-      </span>
+          <button className="tabedit-key wide" disabled={!can || (ed.score?.bars.length ?? 0) <= nBars} onClick={ed.deleteBars} title={t("Delete the bars picked")}>
+            {nBars > 1 ? t("Delete {n} bars", { n: nBars }) : t("Delete bar")}
+          </button>
+          <span className="tabedit-sep" />
+          {can ? <TimeSignature key={`ts${bar}-${ed.score?.bars[bar]?.num}/${ed.score?.bars[bar]?.den}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>4/4</button>}
+          {can ? <Tempo key={`tp${bar}-${ed.score?.bars[bar]?.tempo}-${ed.score?.tempo}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>♩</button>}
+          <RepeatButton key={`rp${bar}`} bar={bar} state={can ? ed.score?.bars[bar] : undefined} run={ed.run} />
+          <SectionButton key={`sc${bar}-${ed.score?.bars[bar]?.section ?? ""}`} bar={bar} state={can ? ed.score?.bars[bar] : undefined} run={ed.run} />
+        </Group>
+        <Group label={ed.span ? t("Range picked") : t("Bar picked")}>
+          <button className="tabedit-key wide" disabled={!can} onClick={() => ed.copy()} title={t("Copy (⌘C)")}>
+            {t("Copy")}
+          </button>
+          <button className="tabedit-key wide" disabled={!can} onClick={ed.cut} title={t("Cut (⌘X)")}>
+            {t("Cut")}
+          </button>
+          <button className="tabedit-key wide" disabled={!can || !ed.hasClip} onClick={ed.paste} title={t("Paste (⌘V)")}>
+            {t("Paste")}
+          </button>
+          <button className="tabedit-key wide" disabled={!can} onClick={ed.clear} title={t("Clear the notes picked, keeping the rhythm as rests")}>
+            {t("Clear")}
+          </button>
+          <span className="tabedit-sep" />
+          <button className="tabedit-key wide" disabled={!can} onClick={() => ed.transpose(-1)} title={t("Down a semitone (⌥↓ with a range)")}>
+            {t("Semitone down")}
+          </button>
+          <button className="tabedit-key wide" disabled={!can} onClick={() => ed.transpose(1)} title={t("Up a semitone (⌥↑ with a range)")}>
+            {t("Semitone up")}
+          </button>
+        </Group>
+        <Group label={t("Parts")}>
+          <PartsButton key={`pt${sel?.track ?? 0}-${ed.score?.tracks.length}-${ed.score?.tracks[sel?.track ?? 0]?.name}`} tracks={ed.score?.tracks ?? []} track={sel?.track ?? 0} run={ed.run} />
+        </Group>
+        {ed.offerTune && (
+          <span className="tabedit-offer">
+            <button className="primary" onClick={ed.tuneDown}>
+              {t("Tune the whole part down {n}", { n: -ed.offerTune.by })}
+            </button>
+            <button className="quiet icon" onClick={ed.dismissTune} aria-label={t("Close")}>
+              ×
+            </button>
+          </span>
+        )}
       </div>
     </div>
   );

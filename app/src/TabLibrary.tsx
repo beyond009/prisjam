@@ -8,7 +8,7 @@ import type { Sounds } from "./Sounds";
 import { IS_MAC, t } from "./i18n";
 import { TabCover } from "./TabCover";
 import { ToneDial } from "./ToneDial";
-import { TabEditBar, useTabEdit } from "./TabEdit";
+import { TabEditBar, TabEditStatus, useTabEdit } from "./TabEdit";
 import { NewTabForm, type NewTab } from "./TabEditMore";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
@@ -694,6 +694,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
             ) : null
           }
         />
+        <TabEditStatus ed={ed} />
         <footer className="transport">
           <div className="transport-left">
             <button className="quiet icon restart" disabled={!played} onClick={() => transport.seek(0)} aria-label={t("Back to the start")} title={t("Back to the start (Home)")}>

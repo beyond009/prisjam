@@ -166,7 +166,7 @@ export function BendButton({ note, at, run }: { note: ScoreNote | undefined; at:
   const points = draft ?? note?.bend?.points ?? BENDS[1][1]!;
   const send = (p: Point[] | null) => at && run({ op: "setBend", at, bend: p ? { points: p } : null });
   return (
-    <Panel anchor="bend-anchor" label="B" title={`${t("Bend")}  (B)`} disabled={!note} on={!!note?.bend}>
+    <Panel anchor="bend-anchor" label={t("Bend")} title={`${t("Bend")}: ${t("pick a shape or draw one")}`} disabled={!note} on={!!note?.bend}>
       {() => (
         <div className="tabedit-form bend-form">
           <span className="tabedit-form-title">{t("Bend")}</span>
@@ -349,7 +349,7 @@ export function PartsButton({ tracks, track, run }: { tracks: ScoreTrack[]; trac
   const [tuning, setTuning] = useState("std");
   const [newName, setNewName] = useState("");
   return (
-    <Panel anchor="parts-anchor" wide label={t("Parts")} title={t("Rename, add or remove parts")}>
+    <Panel anchor="parts-anchor" wide label={t("Manage…")} title={t("Rename, add or remove parts")}>
       {(close) => (
         <div className="tabedit-form parts-form">
           {tr && (
