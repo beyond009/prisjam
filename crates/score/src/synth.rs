@@ -175,6 +175,86 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
     strings
 }
 
+/// A repeatable number in 0..1 from a few others.
+fn hash01(a: u32, b: u32, c: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9e37_79b9) ^ b.wrapping_mul(0x85eb_ca6b) ^ c.wrapping_mul(0xc2b2_ae35);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    (h & 0xff_ffff) as f32 / 0x100_0000 as f32
+}
+
+/// The longest gap between the strings of a strummed chord, in seconds.
+const STRUM_STEP: f64 = 0.007;
+/// How far a struck note may come early or late, in seconds, and how much its force varies.
+const JITTER: f64 = 0.004;
+const FORCE: f32 = 0.15;
+
+/// The string events of a track as a player plays them, `take` telling one pass from another:
+/// the notes of a chord one string after the other, down from the low strings on the beat and up
+/// from the high ones (a little softer) between beats; every struck note a little early or late,
+/// harder or softer.
+pub(crate) fn played(score: &Score, ti: usize, take: u32) -> Vec<Vec<Event>> {
+    let mut strings = string_events(score, ti);
+    let track = &score.tracks[ti];
+    // the chords: when, how long to the next beat, and whether struck down
+    let mut strums: Vec<(f64, f64, bool)> = Vec::new();
+    for played in score.timeline() {
+        let bar = &score.bars[played.bar];
+        let Some(tb) = track.bars.get(played.bar) else { continue };
+        let mut tick = 0;
+        for beat in &tb.beats {
+            let t0 = played.time(bar, tick.min(bar.ticks()));
+            // down on the eighths (on the sixteenths in sixteenth notes), up between them
+            let unit = if beat.dur.ticks() >= QUARTER / 2 { QUARTER / 2 } else { QUARTER / 4 };
+            let down = (tick / unit) % 2 == 0;
+            tick += beat.dur.ticks();
+            let t1 = played.time(bar, tick.min(bar.ticks()));
+            if beat.notes.iter().filter(|n| !n.tie).count() >= 2 {
+                strums.push((t0, t1 - t0, down));
+            }
+        }
+    }
+    for &(t0, len, down) in &strums {
+        // the strings struck at t0, low to high
+        let mut hit: Vec<(f32, usize, usize)> = Vec::new();
+        for (s, events) in strings.iter().enumerate() {
+            let k = events.partition_point(|e| e.start < t0 - 1e-6);
+            if let Some(e) = events.get(k).filter(|e| (e.start - t0).abs() < 1e-6 && e.pluck > 0.0) {
+                hit.push((e.pitch, s, k));
+            }
+        }
+        hit.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if !down {
+            hit.reverse();
+        }
+        let mut step = (len * 0.06).clamp(0.002, STRUM_STEP);
+        if hit.iter().any(|&(_, s, k)| strings[s][k].palm) {
+            step *= 0.5;
+        }
+        for (i, &(_, s, k)) in hit.iter().enumerate() {
+            let e = &mut strings[s][k];
+            e.start += step * i as f64;
+            if !down {
+                e.pluck *= 0.85;
+            }
+        }
+    }
+    for (s, events) in strings.iter_mut().enumerate() {
+        for k in 0..events.len() {
+            if events[k].pluck == 0.0 {
+                continue;
+            }
+            let (a, b) = (hash01(take, s as u32, 2 * k as u32), hash01(take, s as u32, 2 * k as u32 + 1));
+            let next = events.get(k + 1).map_or(f64::INFINITY, |n| n.start);
+            let e = &mut events[k];
+            e.start = (e.start + JITTER * (2.0 * a as f64 - 1.0)).clamp(0.0, (next - 0.01).max(e.start));
+            e.pluck = (e.pluck * (1.0 + FORCE * (2.0 * b - 1.0))).min(1.0);
+        }
+    }
+    strings
+}
+
 /// The plucked notes of a track as (start, end, MIDI pitch), in seconds, for checking what the
 /// synth plays.
 pub fn plucks(score: &Score, ti: usize) -> Vec<(f64, f64, f32)> {
@@ -305,7 +385,7 @@ fn highpass(x: &mut [f32], hz: f64, rate: f64) {
 pub fn render_track(score: &Score, ti: usize, rate: u32, frames: usize) -> Vec<f32> {
     let rate_f = rate as f64;
     let mut out = vec![0f32; frames];
-    for (s, events) in string_events(score, ti).iter().enumerate() {
+    for (s, events) in played(score, ti, 0).iter().enumerate() {
         render_string(events, rate_f, &mut out, 0x9e37_79b9 ^ ((ti as u32) << 8) ^ s as u32);
     }
     let program = score.tracks[ti].program;
