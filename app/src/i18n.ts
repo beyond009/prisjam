@@ -567,6 +567,7 @@ const ZH: Record<string, string> = {
   "Played by the synth": "合成音",
   "Drum kit": "鼓组",
   Sounds: "音色",
+  "Double-click to open": "双击打开",
   Later: "稍后",
   "Back to the start (Home)": "回到开头（Home）",
   "Back to the start": "回到开头",

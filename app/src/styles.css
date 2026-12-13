@@ -4310,3 +4310,10 @@ select:disabled {
   gap: 6px;
   flex-shrink: 0;
 }
+.tablib-state {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tablib-state .tag {
+  margin: 0;
+}

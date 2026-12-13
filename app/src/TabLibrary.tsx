@@ -539,7 +539,15 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       )}
       {tab === "artist" && artist && artist.tabs === null && <p className="note">{t("Loading…")}</p>}
       {hits.map((h) => (
-        <div key={h.path} role="option" aria-selected={picked?.path === h.path} className={`tablib-row${picked?.path === h.path ? " on" : ""}`} onClick={() => pick(h)}>
+        <div key={h.path} role="option" aria-selected={picked?.path === h.path} className={`tablib-row${picked?.path === h.path ? " on" : ""}`}
+          onClick={() => pick(h)}
+          onDoubleClick={() => {
+            const lt = local.get(h.path);
+            if (lt) view(lt);
+            else if (busy !== h.path) download(h).then((x) => x && view(x));
+          }}
+          title={t("Double-click to open")}
+        >
           <span className="tablib-song">{h.song}</span>
           {tab !== "artist" ? (
             <button
@@ -554,7 +562,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           ) : (
             <span />
           )}
-          <span className="tablib-state">{local.has(h.path) ? "✓" : ""}</span>
+          <span className="tablib-state">{busy === h.path ? t("Downloading…") : local.has(h.path) ? <span className="tag">{t("Downloaded")}</span> : ""}</span>
         </div>
       ))}
     </div>
@@ -620,6 +628,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           className={`tablib-row${pickedMine === m.id ? " on" : ""}`}
           onClick={() => setPickedMine(m.id)}
           onDoubleClick={() => view(m)}
+          title={t("Double-click to open")}
         >
           <span className="tablib-song">{m.title}</span>
           <span className="tablib-artist muted">{m.artist}</span>
