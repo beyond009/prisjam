@@ -440,6 +440,23 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     setViewing(null);
   };
 
+  // hooks stay above the player's early return
+  // typing a name goes to its letter; otherwise the letter picked
+  const queryLetter = letterOf(artistQuery);
+  const shownLetter = artistQuery.trim() && queryLetter ? queryLetter : letter;
+  useEffect(() => {
+    if (tab === "artists" && shownLetter) loadLetter(shownLetter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, shownLetter]);
+  const frontArtists = useMemo(() => {
+    const seen = new Map<string, TabArtist>();
+    for (const h of [...(home?.popular ?? []), ...(home?.recent ?? [])]) {
+      const a = artistOf(h);
+      if (!seen.has(a.path)) seen.set(a.path, a);
+    }
+    return [...seen.values()];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [home]);
   if (viewing) {
     const tl = played?.timeline;
     const seekBar = (bar: number, tick: number) => {
@@ -636,22 +653,6 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const pickedLocal = picked ? local.get(picked.path) : undefined;
   const mineTab = mine.find((m) => m.id === pickedMine) ?? null;
 
-  // typing a name goes to its letter; otherwise the letter picked
-  const queryLetter = letterOf(artistQuery);
-  const shownLetter = artistQuery.trim() && queryLetter ? queryLetter : letter;
-  useEffect(() => {
-    if (tab === "artists" && shownLetter) loadLetter(shownLetter);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, shownLetter]);
-  const frontArtists = useMemo(() => {
-    const seen = new Map<string, TabArtist>();
-    for (const h of [...(home?.popular ?? []), ...(home?.recent ?? [])]) {
-      const a = artistOf(h);
-      if (!seen.has(a.path)) seen.set(a.path, a);
-    }
-    return [...seen.values()];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [home]);
   const letterList = shownLetter ? byLetter[shownLetter] : undefined;
   const aq = artistQuery.trim().toLowerCase();
   const shownArtists: TabArtist[] = !shownLetter
