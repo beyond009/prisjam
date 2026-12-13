@@ -36,7 +36,8 @@ export type MasterBar = {
 };
 export type ScoreTrack = {
   name: string;
-  instrument: "guitar" | "bass";
+  /** For drums, a note's `fret` is its General MIDI percussion key (36 kick, 38 snare…). */
+  instrument: "guitar" | "bass" | "drums";
   stem?: string;
   /** Open-string MIDI pitches, string 1 (the highest) first. */
   strings: number[];
@@ -47,7 +48,16 @@ export type ScoreTrack = {
 };
 /** Where a score fetched from a tab site came from: shown with it. */
 export type ScoreSource = { site: string; url: string; artist: string; title: string };
-export type Score = { title: string; artist: string; tempo: number; bars: MasterBar[]; tracks: ScoreTrack[]; source?: ScoreSource };
+export type Score = {
+  title: string;
+  artist: string;
+  tempo: number;
+  bars: MasterBar[];
+  tracks: ScoreTrack[];
+  /** Drum tracks, apart from the fretted ones. */
+  drums?: ScoreTrack[];
+  source?: ScoreSource;
+};
 
 export type Cursor = { track: number; bar: number; beat: number; string: number };
 export type Effect =

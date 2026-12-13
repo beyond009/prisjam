@@ -5,6 +5,7 @@ mod export;
 mod library;
 mod midi;
 mod models;
+mod sounds;
 mod tablib;
 mod tabs;
 mod tabsite;
@@ -773,8 +774,9 @@ async fn model_import(app: tauri::AppHandle, id: String, path: String) -> CmdRes
 }
 
 #[tauri::command]
-fn model_remove(state: State<'_, AppState>, id: String) -> CmdResult<Vec<models::ModelStatus>> {
+fn model_remove(state: State<'_, AppState>, sounds: State<'_, sounds::Sounds>, id: String) -> CmdResult<Vec<models::ModelStatus>> {
     unload(&state, &id).map_err(err)?;
+    sounds.forget(&id);
     models::remove(&state.models_dir, &state.cache_dir.join("coreml"), &id).map_err(err)?;
     Ok(models::status(&state.models_dir))
 }
@@ -998,6 +1000,7 @@ pub fn run() {
             });
             app.manage(tabs::ScoreState::default());
             app.manage(tablib::TabLib::open(data.join("tabs")));
+            app.manage(sounds::Sounds::default());
             tabsite::set_cache_dir(data.join("cache").join("tabsite"));
             preload_separator(app.handle().clone());
             release_idle_models(app.handle().clone());
@@ -1053,6 +1056,8 @@ pub fn run() {
             tablib::tablib_reveal,
             tablib::tablib_use,
             tablib::tablib_load,
+            tablib::tablib_voice,
+            tablib::sounds_list,
             print_page,
             find_sections,
             player_load,

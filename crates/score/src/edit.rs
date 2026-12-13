@@ -5,7 +5,7 @@
 //! tied to a recording stays in step with it whatever is changed.
 
 use crate::*;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 /// Where an edit points: a beat of a track's bar, and a string of it.
@@ -429,6 +429,7 @@ mod tests {
             title: String::new(),
             artist: String::new(),
             tempo: 120.0,
+            drums: Vec::new(),
             source: None,
             bars: vec![MasterBar::new(4, 4)],
             tracks: vec![Track {

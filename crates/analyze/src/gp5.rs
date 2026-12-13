@@ -163,6 +163,7 @@ pub fn to_score(song: &Song) -> score::Score {
         tempo: tempo as f32,
         bars,
         tracks,
+        drums: Vec::new(),
         source: None,
     }
 }
@@ -511,6 +512,7 @@ fn encode_old(song: &Song) -> Vec<u8> {
         let color = match t.tab.instrument {
             Instrument::Guitar => [214, 140, 69],
             Instrument::Bass => [86, 124, 176],
+            Instrument::Drums => [176, 96, 80],
         };
         w.0.extend(color);
         w.zeros(1);

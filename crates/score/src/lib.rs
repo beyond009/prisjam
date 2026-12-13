@@ -10,6 +10,7 @@ pub mod align;
 pub mod edit;
 pub mod gp;
 pub mod gpif;
+pub mod sound;
 pub mod synth;
 
 use serde::{Deserialize, Serialize};
@@ -17,11 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Ticks per quarter note (as Guitar Pro and MIDI files usually count).
 /// Reads any Guitar Pro file we know: GP3, GP4, GP5 (`gp`), GP6 .gpx and GP7-8 .gp (`gpif`).
 pub fn read(bytes: &[u8]) -> anyhow::Result<(Score, gp::Skipped)> {
-    if gpif::is_gpif(bytes) {
-        gpif::read(bytes)
-    } else {
-        gp::read(bytes)
-    }
+    if gpif::is_gpif(bytes) { gpif::read(bytes) } else { gp::read(bytes) }
 }
 
 pub const QUARTER: u32 = 960;
@@ -45,6 +42,9 @@ pub struct Score {
     pub tempo: f32,
     pub bars: Vec<MasterBar>,
     pub tracks: Vec<Track>,
+    /// Drum tracks, kept apart from the fretted ones (they have no strings).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drums: Vec<Track>,
     /// Where the score came from, when it was fetched from a tab site (shown with it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
@@ -119,6 +119,9 @@ impl MasterBar {
 pub enum Instrument {
     Guitar,
     Bass,
+    /// A drum kit: its notes' `fret` is the General MIDI percussion key (36 kick, 38 snare…);
+    /// `string` only tells notes struck together apart.
+    Drums,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -437,6 +440,7 @@ mod tests {
             tempo: 120.0,
             bars: bars(6),
             tracks: vec![],
+            drums: Vec::new(),
             source: None,
         };
         // |: 1 2 [1. 3 :| [2. 4 ] 5

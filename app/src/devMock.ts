@@ -280,8 +280,29 @@ export function installDevMock() {
       }
       case "tablib_score":
         return { ...mockScore("a"), title: "Mock tab" };
-      case "tablib_load":
-        return { tracks: ["Guitar", "Bass"], duration: 60, timeline: [] };
+      case "tablib_load": {
+        const sc = mockScore("a") as { tracks: { instrument: string }[]; drums?: unknown[] };
+        const parts = [...sc.tracks, ...((sc.drums ?? []) as { instrument: string }[])];
+        const voices = parts.map((x) => (x.instrument === "drums" ? { kind: "font", pack: "basic", bank: 128, preset: 0 } : { kind: "font", pack: "basic", bank: 0, preset: 27 }));
+        return { tracks: parts.map(() => "part"), voices, duration: 60, timeline: [] };
+      }
+      case "tablib_voice":
+        return null;
+      case "sounds_list":
+        return [
+          {
+            id: "basic",
+            builtin: true,
+            presets: [
+              { bank: 0, preset: 25, name: "Steel Guitar" },
+              { bank: 0, preset: 27, name: "Clean Guitar" },
+              { bank: 0, preset: 30, name: "Distortion Guitar" },
+              { bank: 0, preset: 33, name: "Finger Bass" },
+              { bank: 0, preset: 34, name: "Pick Bass" },
+              { bank: 128, preset: 0, name: "Standard 1" },
+            ],
+          },
+        ];
       case "tablib_remove":
       case "tablib_reveal":
         return null;

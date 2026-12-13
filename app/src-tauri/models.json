@@ -183,6 +183,25 @@
           "sha256": "14f649e3e82b3d0aa38868b3a8a683d068239effc3be44d105227c77f34e5015"
         }
       ]
+    },
+    {
+      "id": "sounds_gugs",
+      "title": "Full sound set",
+      "purpose": "More sounds for playing tabs: 13 drum kits (rock, jazz, brushes, electronic, 808…) and every General MIDI guitar and bass. A smaller set comes with the app.",
+      "author": "S. Christian Collins (GeneralUser GS 2.0.3)",
+      "source": "https://www.schristiancollins.com/generaluser",
+      "license": "GeneralUser GS License v2.0 (free to use and redistribute)",
+      "licenseUrl": "https://github.com/mrbumpy409/GeneralUser-GS/blob/main/documentation/LICENSE.txt",
+      "shareable": true,
+      "required": false,
+      "files": [
+        {
+          "name": "GeneralUser-GS.sf2",
+          "size": 32319396,
+          "sha256": "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe",
+          "url": "https://huggingface.co/Audante/GeneralUser-GS-2.0.3/resolve/b9156e8d5220f7e8e56c4b157d9fbe35821a9efb/GeneralUser-GS.sf2"
+        }
+      ]
     }
   ]
 }

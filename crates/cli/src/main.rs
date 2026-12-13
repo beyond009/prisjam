@@ -360,7 +360,9 @@ fn main() -> Result<()> {
                         let mono = analyze::mono_at(&a.into_stereo()?, rate, tr.meta().sample_rate)?;
                         // as note_settings in the app
                         match instrument {
-                            analyze::Instrument::Guitar => tr.guitar(&mono, &analyze::NoteParams::guitar())?,
+                            analyze::Instrument::Guitar | analyze::Instrument::Drums => {
+                                tr.guitar(&mono, &analyze::NoteParams::guitar())?
+                            }
                             analyze::Instrument::Bass => analyze::notes::monophonic(
                                 tr.transcribe(&mono, &analyze::NoteParams::range(23, 67))?,
                                 0.05,
@@ -407,7 +409,9 @@ fn main() -> Result<()> {
                 tracks: tabs
                     .iter()
                     .map(|tab| match tab.instrument {
-                        analyze::Instrument::Guitar => analyze::gp5::Track { name: "Guitar", tab, program: 27 },
+                        analyze::Instrument::Guitar | analyze::Instrument::Drums => {
+                            analyze::gp5::Track { name: "Guitar", tab, program: 27 }
+                        }
                         analyze::Instrument::Bass => analyze::gp5::Track { name: "Bass", tab, program: 33 },
                     })
                     .collect(),

@@ -2,14 +2,14 @@
 //! with `Content/score.gpif`; a .gpx is Guitar Pro's own little file system ("BCFS"), usually
 //! compressed ("BCFZ"), with `score.gpif` among its files. The XML keeps every kind of thing in its
 //! own list (master bars, bars, voices, beats, notes, rhythms) and links them by id; this follows
-//! the links into the same `Score` the GP3-5 reader makes: voice 1 only, drums left out, grace
+//! the links into the same `Score` the GP3-5 reader makes: voice 1 only, drums apart, grace
 //! notes dropped.
 //!
 //! The container formats were worked out by others (TuxGuitar, alphaTab); this is our own reading.
 
 use crate::gp::Skipped;
 use crate::{Bar, Beat, Bend, BendPoint, Duration, Harmonic, Instrument, MasterBar, Note, Score, Slide, Track};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -276,12 +276,11 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
         }
     };
     let mut tracks = Vec::new();
+    let mut drums = Vec::new();
     for (index, tid) in order.iter().enumerate() {
         let Some(&tx) = tracks_xml.get(tid) else { continue };
-        let Some(mut track) = track_head(tx) else {
-            skipped.drum_tracks += 1;
-            continue;
-        };
+        let kit = drum_kit(tx);
+        let Some(mut track) = track_head(tx).or_else(|| kit.as_ref().map(|_| drum_head(tx))) else { continue };
         for (m, of_bar) in bar_ids.iter().enumerate() {
             let mut bar = Bar::default();
             if let Some(bx) = of_bar.get(index).and_then(|id| bars_xml.get(id)) {
@@ -299,7 +298,10 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
                             skipped.grace_notes += 1;
                             continue;
                         }
-                        bar.beats.push(beat(bx, &rhythms, &notes_xml, &track));
+                        bar.beats.push(match &kit {
+                            Some(kit) => drum_beat(bx, &rhythms, &notes_xml, kit),
+                            None => beat(bx, &rhythms, &notes_xml, &track),
+                        });
                     }
                 }
             }
@@ -308,16 +310,125 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
             }
             track.bars.push(bar);
         }
-        crate::gp::fill_ties(&mut track);
-        tracks.push(track);
+        if kit.is_some() {
+            drums.push(track);
+        } else {
+            crate::gp::fill_ties(&mut track);
+            tracks.push(track);
+        }
     }
-    let score = Score { title, artist, tempo, bars, tracks, source: None };
+    let score = Score { title, artist, tempo, bars, tracks, drums, source: None };
     Ok((score, skipped))
 }
 
 /// Voice ids of a bar; -1 marks an unused voice.
 fn ids_of(s: Option<&str>) -> Vec<i64> {
     ids(s).into_iter().filter(|&v| v >= 0).collect()
+}
+
+/// How a drum track's notes name what they strike: GP7 by an index into the track's own list
+/// of articulations (each with its MIDI key), GP6 by element and variation.
+enum Kit {
+    Articulations(Vec<u8>),
+    Gp6,
+}
+
+fn is_drums(tx: Node) -> bool {
+    let kind = child(tx, "InstrumentSet").and_then(|s| text(s, "Type")).unwrap_or("");
+    let gp6_ref = child(tx, "Instrument").and_then(|i| i.attribute("ref")).unwrap_or("");
+    // GP6 names its kits by short refs: "drmkt", "prc…"
+    kind.contains("drum")
+        || kind.contains("percussion")
+        || gp6_ref.contains("drum")
+        || gp6_ref.contains("perc")
+        || gp6_ref.starts_with("drm")
+        || gp6_ref.starts_with("prc")
+}
+
+fn drum_kit(tx: Node) -> Option<Kit> {
+    if !is_drums(tx) {
+        return None;
+    }
+    let keys: Vec<u8> = child(tx, "InstrumentSet")
+        .and_then(|s| child(s, "Elements"))
+        .map(|els| {
+            els.descendants()
+                .filter(|n| n.has_tag_name("Articulation"))
+                .map(|a| text(a, "OutputMidiNumber").and_then(|v| v.parse::<u8>().ok()).unwrap_or(38))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(if keys.is_empty() { Kit::Gp6 } else { Kit::Articulations(keys) })
+}
+
+fn drum_head(tx: Node) -> Track {
+    Track {
+        name: text(tx, "Name").unwrap_or("").trim().to_string(),
+        instrument: Instrument::Drums,
+        stem: None,
+        strings: Vec::new(),
+        frets: 0,
+        capo: 0,
+        program: 0,
+        bars: Vec::new(),
+    }
+}
+
+/// GP6 drum notes: (element, variation) to the MIDI key. Elements as in alphaTab's
+/// PercussionMapper; the keys of the toms and crashes checked against the same tab saved as GP4
+/// and as GP6 (Enter Sandman: every count matched once toms sat a step lower and the crashes
+/// swapped).
+const GP6_KIT: [[u8; 3]; 17] = [
+    [35, 35, 35], // kick
+    [38, 38, 37], // snare: hit, rim shot, side stick
+    [56, 56, 56], // cowbell low
+    [56, 56, 56], // cowbell medium
+    [56, 56, 56], // cowbell high
+    [41, 41, 41], // tom very low
+    [43, 43, 43], // tom low
+    [45, 45, 45], // tom medium
+    [47, 47, 47], // tom high
+    [48, 48, 48], // tom very high
+    [42, 46, 46], // hi-hat: closed, half, open
+    [44, 44, 44], // pedal hi-hat
+    [49, 49, 49], // crash
+    [57, 57, 57], // crash 2
+    [55, 55, 55], // splash
+    [51, 51, 53], // ride: middle, edge, bell
+    [52, 52, 52], // china
+];
+
+fn drum_beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, Node>, kit: &Kit) -> Beat {
+    let dur = child(bx, "Rhythm")
+        .and_then(|r| r.attribute("ref"))
+        .and_then(|r| r.parse::<i64>().ok())
+        .and_then(|r| rhythms.get(&r).copied())
+        .unwrap_or(Duration::plain(4));
+    let mut b = Beat::rest(dur);
+    for nid in ids(text(bx, "Notes")) {
+        let Some(&nx) = notes.get(&nid) else { continue };
+        let props = child(nx, "Properties");
+        let key = match kit {
+            Kit::Articulations(keys) => text(nx, "InstrumentArticulation")
+                .and_then(|v| v.parse::<usize>().ok())
+                .and_then(|i| keys.get(i).copied()),
+            Kit::Gp6 => {
+                let e = prop_text(props, "Element", "Element").and_then(|v| v.parse::<usize>().ok());
+                let v = prop_text(props, "Variation", "Variation").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                e.and_then(|e| GP6_KIT.get(e)).map(|row| row[v.min(2)])
+            }
+        };
+        let Some(key) = key else { continue };
+        if b.notes.iter().any(|n| n.fret == key) || b.notes.len() >= 8 {
+            continue;
+        }
+        let mut n = Note::new(b.notes.len() as u8 + 1, key);
+        n.ghost = child(nx, "AntiAccent").is_some();
+        let accent: u32 = text(nx, "Accent").and_then(|a| a.parse().ok()).unwrap_or(0);
+        n.accent = accent & 0x0c != 0;
+        b.notes.push(n);
+    }
+    b
 }
 
 /// The track without its bars; `None` for drums and other unpitched or stringless tracks.
@@ -559,7 +670,7 @@ mod tests {
     fn reads_gpif() {
         let (s, skipped) = parse(XML).unwrap();
         assert_eq!((s.title.as_str(), s.artist.as_str(), s.tempo), ("Song", "Band", 96.0));
-        assert_eq!(skipped.drum_tracks, 1);
+        assert_eq!(s.drums.len(), 1);
         assert_eq!(skipped.second_voice_beats, 1);
         assert_eq!(s.bars.len(), 2);
         assert!(s.bars[0].repeat_open);

@@ -158,9 +158,12 @@ export function ModelsGroup({ models }: { models: Models }) {
                           {t("Download {size}", { size: megabytes(m.size) })}
                         </button>
                       )}
-                      <button className="quiet" onClick={() => models.addFromFile(m.id)}>
-                        {t("Add from file…")}
-                      </button>
+                      {/* sound sets are fonts, not exported models */}
+                      {!m.id.startsWith("sounds_") && (
+                        <button className="quiet" onClick={() => models.addFromFile(m.id)}>
+                          {t("Add from file…")}
+                        </button>
+                      )}
                     </>
                   )}
                 </span>

@@ -3,7 +3,8 @@
 // disk, looked at as a page, printed, or laid onto a song. Where each tab came from is shown.
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useState } from "react";
-import { api, errorText, type LocalTab, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported } from "./api";
+import { api, errorText, type LocalTab, type SoundPack, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported, type Voice } from "./api";
+import type { Models } from "./Models";
 import { t } from "./i18n";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
@@ -36,9 +37,58 @@ type Props = {
   onError: (msg: string) => void;
   /** Frees the player for a tab (the song in it is paused and let go). */
   takePlayer: () => Promise<void>;
+  /** For fetching the full sound set when a part asks for more sounds. */
+  models: Models;
 };
 
-export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
+/** The downloadable sound set, and the sounds of a General MIDI font a guitar or bass part can
+ * use: the guitars and basses. */
+const FULL_SOUNDS = "sounds_gugs";
+const fretted = (p: { bank: number; preset: number }) => p.bank === 0 && p.preset >= 24 && p.preset <= 39;
+const voiceKey = (v: Voice) => (v.kind === "pluck" ? "pluck" : `${v.pack}/${v.bank}/${v.preset}`);
+function keyVoice(k: string): Voice {
+  if (k === "pluck") return { kind: "pluck" };
+  const [pack, bank, preset] = k.split("/");
+  return { kind: "font", pack, bank: Number(bank), preset: Number(preset) };
+}
+
+/** How a part sounds: the synth or a sound of a set; the last choice fetches the full set. */
+function VoicePicker({ voice, drums, packs, models, onPick }: { voice: Voice; drums: boolean; packs: SoundPack[]; models: Models; onPick: (v: Voice) => void }) {
+  const getting = !!models.progress[FULL_SOUNDS];
+  const offer = !packs.some((p) => p.id === FULL_SOUNDS) && models.list?.some((m) => m.id === FULL_SOUNDS);
+  return (
+    <select
+      className="voice"
+      value={voiceKey(voice)}
+      title={t("Sound")}
+      aria-label={t("Sound")}
+      onChange={(e) => {
+        if (e.target.value === "get") models.download(FULL_SOUNDS);
+        else onPick(keyVoice(e.target.value));
+      }}
+    >
+      {!drums && <option value="pluck">{t("Plucked strings (synth)")}</option>}
+      {packs.map((p) => (
+        <optgroup key={p.id} label={p.builtin ? t("Built in") : t("Full sound set")}>
+          {p.presets
+            .filter((x) => (drums ? x.bank === 128 : fretted(x)))
+            .map((x) => (
+              <option key={`${x.bank}/${x.preset}`} value={`${p.id}/${x.bank}/${x.preset}`}>
+                {x.name}
+              </option>
+            ))}
+        </optgroup>
+      ))}
+      {offer && (
+        <option value="get" disabled={getting}>
+          {getting ? t("Downloading more sounds…") : drums ? t("More drum kits (download 32 MB)…") : t("More sounds (download 32 MB)…")}
+        </option>
+      )}
+    </select>
+  );
+}
+
+export function TabLibrary({ songs, onUsed, onError, takePlayer, models }: Props) {
   const [tab, setTab] = useKept<Tab>("tab", "popular");
   const [home, setHome] = useKept<TabHome | null>("home", null);
   const [homeFailed, setHomeFailed] = useState<string | null>(null);
@@ -55,6 +105,13 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
   const [viewing, setViewing] = useState<{ tab: LocalTab; score: Score; track: number } | null>(null);
   /** The tab in the player: its bars as played. */
   const [played, setPlayed] = useState<{ id: string; timeline: { bar: number; times: number[] }[]; tracks: string[] } | null>(null);
+  /** How each part sounds (fretted tracks, then drums), and the sound sets to choose from. */
+  const [voices, setVoices] = useState<Voice[]>([]);
+  const [packs, setPacks] = useState<SoundPack[]>([]);
+  const hasFull = models.has(FULL_SOUNDS);
+  useEffect(() => {
+    api.soundsList().then(setPacks, () => {});
+  }, [hasFull]);
   const [muted, setMuted] = useState<boolean[]>([]);
   const [speed, setSpeedValue] = useState(1);
   const [soloed, setSoloed] = useState<number | null>(null);
@@ -145,6 +202,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
             setMuted(l.tracks.map(() => false));
             setSoloed(null);
             setLoop(null);
+            setVoices(l.voices);
             setPlayed({ id: lt.id, timeline: l.timeline, tracks: l.tracks });
           })
           .catch((e) => onError(errorText(e)));
@@ -287,8 +345,25 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
           onSelect={(s) => seekBar(s.bar, s.tick)}
           onPrint={() => api.printPage().catch((e) => onError(errorText(e)))}
           timeline={tl}
-          colorOf={(i) => `var(--s-${viewing.score.tracks[i]?.instrument === "bass" ? "bass" : "guitar"})`}
-          partNote={() => t("Played by the synth")}
+          colorOf={(i) => `var(--s-${i >= viewing.score.tracks.length ? "drums" : viewing.score.tracks[i]?.instrument === "bass" ? "bass" : "guitar"})`}
+          partNote={(i) =>
+            played && voices[i] ? (
+              <VoicePicker
+                voice={voices[i]}
+                drums={i >= viewing.score.tracks.length}
+                packs={packs}
+                models={models}
+                onPick={(v) => {
+                  const before = voices;
+                  setVoices(voices.map((x, j) => (j === i ? v : x)));
+                  api.tablibVoice(played.id, i, v).catch((e) => {
+                    setVoices(before);
+                    onError(errorText(e));
+                  });
+                }}
+              />
+            ) : undefined
+          }
           partControls={(i) =>
             played ? (
               <>

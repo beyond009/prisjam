@@ -353,6 +353,12 @@ export default function App() {
     seek: (s: number) => seek(s),
     setError,
   });
+  /** The stem a part of the score page plays in: a track's own, and "drums" for the drum parts. */
+  const partStem = (i: number): string | undefined => {
+    const sc = scoreUi.score;
+    if (!sc) return undefined;
+    return i < sc.tracks.length ? sc.tracks[i]?.stem : "drums";
+  };
   /** The page of tablature on or off; it opens on the first track whose lane shows tablature. */
   const togglePage = () => {
     if (!ready) return;
@@ -952,6 +958,7 @@ export default function App() {
 
         {mode === "tabs" ? (
           <TabLibrary
+            models={models}
             songs={tracks.map((x) => ({ id: x.id, title: x.title }))}
             onUsed={(song, r) => {
               setSelected(song);
@@ -1155,7 +1162,8 @@ export default function App() {
                     playing={status.playing}
                     sel={scoreUi.sel}
                     onSelect={(s) => {
-                      scoreUi.select(s);
+                      // a drum part can't be edited: clicking it only moves the playhead
+                      if (s.track < (scoreUi.score?.tracks.length ?? 0)) scoreUi.select(s);
                       const times = scoreUi.score?.bars[s.bar]?.times;
                       const mb = scoreUi.score?.bars[s.bar];
                       if (times && mb && times.length === mb.num + 1) {
@@ -1165,13 +1173,13 @@ export default function App() {
                       }
                     }}
                     onPrint={() => api.printPage().catch((e) => setError(errorText(e)))}
-                    colorOf={(i) => `var(--s-${scoreUi.score?.tracks[i]?.stem ?? "guitar"})`}
+                    colorOf={(i) => `var(--s-${partStem(i) ?? "guitar"})`}
                     partNote={(i) => {
-                      const stem = scoreUi.score?.tracks[i]?.stem;
+                      const stem = partStem(i);
                       return stem ? t("Heard from the {stem} stem", { stem: stemInfo(stem).label }) : t("Not matched to a stem");
                     }}
                     partControls={(i) => {
-                      const stem = scoreUi.score?.tracks[i]?.stem;
+                      const stem = partStem(i);
                       const k = stem ? loaded.stems.indexOf(stem) : -1;
                       if (k < 0) return null;
                       const c = controls[k] ?? DEFAULT_CONTROL;

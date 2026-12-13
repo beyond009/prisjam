@@ -10,6 +10,7 @@ export const isGeneric = (name: string) =>
   !name.trim() || /^(track|untitled|piste|spur|pista|traccia|трек|音轨|轨道)\s*\d*$/i.test(name.trim());
 
 function described(tr: ScoreTrack): string {
+  if (tr.instrument === "drums") return t("Drums");
   if (tr.instrument === "bass") return t("Bass");
   const p = tr.program;
   if (p === 24 || p === 25) return t("Acoustic guitar");

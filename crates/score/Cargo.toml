@@ -1,6 +1,6 @@
 [package]
 name = "score"
-description = "Tablature scores: the model, editing, Guitar Pro files and a plucked-string synth."
+description = "Tablature scores: the model, editing, Guitar Pro files, a plucked-string synth and SoundFont playback."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,4 @@ serde.workspace = true
 serde_json.workspace = true
 roxmltree = "0.21"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+rustysynth = "1.3"

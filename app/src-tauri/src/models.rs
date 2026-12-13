@@ -8,13 +8,13 @@
 //! tensors without unpickling (infer::torch_ckpt) and writes them where the graph expects them.
 //! Any model can also be added from a file the user converted themselves (tools/model-lab/export_*.py).
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -54,6 +54,9 @@ pub struct FileEntry {
     /// Built here from `upstream` rather than downloaded.
     #[serde(default)]
     pub built: bool,
+    /// Fetched from this address (at a fixed revision) instead of the models' base address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -128,11 +131,7 @@ fn bases(source: &Source) -> Result<Vec<String>> {
         Source::Mirror => vec![mirror_of(&b)],
         _ => {
             let m = mirror_of(&b);
-            if m == b {
-                vec![b]
-            } else {
-                vec![b, m]
-            }
+            if m == b { vec![b] } else { vec![b, m] }
         }
     })
 }
@@ -211,7 +210,15 @@ pub fn download(
     for f in fetched {
         let dest = dir.join(&f.name);
         if !(dest.is_file() && sha256_file(&dest)? == f.sha256) {
-            let urls: Vec<String> = bases.iter().map(|b| format!("{b}/{}", f.name)).collect();
+            let urls: Vec<String> = match &f.url {
+                Some(u) => match source {
+                    Source::Mirror => vec![mirror_of(u)],
+                    Source::HuggingFace => vec![u.clone()],
+                    _ if mirror_of(u) != *u => vec![u.clone(), mirror_of(u)],
+                    _ => vec![u.clone()],
+                },
+                None => bases.iter().map(|b| format!("{b}/{}", f.name)).collect(),
+            };
             fetch(&agent, &urls, &f.name, f.size, &f.sha256, &dest, |got| progress(done + got, total), cancel)?;
         }
         done += f.size;
@@ -383,8 +390,12 @@ mod tests {
         for id in ["htdemucs_6s", "htdemucs_ft_bass", "guitar_becruily", "guitar_lead", "chords_lvc", "beat_this"] {
             assert!(ids.contains(&id), "{id} missing from models.json");
         }
-        for m in &manifest().models {
+        // every model, that is: sound sets are fonts, fetched from their own address
+        for m in manifest().models.iter().filter(|m| !m.id.starts_with("sounds_")) {
             assert!(m.files.iter().any(|f| f.name == format!("{}.onnx", m.id)), "{}: no {}.onnx", m.id, m.id);
+        }
+        for m in manifest().models.iter().filter(|m| m.id.starts_with("sounds_")) {
+            assert!(m.files.iter().all(|f| f.url.as_deref().is_some_and(|u| u.contains("/resolve/"))), "{}", m.id);
         }
     }
 

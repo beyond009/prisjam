@@ -2,18 +2,18 @@
 //! (version 5.00). The layouts were checked against PyGuitarPro's readers and writers
 //! (`guitarpro/gp3.py`, `gp4.py`, `gp5.py`), and the reader against real files.
 //!
-//! What the model has no place for is read past and left out: drum tracks, the second voice,
+//! Drum tracks are kept apart (`Score::drums`), their frets being percussion keys.
+//! What the model has no place for is read past and left out: the second voice,
 //! grace notes, trills, tremolo picking, strokes, mix-table changes other than tempo, chord
 //! diagrams (their names are kept as beat text) and page layout.
 
 use crate::*;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 
 /// Things read past and left out, to tell the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Skipped {
-    pub drum_tracks: usize,
     pub second_voice_beats: usize,
     pub grace_notes: usize,
 }
@@ -269,7 +269,9 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
         }
         let program = programs.get(channel.max(0) as usize).copied().unwrap_or(0).clamp(0, 127) as u8;
         let drums = flags & 0x01 != 0 || channel == 9 || n_strings == 0;
-        let instrument = if (32..40).contains(&program) || (n_strings <= 5 && strings.last().is_some_and(|&p| p < 36)) {
+        let instrument = if drums {
+            Instrument::Drums
+        } else if (32..40).contains(&program) || (n_strings <= 5 && strings.last().is_some_and(|&p| p < 36)) {
             Instrument::Bass
         } else {
             Instrument::Guitar
@@ -320,17 +322,22 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
     }
 
     let mut tracks = Vec::new();
+    let mut drums = Vec::new();
     for (head, bars_of) in heads.into_iter().zip(per_track) {
-        if head.drums {
-            skipped.drum_tracks += 1;
-            continue;
-        }
         let mut track = head.track;
         track.bars = bars_of;
+        if head.drums {
+            // the fret is the percussion key; ties and tunings mean nothing here
+            for n in track.bars.iter_mut().flat_map(|b| b.beats.iter_mut()).flat_map(|b| b.notes.iter_mut()) {
+                n.tie = false;
+            }
+            drums.push(track);
+            continue;
+        }
         fill_ties(&mut track);
         tracks.push(track);
     }
-    let score = Score { title, artist, tempo: tempo.clamp(20, 400) as f32, bars, tracks, source: None };
+    let score = Score { title, artist, tempo: tempo.clamp(20, 400) as f32, bars, tracks, drums, source: None };
     Ok((score, skipped))
 }
 
@@ -726,11 +733,7 @@ pub fn latin1(s: &str, max: usize) -> Vec<u8> {
 /// MIDI channel (0-based) of track `i`, skipping the drum channel; its effect channel is the next one.
 fn channel(i: usize) -> usize {
     let c = 2 * i;
-    if c >= 9 {
-        c + 2
-    } else {
-        c
-    }
+    if c >= 9 { c + 2 } else { c }
 }
 
 /// GP's note value byte: -2 whole ... 4 sixty-fourth.
@@ -884,6 +887,7 @@ pub fn write(score: &Score) -> Vec<u8> {
         let color = match t.instrument {
             Instrument::Guitar => [214, 140, 69],
             Instrument::Bass => [86, 124, 176],
+            Instrument::Drums => [176, 96, 80],
         };
         w.0.extend(color);
         w.zeros(1);
@@ -1162,6 +1166,7 @@ mod tests {
             tempo: 120.0,
             bars,
             tracks: vec![guitar, bass],
+            drums: Vec::new(),
             source: None,
         }
     }

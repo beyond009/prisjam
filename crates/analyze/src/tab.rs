@@ -37,7 +37,8 @@ impl Tuning {
     /// The usual tuning, or drop D (a five-string bass) when enough notes need the lower string.
     pub fn choose(notes: &[Note], instrument: Instrument) -> Tuning {
         let (plain, low) = match instrument {
-            Instrument::Guitar => (Tuning::guitar(), Tuning::drop_d()),
+            // drums have no tuning; never asked for
+            Instrument::Guitar | Instrument::Drums => (Tuning::guitar(), Tuning::drop_d()),
             Instrument::Bass => (Tuning::bass(), Tuning::bass5()),
         };
         let need = notes.iter().filter(|n| n.pitch < plain.lowest() && n.pitch >= low.lowest()).count();

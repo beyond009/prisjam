@@ -75,6 +75,10 @@ export type TabHit = { artist: string; song: string; path: string };
 export type TabDetails = { fileType: string; size: string; downloads: string; rating: string };
 export type TabImported = { view: ScoreView; tracks: number; matched: number; cost: number };
 export type TabArtist = { name: string; path: string };
+/** How a part of a tab is played: the plucked-string synth, or a sound of a sound set. */
+export type Voice = { kind: "pluck" } | { kind: "font"; pack: string; bank: number; preset: number };
+export type SoundPreset = { bank: number; preset: number; name: string };
+export type SoundPack = { id: string; builtin: boolean; presets: SoundPreset[] };
 export type TabHome = { popular: TabHit[]; recent: TabHit[] };
 export type TabFound = { tabs: TabHit[]; artists: TabArtist[] };
 /** A tab in the user's own collection. */
@@ -168,8 +172,15 @@ export const api = {
   tablibReveal: (id: string) => invoke<void>("tablib_reveal", { id }),
   /** Lays one of the user's tabs onto a song and makes it the song's score. */
   /** Puts a tab into the player, played by the synth; the song there must be loaded again after. */
-  tablibLoad: (id: string) =>
-    invoke<{ tracks: string[]; duration: number; timeline: { bar: number; times: number[] }[] }>("tablib_load", { id }),
+  tablibLoad: (id: string, voices?: Voice[]) =>
+    invoke<{ tracks: string[]; voices: Voice[]; duration: number; timeline: { bar: number; times: number[] }[] }>("tablib_load", {
+      id,
+      voices: voices ?? null,
+    }),
+  /** Plays one part (fretted tracks, then drums) with another voice, without stopping. */
+  tablibVoice: (id: string, part: number, voice: Voice) => invoke<void>("tablib_voice", { id, part, voice }),
+  /** The sound sets that can play tabs now: the built-in one, then those downloaded. */
+  soundsList: () => invoke<SoundPack[]>("sounds_list"),
   tablibUse: (id: string, song: string) => invoke<TabImported>("tablib_use", { id, song }),
   tabsiteOpen: (url: string) => invoke<void>("tabsite_open", { url }),
   scoreHear: (id: string, stems: string[]) => invoke<{ stem: string; index: number }[]>("score_hear", { id, stems }),

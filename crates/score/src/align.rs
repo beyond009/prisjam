@@ -4,7 +4,7 @@
 //! recording), and every bar gets the times of the beats it fell on.
 
 use crate::{Bar, MasterBar, Score};
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 
 /// A note heard in the recording (transcribed): start and end in seconds, MIDI pitch.
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +41,8 @@ pub fn unroll(score: &Score) -> Score {
             ..score.bars[i].clone()
         })
         .collect();
-    for (t, src) in out.tracks.iter_mut().zip(&score.tracks) {
+    let pairs = out.tracks.iter_mut().zip(&score.tracks).chain(out.drums.iter_mut().zip(&score.drums));
+    for (t, src) in pairs {
         t.bars = order.iter().map(|&i| src.bars.get(i).cloned().unwrap_or_else(Bar::default)).collect();
     }
     out
@@ -450,7 +451,15 @@ mod tests {
                 })
                 .collect(),
         };
-        Score { title: String::new(), artist: String::new(), tempo: 120.0, bars, tracks: vec![track], source: None }
+        Score {
+            title: String::new(),
+            artist: String::new(),
+            tempo: 120.0,
+            bars,
+            tracks: vec![track],
+            drums: Vec::new(),
+            source: None,
+        }
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! `<app data>/tabs/` with an index (`index.json`) of what each is and where it came from. A tab
 //! here can be looked at as a page, or laid onto a song of the library.
 
-use crate::{err, tabs, tabsite, AppState, CmdResult};
-use anyhow::{ensure, Context, Result};
+use crate::{AppState, CmdResult, err, tabs, tabsite};
+use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Manager, State};
@@ -50,11 +50,7 @@ fn slug(s: &str) -> String {
         }
     }
     let out = out.trim_end_matches('-').chars().take(60).collect::<String>();
-    if out.is_empty() {
-        "tab".into()
-    } else {
-        out
-    }
+    if out.is_empty() { "tab".into() } else { out }
 }
 
 fn kind_of(bytes: &[u8], name: &str) -> String {
@@ -306,28 +302,64 @@ pub struct PlayedBar {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabLoaded {
-    /// One player stem per track, in the score's order.
+    /// One player stem per part: the fretted tracks, then the drum tracks.
     tracks: Vec<String>,
+    /// The voice each part is played with.
+    voices: Vec<crate::sounds::Voice>,
     duration: f64,
     timeline: Vec<PlayedBar>,
 }
 
-/// Puts one of the user's tabs into the player, each track played by the synth, at the tab's
-/// own tempo. The song that was in the player has to be loaded again afterwards.
+const RATE: u32 = 44_100;
+
+fn parts(score: &score::Score) -> Vec<score::sound::Part> {
+    (0..score.tracks.len())
+        .map(score::sound::Part::Track)
+        .chain((0..score.drums.len()).map(score::sound::Part::Drums))
+        .collect()
+}
+
+/// Puts one of the user's tabs into the player, every part (drums too) played with its voice:
+/// those given, else each part's default. The song that was in the player has to be loaded
+/// again afterwards.
 #[tauri::command]
-pub async fn tablib_load(app: tauri::AppHandle, id: String) -> CmdResult<TabLoaded> {
+pub async fn tablib_load(
+    app: tauri::AppHandle,
+    id: String,
+    voices: Option<Vec<crate::sounds::Voice>>,
+) -> CmdResult<TabLoaded> {
     blocking(move || {
         let state = app.state::<AppState>();
+        let sounds = app.state::<crate::sounds::Sounds>();
         let score = app.state::<TabLib>().score(&id)?;
-        ensure!(!score.tracks.is_empty(), "this tab has no guitar or bass parts to play");
-        let rate = 44_100u32;
-        let frames = (score::synth::length(&score) * rate as f64) as usize;
-        let inputs: Vec<playback::StemInput> = (0..score.tracks.len())
-            .map(|ti| {
-                let mono = score::synth::render_track(&score, ti, rate, frames);
-                playback::StemInput { name: format!("tab{ti}"), channels: [mono.clone(), mono], sample_rate: rate }
+        let parts = parts(&score);
+        ensure!(!parts.is_empty(), "this tab has nothing to play");
+        let frames = (score::synth::length(&score) * RATE as f64) as usize;
+        let voices: Vec<crate::sounds::Voice> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                voices
+                    .as_ref()
+                    .and_then(|v| v.get(i).cloned())
+                    .unwrap_or_else(|| crate::sounds::default_voice(&score, p))
             })
             .collect();
+        let rendered: Vec<Result<[Vec<f32>; 2]>> = std::thread::scope(|sc| {
+            let jobs: Vec<_> = parts
+                .iter()
+                .zip(&voices)
+                .map(|(&p, v)| {
+                    let (sounds, score, dir) = (&*sounds, &score, &state.models_dir);
+                    sc.spawn(move || crate::sounds::render(sounds, dir, score, p, v, RATE, frames))
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("rendering failed")))).collect()
+        });
+        let mut inputs = Vec::new();
+        for (i, r) in rendered.into_iter().enumerate() {
+            inputs.push(playback::StemInput { name: format!("tab{i}"), channels: r?, sample_rate: RATE });
+        }
         *state.loaded.lock().unwrap() = None;
         let duration = crate::with_player(&state, |p| {
             p.pause();
@@ -340,7 +372,42 @@ pub async fn tablib_load(app: tauri::AppHandle, id: String) -> CmdResult<TabLoad
         })
         .map_err(anyhow::Error::msg)?;
         let timeline = score.timeline().into_iter().map(|p| PlayedBar { bar: p.bar, times: p.times }).collect();
-        Ok(TabLoaded { tracks: score.tracks.iter().map(|t| t.name.clone()).collect(), duration, timeline })
+        let tracks = score.tracks.iter().chain(&score.drums).map(|t| t.name.clone()).collect();
+        Ok(TabLoaded { tracks, voices, duration, timeline })
+    })
+    .await
+}
+
+/// Plays one part of the tab in the player with another voice, without stopping.
+#[tauri::command]
+pub async fn tablib_voice(
+    app: tauri::AppHandle,
+    id: String,
+    part: usize,
+    voice: crate::sounds::Voice,
+) -> CmdResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let sounds = app.state::<crate::sounds::Sounds>();
+        let score = app.state::<TabLib>().score(&id)?;
+        let p = *parts(&score).get(part).context("no such part")?;
+        let frames = (score::synth::length(&score) * RATE as f64) as usize;
+        let channels = crate::sounds::render(&sounds, &state.models_dir, &score, p, &voice, RATE, frames)?;
+        crate::with_player(&state, |pl| {
+            pl.put_stem(playback::StemInput { name: format!("tab{part}"), channels, sample_rate: RATE })
+        })
+        .map_err(anyhow::Error::msg)?;
+        Ok(())
+    })
+    .await
+}
+
+/// The sound sets that can play tabs now, with their sounds.
+#[tauri::command]
+pub async fn sounds_list(app: tauri::AppHandle) -> CmdResult<Vec<crate::sounds::Pack>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        Ok(app.state::<crate::sounds::Sounds>().packs(&state.models_dir))
     })
     .await
 }
@@ -376,6 +443,7 @@ mod tests {
                 program: 27,
                 bars: vec![score::Bar { beats: vec![score::Beat::rest(score::Duration::plain(1))] }],
             }],
+            drums: Vec::new(),
             source: None,
         };
         let bytes = score::gp::write(&s);
