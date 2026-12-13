@@ -462,6 +462,7 @@ const ZH: Record<string, string> = {
   "One Guitar Pro 5 file with a track per stem, the chord names and the sections.": "一个 Guitar Pro 5 文件，每条音轨一个轨道，带和弦名和段落。",
   "A MIDI file per stem, at the song's tempo.": "每条音轨一个 MIDI 文件，按歌曲速度。",
   "As found: {name}": "自动识别：{name}",
+  "The tab was edited or came from a tab file, so it keeps its own tuning.": "这份谱改过或来自谱文件，沿用它自己的调弦。",
   "Standard (E)": "标准（E）",
   "Half step down (E♭)": "降半音（E♭）",
   "Whole step down (D)": "降全音（D）",

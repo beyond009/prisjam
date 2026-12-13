@@ -4,7 +4,7 @@
 //! recording), and every bar gets the times of the beats it fell on.
 
 use crate::{Bar, MasterBar, Score};
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 
 /// A note heard in the recording (transcribed): start and end in seconds, MIDI pitch.
 #[derive(Debug, Clone, Copy)]

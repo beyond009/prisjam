@@ -823,7 +823,11 @@ async fn model_import(app: tauri::AppHandle, id: String, path: String) -> CmdRes
 }
 
 #[tauri::command]
-fn model_remove(state: State<'_, AppState>, sounds: State<'_, sounds::Sounds>, id: String) -> CmdResult<Vec<models::ModelStatus>> {
+fn model_remove(
+    state: State<'_, AppState>,
+    sounds: State<'_, sounds::Sounds>,
+    id: String,
+) -> CmdResult<Vec<models::ModelStatus>> {
     unload(&state, &id).map_err(err)?;
     sounds.forget(&id);
     models::remove(&state.models_dir, &state.cache_dir.join("coreml"), &id).map_err(err)?;

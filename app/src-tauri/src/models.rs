@@ -8,13 +8,13 @@
 //! tensors without unpickling (infer::torch_ckpt) and writes them where the graph expects them.
 //! Any model can also be added from a file the user converted themselves (tools/model-lab/export_*.py).
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,7 +131,11 @@ fn bases(source: &Source) -> Result<Vec<String>> {
         Source::Mirror => vec![mirror_of(&b)],
         _ => {
             let m = mirror_of(&b);
-            if m == b { vec![b] } else { vec![b, m] }
+            if m == b {
+                vec![b]
+            } else {
+                vec![b, m]
+            }
         }
     })
 }

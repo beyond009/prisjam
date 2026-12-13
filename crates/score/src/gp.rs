@@ -8,7 +8,7 @@
 //! diagrams (their names are kept as beat text) and page layout.
 
 use crate::*;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 
 /// Things read past and left out, to tell the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -734,7 +734,11 @@ pub fn latin1(s: &str, max: usize) -> Vec<u8> {
 fn channel(i: usize) -> usize {
     // two channels a track (the second for effects), never the drum channel
     let c = 2 * i;
-    if c + 1 >= 9 { c + 2 } else { c }
+    if c + 1 >= 9 {
+        c + 2
+    } else {
+        c
+    }
 }
 
 /// The drum channel (10th, counted from 0).

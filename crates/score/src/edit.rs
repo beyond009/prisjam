@@ -5,7 +5,7 @@
 //! tied to a recording stays in step with it whatever is changed.
 
 use crate::*;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// Where an edit points: a beat of a track's bar, and a string of it.

@@ -44,6 +44,8 @@ type Props = {
   onError: (message: string) => void;
   /** The song's tuning was changed here: tablature shown elsewhere is out of date. */
   onTuningChange: () => void;
+  /** The song's score was edited or came from a tab: it keeps its own tuning. */
+  ownTuning?: boolean;
 };
 
 /** Tunings offered, most common first (names as `Tuned::name` in src-tauri, for people). */
@@ -64,7 +66,7 @@ export function tuningLabel(x: Tuned): string {
   return [t("Standard (E)"), t("Half step down (E♭)"), t("Whole step down (D)"), t("C♯ Standard"), t("C Standard")][x.down] ?? "?";
 }
 
-export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenModels, onClose, onDone, onError, onTuningChange }: Props) {
+export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenModels, onClose, onDone, onError, onTuningChange, ownTuning }: Props) {
   useLang();
   const [tuning, setTuning] = useState<SongTuning | null>(null);
   useEffect(() => {
@@ -237,7 +239,12 @@ export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenMo
           {what === "gp5" && tuning && (
             <div className="export-format">
               <span>{t("Tuning")}</span>
-              <select value={tuning.chosen ? tuningKey(tuning.chosen) : "auto"} onChange={(e) => chooseTuning(e.target.value)}>
+              <select
+                value={tuning.chosen ? tuningKey(tuning.chosen) : "auto"}
+                disabled={ownTuning}
+                title={ownTuning ? t("The tab was edited or came from a tab file, so it keeps its own tuning.") : undefined}
+                onChange={(e) => chooseTuning(e.target.value)}
+              >
                 <option value="auto">{t("As found: {name}", { name: tuningLabel(tuning.detected) })}</option>
                 {TUNINGS.map((x) => (
                   <option key={tuningKey(x)} value={tuningKey(x)}>

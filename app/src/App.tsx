@@ -1362,6 +1362,7 @@ export default function App() {
           }}
           onClose={() => setShowExport(false)}
           onTuningChange={() => setTuningRev((r) => r + 1)}
+          ownTuning={!!scoreUi.view?.edited}
           onDone={setToast}
           onError={setError}
         />

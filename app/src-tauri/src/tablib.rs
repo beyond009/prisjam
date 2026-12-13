@@ -2,8 +2,8 @@
 //! `<app data>/tabs/` with an index (`index.json`) of what each is and where it came from. A tab
 //! here can be looked at as a page, or laid onto a song of the library.
 
-use crate::{AppState, CmdResult, err, tabs, tabsite};
-use anyhow::{Context, Result, ensure};
+use crate::{err, tabs, tabsite, AppState, CmdResult};
+use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Manager, State};
@@ -50,7 +50,11 @@ fn slug(s: &str) -> String {
         }
     }
     let out = out.trim_end_matches('-').chars().take(60).collect::<String>();
-    if out.is_empty() { "tab".into() } else { out }
+    if out.is_empty() {
+        "tab".into()
+    } else {
+        out
+    }
 }
 
 fn kind_of(bytes: &[u8], name: &str) -> String {

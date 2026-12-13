@@ -9,7 +9,7 @@
 
 use crate::gp::Skipped;
 use crate::{Bar, Beat, Bend, BendPoint, Duration, Harmonic, Instrument, MasterBar, Note, Score, Slide, Track};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::Read;
 
