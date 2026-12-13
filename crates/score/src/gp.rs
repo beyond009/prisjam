@@ -330,7 +330,7 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
         fill_ties(&mut track);
         tracks.push(track);
     }
-    let score = Score { title, artist, tempo: tempo.clamp(20, 400) as f32, bars, tracks };
+    let score = Score { title, artist, tempo: tempo.clamp(20, 400) as f32, bars, tracks, source: None };
     Ok((score, skipped))
 }
 
@@ -1156,7 +1156,14 @@ mod tests {
                 g(vec![Beat::rest(Duration::dotted(2))]),
             ],
         };
-        Score { title: "Test".into(), artist: "Someone".into(), tempo: 120.0, bars, tracks: vec![guitar, bass] }
+        Score {
+            title: "Test".into(),
+            artist: "Someone".into(),
+            tempo: 120.0,
+            bars,
+            tracks: vec![guitar, bass],
+            source: None,
+        }
     }
 
     #[test]

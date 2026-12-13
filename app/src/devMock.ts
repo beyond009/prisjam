@@ -240,6 +240,21 @@ export function installDevMock() {
         return { score: mockScore(a.id as string), edited: true, canUndo: false, canRedo: false, cursor: null };
       case "score_hear":
         return [];
+      case "tabsite_search":
+        return [
+          { artist: "Some Band", song: "Mock song", path: "/en/tabs/some-band/mock-song" },
+          { artist: "Some Band", song: "Mock song 2", path: "/en/tabs/some-band/mock-song-2" },
+          { artist: "Another", song: "Mock song live", path: "/en/tabs/another/mock-song-live" },
+        ];
+      case "tabsite_details":
+        return { fileType: String(a.path).endsWith("live") ? "gpx" : "gp5", size: "~41.2 kb", downloads: "1312", rating: "4.5/5 - 6 votes" };
+      case "tabsite_import": {
+        const hit = a.hit as { artist: string; song: string; path: string };
+        const score = { ...mockScore(a.id as string), source: { site: "gprotab.net", url: "https://gprotab.net" + hit.path, artist: hit.artist, title: hit.song } };
+        return { view: { score, edited: true, canUndo: true, canRedo: false, cursor: null }, tracks: 3, matched: 2, cost: 0.3 };
+      }
+      case "tabsite_open":
+        return null;
       case "chords_set":
         savedChords.set(a.id as string, { model: "chords_lvc", edited: true, spans: a.spans });
         return null;

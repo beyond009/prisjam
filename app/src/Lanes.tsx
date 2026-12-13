@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { formatTick, type Analysis, type Loaded, type Note, type StemPref } from "./api";
+import { api, formatTick, type Analysis, type Loaded, type Note, type StemPref } from "./api";
 import { fmtPrecise } from "./PracticeBar";
 import { snap, type Loop, type Section } from "./practice";
 import { ChordsRow, type ChordsStatus } from "./Chords";
@@ -522,6 +522,15 @@ function TabTools({ score, editing }: { score: ScoreUi; editing: boolean }) {
       <button className="quiet" disabled={!v?.canRedo} onClick={score.redo} title={t("Redo (⇧⌘Z)")}>
         ↷
       </button>
+      {v?.score.source && !editing && (
+        <button
+          className="link tab-source"
+          onClick={() => v.score.source && api.tabsiteOpen(v.score.source.url).catch(() => {})}
+          title={t("Open the tab's page on {site}", { site: v.score.source.site })}
+        >
+          {t("Tab from {site}: {artist} – {title}", { site: v.score.source.site, artist: v.score.source.artist, title: v.score.source.title })}
+        </button>
+      )}
       {v?.edited && (
         <button className="quiet" onClick={score.reset} title={t("Drop your changes and write the tablature from the notes again")}>
           {t("Start over")}

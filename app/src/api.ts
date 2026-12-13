@@ -71,6 +71,10 @@ export type ModelStatus = {
 };
 export type ModelProgress = { id: string; done: number; total: number };
 
+export type TabHit = { artist: string; song: string; path: string };
+export type TabDetails = { fileType: string; size: string; downloads: string; rating: string };
+export type TabImported = { view: ScoreView; tracks: number; matched: number; cost: number };
+
 export type KeyScore = { tonic: number; minor: boolean; score: number };
 export type SongKey = {
   tonic: number;
@@ -130,6 +134,12 @@ export const api = {
   scoreRedo: (id: string) => invoke<ScoreView>("score_redo", { id }),
   scoreReset: (id: string, sections: Mark[], chords: Mark[]) => invoke<ScoreView>("score_reset", { id, sections, chords }),
   /** Plays these stems' tracks with the synth into the player; their indices there (muted). */
+  /** Tabs on gprotab.net for a song name (or "artist - song"). */
+  tabsiteSearch: (query: string) => invoke<TabHit[]>("tabsite_search", { query }),
+  tabsiteDetails: (path: string) => invoke<TabDetails>("tabsite_details", { path }),
+  /** Downloads a tab and makes it the song's score, laid onto the recording. */
+  tabsiteImport: (id: string, hit: TabHit) => invoke<TabImported>("tabsite_import", { id, hit }),
+  tabsiteOpen: (url: string) => invoke<void>("tabsite_open", { url }),
   scoreHear: (id: string, stems: string[]) => invoke<{ stem: string; index: number }[]>("score_hear", { id, stems }),
   /** Guitar and bass stems as tablature, guitars first; sections and chords as shown. */
   exportGp5: (id: string, stems: string[], path: string, sections: Mark[], chords: Mark[]) =>

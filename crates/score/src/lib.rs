@@ -6,6 +6,7 @@
 //! The model is the one source: `gp` reads and writes Guitar Pro files from and to it, `edit`
 //! changes it, `synth` plays it.
 
+pub mod align;
 pub mod edit;
 pub mod gp;
 pub mod synth;
@@ -34,6 +35,19 @@ pub struct Score {
     pub tempo: f32,
     pub bars: Vec<MasterBar>,
     pub tracks: Vec<Track>,
+    /// Where the score came from, when it was fetched from a tab site (shown with it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+/// A score's origin on the web: the site, the page, and what it calls the piece.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    pub site: String,
+    pub url: String,
+    pub artist: String,
+    pub title: String,
 }
 
 /// What a bar is for every track: its time signature, repeats, section name, and where it lies
@@ -407,7 +421,14 @@ mod tests {
 
     #[test]
     fn repeats_and_endings() {
-        let mut s = Score { title: String::new(), artist: String::new(), tempo: 120.0, bars: bars(6), tracks: vec![] };
+        let mut s = Score {
+            title: String::new(),
+            artist: String::new(),
+            tempo: 120.0,
+            bars: bars(6),
+            tracks: vec![],
+            source: None,
+        };
         // |: 1 2 [1. 3 :| [2. 4 ] 5
         s.bars[1].repeat_open = true;
         s.bars[3].alternate = 1;

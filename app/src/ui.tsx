@@ -228,6 +228,13 @@ export const ExportIcon = () => (
   </svg>
 );
 
+export const SearchIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
+    <circle cx="7" cy="7" r="4.25" />
+    <path d="M10.25 10.25 13.5 13.5" />
+  </svg>
+);
+
 /** Six little level bars in the stem colours. They bob while `live`. */
 export function StemBars({ live = true }: { live?: boolean }) {
   return (

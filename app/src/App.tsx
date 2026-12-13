@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { hasNotes, loadShown, saveShown } from "./Notes";
 import { hasTab, loadTabShown, saveTabShown } from "./Tab";
+import { TabSearch } from "./TabSearch";
 import { useScore } from "./useScore";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
@@ -41,7 +42,7 @@ import {
 } from "./practice";
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings } from "./Settings";
 import { NeedsModelBanner, useModels } from "./Models";
-import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, Sheet, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
+import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
@@ -74,6 +75,7 @@ export default function App() {
   const [showKeys, setShowKeys] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [showTabSearch, setShowTabSearch] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
@@ -334,6 +336,18 @@ export default function App() {
     seek: (s: number) => seek(s),
     setError,
   });
+  /** Lanes of these stems show tablature (an imported tab's). */
+  const showTabsOf = useCallback(
+    (stems: string[]) => {
+      const nextShown = [...new Set([...notesShown, ...stems])];
+      const nextTab = [...new Set([...tabShown, ...stems])];
+      saveShown(nextShown);
+      saveTabShown(nextTab);
+      setNotesShown(nextShown);
+      setTabShown(nextTab);
+    },
+    [notesShown, tabShown],
+  );
   // ---------- practice: keep the player in step ----------
 
   const bpm = songAnalysis?.bpm ?? null;
@@ -993,6 +1007,18 @@ export default function App() {
                           {track.stems.includes("guitar-lead") ? t("Split guitar again") : t("Split guitar into lead and rhythm")}
                         </button>
                       )}
+                      {ready && loaded?.trackId === track.id && track.stems.some(hasTab) && (
+                        <button
+                          className="quiet"
+                          onClick={() => {
+                            setShowMenu(false);
+                            setShowTabSearch(true);
+                          }}
+                        >
+                          <SearchIcon />
+                          {t("Find a tab online…")}
+                        </button>
+                      )}
                       {canExport && (
                         <button
                           className="quiet"
@@ -1170,6 +1196,18 @@ export default function App() {
           onClose={() => setShowExport(false)}
           onDone={setToast}
           onError={setError}
+        />
+      )}
+      {showTabSearch && track && loaded && loaded.trackId === track.id && (
+        <TabSearch
+          id={track.id}
+          title={track.title}
+          canImport={Object.keys(songNotes?.n?.stems ?? {}).some(hasTab)}
+          onImported={(r) => {
+            scoreUi.adopt(track.id, r.view);
+            showTabsOf(r.view.score.tracks.flatMap((x) => (x.stem && loaded.stems.includes(x.stem) ? [x.stem] : [])));
+          }}
+          onClose={() => setShowTabSearch(false)}
         />
       )}
       {showSettings && <SettingsSheet settings={settings} onChange={setSettings} midi={midi} models={models} onClose={() => setShowSettings(false)} />}

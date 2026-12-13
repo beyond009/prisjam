@@ -212,6 +212,21 @@ pub fn score_reset(
     run().map_err(err)
 }
 
+/// Makes `score` the song's score (saved, as if edited), the one before it kept for undo.
+pub fn replace(state: &AppState, scores: &ScoreState, id: &str, score: Score) -> Result<ScoreView> {
+    save(state, id, &score)?;
+    let mut cur = scores.0.lock().unwrap();
+    match cur.as_mut() {
+        Some(c) if c.id == id => {
+            let before = std::mem::replace(&mut c.score, score);
+            c.history.push(before);
+            c.edited = true;
+        }
+        _ => *cur = Some(Current { id: id.to_string(), score, edited: true, history: History::default() }),
+    }
+    Ok(view(cur.as_ref().unwrap(), None))
+}
+
 /// A synth stem in the player.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]

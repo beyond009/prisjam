@@ -39,7 +39,9 @@ export type ScoreTrack = {
   program: number;
   bars: { beats: Beat[] }[];
 };
-export type Score = { title: string; artist: string; tempo: number; bars: MasterBar[]; tracks: ScoreTrack[] };
+/** Where a score fetched from a tab site came from: shown with it. */
+export type ScoreSource = { site: string; url: string; artist: string; title: string };
+export type Score = { title: string; artist: string; tempo: number; bars: MasterBar[]; tracks: ScoreTrack[]; source?: ScoreSource };
 
 export type Cursor = { track: number; bar: number; beat: number; string: number };
 export type Effect =

@@ -157,7 +157,14 @@ pub fn to_score(song: &Song) -> score::Score {
                 .collect(),
         })
         .collect();
-    score::Score { title: song.title.to_string(), artist: song.artist.to_string(), tempo: tempo as f32, bars, tracks }
+    score::Score {
+        title: song.title.to_string(),
+        artist: song.artist.to_string(),
+        tempo: tempo as f32,
+        bars,
+        tracks,
+        source: None,
+    }
 }
 
 pub fn write(path: &Path, song: &Song) -> Result<()> {

@@ -52,7 +52,26 @@ fn main() -> Result<()> {
     match cmd.as_str() {
         "score" => {
             let input = PathBuf::from(pos.first().context("score IN.gp5")?);
-            let (score, skipped) = score::gp::read(&std::fs::read(&input)?)?;
+            let (mut score, skipped) = score::gp::read(&std::fs::read(&input)?)?;
+            // --align BEATS.json NOTES.json: laid onto a recording, from its beats ({"beats": [..]})
+            // and transcribed notes ([{"start", "end", "pitch"}]); --bars OUT.json writes the bar starts
+            if let Some(b) = opts.get("align") {
+                let beats: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(b)?)?;
+                let beats: Vec<f64> = serde_json::from_value(beats["beats"].clone())?;
+                let notes: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(pos.get(1).context("--align BEATS.json NOTES.json")?)?)?;
+                let heard: Vec<score::align::Heard> = notes
+                    .iter()
+                    .map(|n| score::align::Heard { start: n["start"].as_f64().unwrap_or(0.0), end: n["end"].as_f64().unwrap_or(0.0), pitch: n["pitch"].as_u64().unwrap_or(0) as u8 })
+                    .collect();
+                let t = Instant::now();
+                let (a, fit) = score::align::align(&score, &beats, &heard)?;
+                println!("aligned in {:.2?}: {fit:?}", t.elapsed());
+                score = a;
+                if let Some(out) = opts.get("bars") {
+                    let starts: Vec<f64> = score.bars.iter().map(|b| b.times[0]).collect();
+                    std::fs::write(out, serde_json::to_string(&serde_json::json!({ "bars": starts, "fit": fit }))?)?;
+                }
+            }
             let order = score.play_order();
             println!(
                 "{:?} by {:?}: {} bars ({} played), tempo {}, {:?}",

@@ -6,6 +6,7 @@ mod library;
 mod midi;
 mod models;
 mod tabs;
+mod tabsite;
 
 use anyhow::{Context, Result};
 use library::{Library, Prefs, Track};
@@ -1028,6 +1029,10 @@ pub fn run() {
             tabs::score_redo,
             tabs::score_reset,
             tabs::score_hear,
+            tabsite::tabsite_search,
+            tabsite::tabsite_details,
+            tabsite::tabsite_import,
+            tabsite::tabsite_open,
             find_sections,
             player_load,
             player_play,

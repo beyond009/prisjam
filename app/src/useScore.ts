@@ -306,9 +306,16 @@ export function useScore(o: Options) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idxKey, heardKey, o.controls, o.stems]);
 
+  /** Takes a score that came from elsewhere (an imported tab). */
+  const adopt = useCallback((id: string, v: ScoreView) => {
+    setSel(null);
+    setState({ id, v });
+  }, []);
+
   return {
     view,
     score,
+    adopt,
     placed,
     trackOf,
     sel,

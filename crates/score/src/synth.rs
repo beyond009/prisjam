@@ -343,6 +343,7 @@ mod tests {
             title: String::new(),
             artist: String::new(),
             tempo: 120.0,
+            source: None,
             bars: vec![bar],
             tracks: vec![Track {
                 name: "g".into(),

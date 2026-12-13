@@ -779,6 +779,22 @@ kbd {
   padding: 0 6px;
   font-size: 12px;
 }
+.tab-tools button.tab-source {
+  min-width: 0;
+  max-width: 340px;
+  margin-right: 6px;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.tab-tools button.tab-source:hover {
+  color: var(--focus);
+  text-decoration: underline;
+}
 .tab-keys {
   margin-right: 6px;
   white-space: nowrap;
@@ -2839,4 +2855,95 @@ button.icon.small svg {
   .clock {
     min-width: 0;
   }
+}
+
+/* finding a tab online */
+.tab-search {
+  display: grid;
+  gap: 12px;
+}
+.tab-search .sheet-head {
+  margin-bottom: 0;
+}
+.tab-search .note,
+.tab-search .hint {
+  margin: 0;
+}
+.tab-search-form {
+  display: flex;
+  gap: 8px;
+}
+.tab-search-form input {
+  flex: 1;
+  min-width: 0;
+}
+.tab-results {
+  display: grid;
+  align-content: start;
+  height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px;
+  background: var(--raised);
+}
+.tab-results > .note {
+  padding: 8px;
+}
+.tab-hit {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+}
+.tab-hit:hover {
+  background: var(--raised-hi);
+}
+.tab-hit.on {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.tab-hit-artist {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tab-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tab-picked {
+  display: grid;
+  gap: 6px;
+}
+.tab-search-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.tab-search-actions button.primary {
+  flex: none;
+  white-space: nowrap;
+}
+.tab-credit {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tab-done {
+  display: grid;
+  gap: 10px;
+}
+.tab-done p {
+  margin: 0;
+}
+.tab-done .tab-search-actions {
+  justify-content: flex-end;
 }
