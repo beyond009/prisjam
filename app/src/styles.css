@@ -4803,3 +4803,7 @@ button.tablib-by:hover {
   width: 14px;
   height: 14px;
 }
+/* the tone panel's knobs read as the amp, in the lamp colour */
+.tone-panel .slider {
+  accent-color: var(--primary);
+}
