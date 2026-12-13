@@ -6,6 +6,7 @@ export function Popover({
   anchor,
   className,
   label,
+  style,
   children,
 }: {
   onClose: () => void;
@@ -13,6 +14,8 @@ export function Popover({
   anchor: string;
   className?: string;
   label?: string;
+  /** For a popover placed by its opener (e.g. fixed beside a scrolling panel). */
+  style?: React.CSSProperties;
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -30,7 +33,7 @@ export function Popover({
     };
   }, [onClose, anchor]);
   return (
-    <div className={`popover ${className ?? ""}`} ref={ref} role="dialog" aria-label={label}>
+    <div className={`popover ${className ?? ""}`} ref={ref} role="dialog" aria-label={label} style={style}>
       {children}
     </div>
   );
@@ -215,6 +218,14 @@ export const FoldIcon = () => (
   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
     <rect x="2" y="2.75" width="12" height="10.5" rx="2" />
     <path d="M6 2.75v10.5M10.5 6.25L8.75 8l1.75 1.75" />
+  </svg>
+);
+export const KnobsIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
+    <path d="M3 2.5v11M8 2.5v11M13 2.5v11" />
+    <circle cx="3" cy="10" r="1.6" fill="var(--raised)" />
+    <circle cx="8" cy="5.5" r="1.6" fill="var(--raised)" />
+    <circle cx="13" cy="8.5" r="1.6" fill="var(--raised)" />
   </svg>
 );
 export const SoundIcon = () => (

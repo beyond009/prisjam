@@ -556,6 +556,19 @@ pub async fn sounds_list(app: tauri::AppHandle) -> CmdResult<Vec<Pack>> {
     blocking(move || Ok(app.state::<Sounds>().packs())).await
 }
 
+/// A modelled instrument's preset, with its settings (the start of the tone panel).
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelPreset {
+    id: &'static str,
+    model: score::model::Model,
+}
+
+/// The modelled instruments' presets.
+#[tauri::command]
+pub fn sounds_models() -> Vec<ModelPreset> {
+    score::model::Model::presets().iter().map(|(id, m)| ModelPreset { id, model: m.clone() }).collect()
+}
+
 /// Every sound for the manager: built in, downloaded, or to download (the list is fetched once).
 #[tauri::command]
 pub async fn sounds_catalog(app: tauri::AppHandle, source: Option<Source>) -> CmdResult<Catalog> {

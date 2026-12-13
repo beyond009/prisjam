@@ -297,6 +297,16 @@ export function installDevMock() {
       }
       case "tablib_voice":
         return null;
+      case "sounds_models": {
+        const m = (instrument: string, pickup: string, attack: number, drive: number, t: number[], cabinet: string, mic: number, room: number) => ({ instrument, pickup, attack, drive, bass: t[0], mid: t[1], treble: t[2], cabinet, mic, room });
+        return [
+          { id: "electric-clean", model: m("electric", "neck", 0.55, 0.08, [0.1, -0.2, 0.2], "combo1x12", 0.3, 0.55) },
+          { id: "electric-crunch", model: m("electric", "bridge", 0.7, 0.55, [0.2, 0.1, 0.1], "closed4x12", 0.35, 0.45) },
+          { id: "electric-lead", model: m("electric", "bridge", 0.7, 0.85, [0.1, 0.35, 0], "closed4x12", 0.45, 0.6) },
+          { id: "bass-finger", model: m("bass", "neck", 0.25, 0.05, [0.2, 0, -0.1], "bass4x10", 0.3, 0.3) },
+          { id: "bass-pick", model: m("bass", "bridge", 0.8, 0.12, [0.1, 0.1, 0.3], "bass4x10", 0.2, 0.3) },
+        ];
+      }
       case "sounds_catalog": {
         const e = (group: string, bank: number, preset: number, name: string, bytes: number, builtin = false) => {
           const installed = builtin || mockSounds.has(`${bank}:${preset}`);

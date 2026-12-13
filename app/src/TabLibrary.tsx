@@ -2,11 +2,12 @@
 // recent, any search, an artist's whole list) and keeping your own: downloaded or added from
 // disk, looked at as a page, printed, or laid onto a song. Where each tab came from is shown.
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, errorText, type LocalTab, type SoundPack, type SoundPreset, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported, type Voice } from "./api";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, errorText, type LocalTab, type SoundPack, type SoundPreset, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported, type ToneModel, type Voice } from "./api";
 import type { Sounds } from "./Sounds";
 import { IS_MAC, t } from "./i18n";
 import { TabCover } from "./TabCover";
+import { ToneDial } from "./ToneDial";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
 import { clampSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS } from "./practice";
@@ -135,7 +136,24 @@ const MODELS: { id: string; name: string; bass: boolean }[] = [
 
 /** How a part sounds: the synth, a built-in sound or a downloaded one; the last choice opens the
  * sound library. */
-function VoicePicker({ voice, drums, bass, packs, onPick, onMore }: { voice: Voice; drums: boolean; bass: boolean; packs: SoundPack[]; onPick: (v: Voice) => void; onMore: () => void }) {
+function VoicePicker({
+  voice,
+  drums,
+  bass,
+  packs,
+  onPick,
+  onMore,
+  dial,
+}: {
+  voice: Voice;
+  drums: boolean;
+  bass: boolean;
+  packs: SoundPack[];
+  onPick: (v: Voice) => void;
+  onMore: () => void;
+  /** The tone panel's button, beside the menu, for a modelled sound. */
+  dial?: ReactNode;
+}) {
   const fits = (x: { bank: number; preset: number }) => (drums ? x.bank === 128 : fretted(x));
   const builtin = packs.filter((p) => p.builtin).flatMap((p) => p.presets.filter(fits).map((x) => ({ p, x })));
   const downloaded = packs.filter((p) => !p.builtin).flatMap((p) => p.presets.filter(fits).map((x) => ({ p, x })));
@@ -145,6 +163,7 @@ function VoicePicker({ voice, drums, bass, packs, onPick, onMore }: { voice: Voi
     </option>
   );
   return (
+    <span className="voice-row">
     <select
       className="voice"
       value={voiceKey(voice)}
@@ -169,6 +188,8 @@ function VoicePicker({ voice, drums, bass, packs, onPick, onMore }: { voice: Voi
       {downloaded.length > 0 && <optgroup label={t("Downloaded")}>{downloaded.map(opt)}</optgroup>}
       <option value="more">{drums ? t("More drum kits…") : t("More sounds…")}</option>
     </select>
+      {dial}
+    </span>
   );
 }
 
@@ -191,6 +212,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const [played, setPlayed] = useState<{ id: string; timeline: { bar: number; times: number[] }[]; tracks: string[] } | null>(null);
   /** How each part sounds (fretted tracks, then drums), and the sound sets to choose from. */
   const [voices, setVoices] = useState<Voice[]>([]);
+  const toneTimers = useRef<number[]>([]);
   const [packs, setPacks] = useState<SoundPack[]>([]);
   useEffect(() => {
     api.soundsList().then(setPacks, () => {});
@@ -473,6 +495,22 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                     onError(errorText(e));
                   });
                 }}
+                dial={
+                  voices[i].kind === "model" ? (
+                    <ToneDial
+                      preset={(voices[i] as { preset: string }).preset}
+                      tone={(voices[i] as { tone?: ToneModel }).tone}
+                      anchorId={String(i)}
+                      onChange={(tone) => {
+                        const v: Voice = { kind: "model", preset: (voices[i] as { preset: string }).preset, ...(tone ? { tone } : {}) };
+                        setVoices((all) => all.map((x, j) => (j === i ? v : x)));
+                        // every change re-renders the part: send it once the hand rests
+                        window.clearTimeout(toneTimers.current[i]);
+                        toneTimers.current[i] = window.setTimeout(() => api.tablibVoice(played.id, i, v).catch((e) => onError(errorText(e))), 450);
+                      }}
+                    />
+                  ) : null
+                }
               />
             ) : undefined
           }

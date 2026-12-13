@@ -4625,3 +4625,96 @@ button.tablib-by:hover {
   width: min(920px, calc(100vw - 80px));
   height: min(720px, calc(100vh - 100px));
 }
+
+/* a part's sound menu, with the tone panel's button beside it for a modelled sound */
+.voice-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin-top: 3px;
+}
+.voice-row select.voice {
+  margin-top: 0;
+  min-width: 0;
+}
+.tone-open {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.tone-open.moved {
+  color: var(--focus);
+}
+.tone-panel {
+  width: 320px;
+  display: grid;
+  gap: 8px;
+}
+.tone-panel h4 {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.tone-panel h4:first-child {
+  margin-top: 0;
+}
+.tone-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+}
+.tone-label {
+  font-size: 12.5px;
+}
+.tone-ends {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--faint);
+  margin-top: -2px;
+}
+.tone-row .segmented {
+  font-size: 12px;
+}
+.tone-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.tone-foot .hint {
+  font-size: 11px;
+  text-align: right;
+}
+.voice-row {
+  width: 100%;
+}
+.voice-row select.voice {
+  flex: 1;
+}
+.score-part-name {
+  min-width: 0;
+}
+.popover.tone-panel {
+  z-index: 40;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+}
+.tone-open {
+  width: 24px;
+  padding: 0;
+}
+.tone-open svg {
+  width: 14px;
+  height: 14px;
+}

@@ -85,7 +85,20 @@ export type Voice =
   | { kind: "pluck" }
   | { kind: "font"; pack: string; bank: number; preset: number }
   /** A modelled instrument (strings, pickups, amp, cabinet); `tone` is the preset with its knobs moved. */
-  | { kind: "model"; preset: string; tone?: unknown };
+  | { kind: "model"; preset: string; tone?: ToneModel };
+/** A modelled instrument's settings (crates/score model.rs `Model`). */
+export type ToneModel = {
+  instrument: "electric" | "bass";
+  pickup: "neck" | "middle" | "bridge";
+  attack: number;
+  drive: number;
+  bass: number;
+  mid: number;
+  treble: number;
+  cabinet: "combo1x12" | "closed4x12" | "bass4x10";
+  mic: number;
+  room: number;
+};
 export type SoundPreset = { bank: number; preset: number; name: string };
 export type SoundPack = { id: string; builtin: boolean; presets: SoundPreset[] };
 export type SoundGroup = "drums" | "guitar" | "bass";
@@ -226,6 +239,7 @@ export const api = {
   cancelModel: (id: string) => invoke<void>("model_cancel", { id }),
   importModel: (id: string, path: string) => invoke<ModelStatus[]>("model_import", { id, path }),
   removeModel: (id: string) => invoke<ModelStatus[]>("model_remove", { id }),
+  soundsModels: () => invoke<{ id: string; model: ToneModel }[]>("sounds_models"),
   /** Every drum kit, guitar and bass: built in, downloaded or to download. */
   soundsCatalog: (source: ModelSource) => invoke<SoundCatalog>("sounds_catalog", { source }),
   soundsDownload: (bank: number, preset: number, source: ModelSource) => invoke<void>("sounds_download", { bank, preset, source }),
