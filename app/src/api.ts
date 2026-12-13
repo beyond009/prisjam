@@ -85,7 +85,44 @@ export type Voice =
   | { kind: "pluck" }
   | { kind: "font"; pack: string; bank: number; preset: number }
   /** A modelled instrument (strings, pickups, amp, cabinet); `tone` is the preset with its knobs moved. */
-  | { kind: "model"; preset: string; tone?: ToneModel };
+  | { kind: "model"; preset: string; tone?: ToneModel }
+  /** A modelled instrument through a rig; `rig` is the preset as the player changed it. */
+  | { kind: "rig"; preset: string; rig?: Rig };
+
+/** A pedal on the board (crates/score rig.rs `Pedal`): on or bypassed, its kind and its knobs. */
+export type Pedal = { on: boolean; type: EffectType } & Record<string, unknown>;
+export type EffectType =
+  | "compressor"
+  | "gate"
+  | "boost"
+  | "overdrive"
+  | "distortion"
+  | "fuzz"
+  | "wah"
+  | "eq"
+  | "chorus"
+  | "flanger"
+  | "phaser"
+  | "tremolo"
+  | "delay"
+  | "reverb";
+export type Division = "quarter" | "dottedEighth" | "eighth" | "eighthTriplet" | "sixteenth";
+export type AmpVoicing = "clean" | "crunch" | "highGain" | "bass";
+export type RigAmp =
+  | { type: "builtin"; voicing: AmpVoicing; gain: number; bass: number; mid: number; treble: number; presence: number; master: number }
+  | { type: "external"; id: string }
+  | { type: "none" };
+export type RigCab = { type: "builtin"; cabinet: ToneModel["cabinet"]; mic: number } | { type: "ir"; id: string } | { type: "none" };
+/** A guitar's rig (crates/score rig.rs `Rig`). */
+export type Rig = {
+  guitar: { instrument: ToneModel["instrument"]; pickup: ToneModel["pickup"]; attack: number };
+  before: Pedal[];
+  amp: RigAmp;
+  cab: RigCab;
+  after: Pedal[];
+  room: number;
+  double: "auto" | "on" | "off";
+};
 /** A modelled instrument's settings (crates/score model.rs `Model`). */
 export type ToneModel = {
   instrument: "electric" | "bass";
@@ -239,6 +276,7 @@ export const api = {
   cancelModel: (id: string) => invoke<void>("model_cancel", { id }),
   importModel: (id: string, path: string) => invoke<ModelStatus[]>("model_import", { id, path }),
   removeModel: (id: string) => invoke<ModelStatus[]>("model_remove", { id }),
+  soundsRigs: () => invoke<{ id: string; rig: Rig }[]>("sounds_rigs"),
   soundsModels: () => invoke<{ id: string; model: ToneModel }[]>("sounds_models"),
   /** Every drum kit, guitar and bass: built in, downloaded or to download. */
   soundsCatalog: (source: ModelSource) => invoke<SoundCatalog>("sounds_catalog", { source }),

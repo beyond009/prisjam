@@ -2,33 +2,33 @@
 // part's preset; every change re-renders the part, so changes are sent once the hand rests (by
 // the caller).
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type ToneModel } from "./api";
+import { api, type Rig } from "./api";
 import { t } from "./i18n";
 import { RigDrawer } from "./Rig";
 import { KnobsIcon } from "./ui";
 
-let presets: Promise<{ id: string; model: ToneModel }[]> | null = null;
-const presetList = () => (presets ??= api.soundsModels().catch(() => []));
+let presets: Promise<{ id: string; rig: Rig }[]> | null = null;
+export const rigPresets = () => (presets ??= api.soundsRigs().catch(() => []));
 
 type Props = {
   preset: string;
-  tone: ToneModel | undefined;
+  rig: Rig | undefined;
   /** The part's name and sound, for the rig's title. */
   title: ReactNode;
-  onChange: (tone: ToneModel | undefined) => void;
+  onChange: (rig: Rig | undefined) => void;
 };
 
-export function ToneDial({ preset, tone, title, onChange }: Props) {
+export function ToneDial({ preset, rig, title, onChange }: Props) {
   const [open, setOpen] = useState(false);
-  const [base, setBase] = useState<ToneModel | null>(null);
+  const [base, setBase] = useState<Rig | null>(null);
   useEffect(() => {
-    presetList().then((all) => setBase(all.find((p) => p.id === preset)?.model ?? null));
+    rigPresets().then((all) => setBase((all ?? []).find((p) => p.id === preset)?.rig ?? null));
   }, [preset]);
-  const m = tone ?? base;
+  const r = rig ?? base;
   return (
     <>
       <button
-        className={`quiet tone-open${tone ? " moved" : ""}${open ? " on" : ""}`}
+        className={`quiet tone-open${rig ? " moved" : ""}${open ? " on" : ""}`}
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         title={t("Open the rig")}
@@ -36,7 +36,7 @@ export function ToneDial({ preset, tone, title, onChange }: Props) {
       >
         <KnobsIcon />
       </button>
-      {open && m && <RigDrawer title={title} model={m} preset={base} moved={!!tone} onChange={onChange} onClose={() => setOpen(false)} />}
+      {open && r && <RigDrawer title={title} rig={r} preset={base} moved={!!rig} onChange={onChange} onClose={() => setOpen(false)} />}
     </>
   );
 }

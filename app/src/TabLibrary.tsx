@@ -3,7 +3,7 @@
 // disk, looked at as a page, printed, or laid onto a song. Where each tab came from is shown.
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, errorText, type LocalTab, type SoundPack, type SoundPreset, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported, type ToneModel, type Voice } from "./api";
+import { api, errorText, type LocalTab, type SoundPack, type SoundPreset, type TabArtist, type TabDetails, type TabHit, type TabHome, type TabImported, type Rig, type Voice } from "./api";
 import type { Sounds } from "./Sounds";
 import { IS_MAC, t } from "./i18n";
 import { TabCover } from "./TabCover";
@@ -48,10 +48,11 @@ type Props = {
 /** The sounds a guitar or bass part can use: General MIDI's guitars and basses. */
 const fretted = (p: { bank: number; preset: number }) => p.bank === 0 && p.preset >= 24 && p.preset <= 39;
 // pack ids hold "/", so the parts of a choice are kept apart by "|"
-const voiceKey = (v: Voice) => (v.kind === "pluck" ? "pluck" : v.kind === "model" ? `model|${v.preset}` : `${v.pack}|${v.bank}|${v.preset}`);
+// a model voice from before rigs plays as the rig of the same preset
+const voiceKey = (v: Voice) => (v.kind === "pluck" ? "pluck" : v.kind === "model" || v.kind === "rig" ? `rig|${v.preset}` : `${v.pack}|${v.bank}|${v.preset}`);
 function keyVoice(k: string): Voice {
   if (k === "pluck") return { kind: "pluck" };
-  if (k.startsWith("model|")) return { kind: "model", preset: k.slice(6) };
+  if (k.startsWith("rig|")) return { kind: "rig", preset: k.slice(4) };
   const [pack, bank, preset] = k.split("|");
   return { kind: "font", pack, bank: Number(bank), preset: Number(preset) };
 }
@@ -125,13 +126,19 @@ function SpeedChip({ speed, disabled, onChange }: { speed: number; disabled: boo
   );
 }
 
-/** The modelled instruments, by preset id (crates/score model.rs), for guitars and for basses. */
+/** The modelled rigs, by preset id (crates/score rig.rs), for guitars and for basses. */
 const MODELS: { id: string; name: string; bass: boolean }[] = [
   { id: "electric-clean", name: "Electric, clean", bass: false },
+  { id: "clean-chorus", name: "Clean with chorus", bass: false },
   { id: "electric-crunch", name: "Electric, crunch", bass: false },
+  { id: "blues-drive", name: "Blues drive", bass: false },
   { id: "electric-lead", name: "Electric, lead", bass: false },
+  { id: "fuzz-lead", name: "Fuzz lead", bass: false },
+  { id: "metal", name: "Metal", bass: false },
+  { id: "ambient", name: "Ambient", bass: false },
   { id: "bass-finger", name: "Bass, fingers", bass: true },
   { id: "bass-pick", name: "Bass, pick", bass: true },
+  { id: "bass-drive", name: "Bass, driven", bass: true },
 ];
 
 /** How a part sounds: the synth, a built-in sound or a downloaded one; the last choice opens the
@@ -177,7 +184,7 @@ function VoicePicker({
       {!drums && (
         <optgroup label={t("Modelled (beta)")}>
           {MODELS.filter((m) => m.bass === bass).map((m) => (
-            <option key={m.id} value={`model|${m.id}`}>
+            <option key={m.id} value={`rig|${m.id}`}>
               {t(m.name)}
             </option>
           ))}
@@ -496,18 +503,18 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                   });
                 }}
                 dial={
-                  voices[i].kind === "model" ? (
+                  voices[i].kind === "rig" || voices[i].kind === "model" ? (
                     <ToneDial
                       preset={(voices[i] as { preset: string }).preset}
-                      tone={(voices[i] as { tone?: ToneModel }).tone}
+                      rig={(voices[i] as { rig?: Rig }).rig}
                       title={
                         <>
                           {viewing.score.tracks[i]?.name || t("Part {n}", { n: i + 1 })}
                           <small>{t(MODELS.find((x) => x.id === (voices[i] as { preset: string }).preset)?.name ?? "")}</small>
                         </>
                       }
-                      onChange={(tone) => {
-                        const v: Voice = { kind: "model", preset: (voices[i] as { preset: string }).preset, ...(tone ? { tone } : {}) };
+                      onChange={(rig) => {
+                        const v: Voice = { kind: "rig", preset: (voices[i] as { preset: string }).preset, ...(rig ? { rig } : {}) };
                         setVoices((all) => all.map((x, j) => (j === i ? v : x)));
                         // every change re-renders the part: send it once the hand rests
                         window.clearTimeout(toneTimers.current[i]);

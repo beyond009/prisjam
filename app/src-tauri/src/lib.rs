@@ -1107,6 +1107,7 @@ pub fn run() {
             tablib::tablib_voice,
             sounds::sounds_list,
             sounds::sounds_models,
+            sounds::sounds_rigs,
             sounds::sounds_catalog,
             sounds::sounds_download,
             sounds::sounds_cancel,

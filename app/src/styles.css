@@ -5359,3 +5359,347 @@ button.tablib-by:hover {
 .rig-unit::after {
   bottom: 20px;
 }
+
+/* ---- pedals: painted die-cast enclosures, chrome footswitch, a status LED ---- */
+.rig-chain {
+  justify-content: flex-start;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.pedal-slot {
+  display: flex;
+  align-items: center;
+}
+.pedal-gap {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  padding: 0 1px;
+  border-radius: 6px;
+  transition: background 0.12s;
+}
+.pedal-gap .rig-cable {
+  margin-bottom: 26px;
+}
+.pedal-gap.over {
+  background: rgba(255, 179, 71, 0.18);
+  box-shadow: inset 0 0 0 1.5px var(--lamp);
+}
+.pedal {
+  position: relative;
+  width: 112px;
+  height: 178px;
+  padding: 12px 8px 10px;
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  justify-items: center;
+  border-radius: 10px;
+  cursor: grab;
+  --knob-ink: rgba(255, 255, 255, 0.9);
+  background:
+    radial-gradient(120% 60% at 30% 0%, rgba(255, 255, 255, 0.22), transparent 55%),
+    linear-gradient(180deg, color-mix(in srgb, var(--paint) 92%, white), color-mix(in srgb, var(--paint) 80%, black));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.3),
+    0 10px 20px rgba(0, 0, 0, 0.55);
+}
+.pedal.wide {
+  width: 150px;
+}
+.pedal.light {
+  --knob-ink: rgba(28, 26, 22, 0.85);
+}
+.pedal:active {
+  cursor: grabbing;
+}
+.pedal-knobs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 6px;
+  align-content: flex-start;
+}
+.pedal-knobs .knob-label {
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+}
+.pedal-knobs .knob-value {
+  top: -18px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.pedal-name {
+  margin: 2px 0 6px;
+  font-size: 12.5px;
+  font-weight: 800;
+  font-stretch: 112%;
+  letter-spacing: 0.02em;
+  color: var(--knob-ink);
+}
+.pedal-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 4px;
+  background: #3a1010;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.6);
+}
+.pedal.on .pedal-led {
+  background: radial-gradient(circle at 35% 30%, #ffd2c8, #ff3b2f 55%, #a50f08);
+  box-shadow: 0 0 8px 2px rgba(255, 60, 40, 0.55);
+}
+.pedal:not(.on) {
+  filter: saturate(0.6) brightness(0.82);
+}
+.footswitch {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  background: radial-gradient(circle at 38% 32%, var(--chrome-hi), #b7babf 45%, #6f7277);
+  box-shadow:
+    0 0 0 4px rgba(0, 0, 0, 0.35),
+    0 3px 4px rgba(0, 0, 0, 0.6),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.3);
+  transition: transform 0.06s;
+}
+.footswitch:hover {
+  background: radial-gradient(circle at 38% 32%, #ffffff, #c9ccd1 45%, #7b7e83);
+}
+.footswitch:active {
+  transform: translateY(1px) scale(0.97);
+}
+.footswitch:focus-visible {
+  outline: 2px solid var(--lamp);
+  outline-offset: 3px;
+}
+.pedal-remove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 14px;
+  line-height: 1;
+  color: #ece6da;
+  background: #3a3734;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.pedal:hover .pedal-remove,
+.pedal-remove:focus-visible {
+  opacity: 1;
+}
+.pedal-tap {
+  position: absolute;
+  left: 8px;
+  bottom: 14px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  border-radius: 4px;
+  color: rgba(255, 255, 255, 0.7);
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+.pedal-tap.on {
+  color: #1c1a16;
+  background: var(--lamp);
+  border-color: transparent;
+}
+.sync-pick select {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  text-align: center;
+  text-align-last: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--silk);
+  background: #141312;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  appearance: none;
+  background-image: none;
+}
+
+/* "add a pedal" */
+.rig-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 14px;
+  font-size: 12px;
+  color: rgba(236, 230, 218, 0.7);
+}
+.add-pedal {
+  position: relative;
+}
+.add-pedal-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  color: #1c1a16;
+  background: linear-gradient(180deg, var(--brass-hi), var(--brass-lo));
+  border: 0;
+}
+.add-pedal-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: repeat(5, auto);
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #24221f;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+  animation: pop-in 0.16s var(--ease);
+}
+.add-pedal-group {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+.add-pedal-group > span {
+  font-size: 11px;
+  color: rgba(236, 230, 218, 0.45);
+  margin-bottom: 2px;
+}
+.add-pedal-group button {
+  justify-content: flex-start;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: #ece6da;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.add-pedal-group button:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+.add-pedal-group button i {
+  width: 10px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--paint);
+}
+
+/* the amp head: voicing switch and six knobs */
+.amp-panel .voicing {
+  position: absolute;
+  top: 12px;
+  left: 120px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: rgba(42, 33, 22, 0.25);
+}
+.amp-panel .voicing button {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 0;
+  border-radius: 4px;
+  color: rgba(42, 33, 22, 0.65);
+  background: transparent;
+}
+.amp-panel .voicing button.on {
+  color: #f6ecd2;
+  background: #2a2116;
+}
+.amp-knobs {
+  gap: 14px;
+  margin-top: 6px;
+}
+.amp-head.voicing-highGain .amp-panel {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 2px),
+    linear-gradient(180deg, #4a4a4c, #2b2b2d);
+  --knob-ink: #e8e8ea;
+  --ink-on-brass: #e8e8ea;
+}
+.amp-head.voicing-highGain .amp-panel .voicing {
+  background: rgba(0, 0, 0, 0.35);
+}
+.amp-head.voicing-highGain .amp-panel .voicing button {
+  color: rgba(232, 232, 234, 0.6);
+}
+.amp-head.voicing-highGain .amp-panel .voicing button.on {
+  color: #1c1a16;
+  background: #e8e8ea;
+}
+.amp-head.voicing-clean .amp-panel {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.08) 0 1px, transparent 1px 2px),
+    linear-gradient(180deg, #e9e3d3, #bdb5a1);
+}
+.amp-head.empty,
+.cab-box.empty {
+  display: grid;
+  place-items: center;
+  min-width: 200px;
+  min-height: 140px;
+  font-size: 12.5px;
+  color: rgba(236, 230, 218, 0.6);
+}
+
+/* the room unit, with the double-tracking switch */
+.room-box {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.room-box .double {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.3);
+}
+.room-box .double button {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 0;
+  border-radius: 4px;
+  color: rgba(236, 230, 218, 0.6);
+  background: transparent;
+}
+.room-box .double button.on {
+  color: #1c1a16;
+  background: var(--silk);
+}
+/* a long chain scrolls sideways */
+.rig-chain {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-top: 26px;
+  padding-bottom: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(236, 230, 218, 0.25) transparent;
+}
+.rig-chain > * {
+  flex-shrink: 0;
+}
+.pedal {
+  height: auto;
+  min-height: 186px;
+  row-gap: 2px;
+}

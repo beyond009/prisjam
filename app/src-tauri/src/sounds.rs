@@ -48,6 +48,13 @@ pub enum Voice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tone: Option<score::model::Model>,
     },
+    /// A modelled instrument through a rig of pedals, amp, cabinet and room. `preset` names one
+    /// of `score::rig::Rig::presets`; `rig`, when set, is the rig as the player changed it.
+    Rig {
+        preset: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rig: Option<score::rig::Rig>,
+    },
 }
 
 /// A font that can play now, with its sounds.
@@ -405,6 +412,16 @@ pub fn render(
             Ok([mono.clone(), mono])
         }
         (Voice::Pluck, Part::Drums(_)) => render(sounds, score, part, &default_voice(score, part), rate, frames),
+        (Voice::Rig { .. }, Part::Drums(_)) => render(sounds, score, part, &default_voice(score, part), rate, frames),
+        (Voice::Rig { preset, rig }, Part::Track(ti)) => {
+            let rig = match rig {
+                Some(r) => r.clone(),
+                None => {
+                    score::rig::Rig::preset(preset).unwrap_or_else(|| score::rig::Rig::for_track(&score.tracks[ti]))
+                }
+            };
+            Ok(louder(score::rig::render_rig(score, part, &rig, &score::rig::Hooks::default(), rate, frames)))
+        }
         (Voice::Model { .. }, Part::Drums(_)) => render(sounds, score, part, &default_voice(score, part), rate, frames),
         (Voice::Model { preset, tone }, Part::Track(ti)) => {
             let model = match tone {
@@ -563,6 +580,19 @@ pub struct ModelPreset {
     model: score::model::Model,
 }
 
+/// A rig preset, with its pedals, amp and cabinet (the start of the rig drawer).
+#[derive(Debug, Clone, Serialize)]
+pub struct RigPreset {
+    id: &'static str,
+    rig: score::rig::Rig,
+}
+
+/// The rig presets.
+#[tauri::command]
+pub fn sounds_rigs() -> Vec<RigPreset> {
+    score::rig::Rig::presets().into_iter().map(|(id, rig)| RigPreset { id, rig }).collect()
+}
+
 /// The modelled instruments' presets.
 #[tauri::command]
 pub fn sounds_models() -> Vec<ModelPreset> {
@@ -674,6 +704,16 @@ mod tests {
             let [l, _] = render(&s, &score, part, &v, 22_050, frames).unwrap();
             let peak = l.iter().fold(0f32, |m, x| m.max(x.abs()));
             assert!(peak > 0.05, "{id}: {peak}");
+        }
+        for (g, id) in [(Group::Guitar, "metal"), (Group::Bass, "bass-drive")] {
+            let (score, part) = demo(g);
+            let frames = (score::synth::length(&score) * 22_050.0) as usize;
+            let v = Voice::Rig { preset: id.into(), rig: score::rig::Rig::preset(id) };
+            let [l, _] = render(&s, &score, part, &v, 22_050, frames).unwrap();
+            let peak = l.iter().fold(0f32, |m, x| m.max(x.abs()));
+            assert!(peak > 0.05, "{id}: {peak}");
+            let back: Voice = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+            assert_eq!(back, v);
         }
         let json = r#"{"kind":"model","preset":"electric-lead"}"#;
         let v: Voice = serde_json::from_str(json).unwrap();

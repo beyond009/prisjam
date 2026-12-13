@@ -297,6 +297,21 @@ export function installDevMock() {
       }
       case "tablib_voice":
         return null;
+      case "sounds_rigs": {
+        const guitar = (pickup: string, attack: number) => ({ instrument: "electric", pickup, attack });
+        const amp = (voicing: string, gain: number, t: number[], presence: number, master: number) => ({ type: "builtin", voicing, gain, bass: t[0], mid: t[1], treble: t[2], presence, master });
+        const cab = (cabinet: string, mic: number) => ({ type: "builtin", cabinet, mic });
+        const rig = (id: string, g: unknown, before: unknown[], a: unknown, c: unknown, after: unknown[], room: number) => ({ id, rig: { guitar: g, before, amp: a, cab: c, after, room, double: "auto" } });
+        const clean = rig("electric-clean", guitar("neck", 0.55), [], amp("clean", 0.1, [0.55, 0.4, 0.6], 0.5, 0.4), cab("combo1x12", 0.3), [], 0.55);
+        return [
+          clean,
+          { ...clean, id: "electric-crunch" },
+          { ...clean, id: "electric-lead" },
+          rig("clean-chorus", guitar("middle", 0.55), [{ on: true, type: "compressor", sustain: 0.45, level: 0.5 }], amp("clean", 0.12, [0.5, 0.45, 0.6], 0.55, 0.4), cab("combo1x12", 0.3), [{ on: true, type: "chorus", rate: 0.3, depth: 0.45, mix: 0.5 }, { on: true, type: "reverb", size: 0.5, decay: 0.4, mix: 0.2 }], 0.4),
+          rig("blues-drive", guitar("neck", 0.65), [{ on: true, type: "overdrive", drive: 0.45, tone: 0.7, level: 0.6 }], amp("crunch", 0.35, [0.55, 0.6, 0.5], 0.5, 0.55), cab("combo1x12", 0.4), [{ on: true, type: "delay", timeMs: 340, sync: null, feedback: 0.25, mix: 0.18 }], 0.45),
+          rig("metal", guitar("bridge", 0.8), [{ on: true, type: "gate", threshold: 0.45 }, { on: true, type: "boost", gain: 0.3, tone: 0.6 }], amp("highGain", 0.75, [0.55, 0.45, 0.6], 0.6, 0.5), cab("closed4x12", 0.4), [], 0.35),
+        ];
+      }
       case "sounds_models": {
         const m = (instrument: string, pickup: string, attack: number, drive: number, t: number[], cabinet: string, mic: number, room: number) => ({ instrument, pickup, attack, drive, bass: t[0], mid: t[1], treble: t[2], cabinet, mic, room });
         return [

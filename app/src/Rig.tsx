@@ -1,13 +1,15 @@
 // The rig: a part's modelled sound drawn as the gear it models, the way players know it. The
-// guitar's control plate (pickup selector, how hard it's picked), the amp head (drive and a
-// three-band tone stack, its pilot lamp glowing with the drive), the cabinet (its speakers behind
-// the grille, a microphone you slide between the cone's centre and its edge) and the room. It
-// opens as a drawer over the score, with the part still playing, so changes are heard in place.
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+// guitar's control plate (pickup selector, how hard it's picked), the pedals before the amp, the
+// amp head (its voicing, gain, a three-band tone stack, presence and master, a pilot lamp glowing
+// with the gain), the cabinet (speakers behind the grille, a microphone slid between the cone's
+// centre and its edge), the pedals in the amp's effects loop, and the room. Pedals are added from
+// a menu, switched on and off by their footswitch, dragged to reorder (across the amp too) and
+// taken off. It opens as a drawer over the score with the part still playing.
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { ToneModel } from "./api";
+import type { AmpVoicing, Division, EffectType, Pedal, Rig, RigAmp, RigCab, ToneModel } from "./api";
 import { t } from "./i18n";
-import { CloseIcon } from "./ui";
+import { CloseIcon, PlusIcon } from "./ui";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -20,6 +22,7 @@ export function Knob({
   max = 1,
   home,
   size = 58,
+  display,
   onChange,
 }: {
   label: string;
@@ -29,6 +32,8 @@ export function Knob({
   /** The preset's value, for double-click. */
   home?: number;
   size?: number;
+  /** What the readout shows, in place of the 0–10 scale. */
+  display?: string;
   onChange: (v: number) => void;
 }) {
   const drag = useRef<{ y: number; v: number } | null>(null);
@@ -38,7 +43,7 @@ export function Knob({
   const angle = -135 + frac * 270;
   const bipolar = min < 0;
   // shown as on the gear: 0–10, or −5…+5 for a centred control
-  const shown = bipolar ? ((value / max) * 5).toFixed(1) : (frac * 10).toFixed(1);
+  const shown = display ?? (bipolar ? (max > 1 ? `${value > 0 ? "+" : ""}${value.toFixed(1)} dB` : ((value / max) * 5).toFixed(1)) : (frac * 10).toFixed(1));
   const set = (v: number) => onChange(Math.round(clamp(v, min, max) * 1000) / 1000);
   const down = (e: RPointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -136,29 +141,38 @@ function PickupSwitch({ value, onChange }: { value: ToneModel["pickup"]; onChang
   );
 }
 
+
 /** The cabinet: speakers behind the grille, and the microphone, slid between centre and edge. */
-function Cabinet({ m, set }: { m: ToneModel; set: (p: Partial<ToneModel>) => void }) {
+function Cabinet({ cab, bass, onChange }: { cab: RigCab; bass: boolean; onChange: (c: RigCab) => void }) {
   const cone = useRef<HTMLDivElement>(null);
   const drag = useRef(false);
-  const four = m.cabinet !== "combo1x12";
+  if (cab.type !== "builtin")
+    return (
+      <div className="rig-unit rig-cab">
+        <div className="cab-box empty">{cab.type === "ir" ? t("Impulse response") : t("No cabinet")}</div>
+        <span className="unit-caption">{t("Cabinet")}</span>
+      </div>
+    );
+  const set = (p: Partial<{ cabinet: ToneModel["cabinet"]; mic: number }>) => onChange({ ...cab, ...p });
+  const four = cab.cabinet !== "combo1x12";
   const place = (x: number) => {
     const r = cone.current?.getBoundingClientRect();
     if (!r) return;
     set({ mic: Math.round(clamp((x - (r.left + r.width / 2)) / (r.width / 2), 0, 1) * 100) / 100 });
   };
-  const options: [ToneModel["cabinet"], string][] =
-    m.instrument === "bass"
-      ? [
-          ["bass4x10", t("4×10 bass")],
-          ["closed4x12", t("4×12 closed")],
-        ]
-      : [
-          ["combo1x12", t("1×12 open")],
-          ["closed4x12", t("4×12 closed")],
-        ];
+  const where = cab.mic < 0.33 ? t("Centre") : cab.mic > 0.66 ? t("Edge") : t("Between");
+  const options: [ToneModel["cabinet"], string][] = bass
+    ? [
+        ["bass4x10", t("4×10 bass")],
+        ["closed4x12", t("4×12 closed")],
+      ]
+    : [
+        ["combo1x12", t("1×12 open")],
+        ["closed4x12", t("4×12 closed")],
+      ];
   return (
     <div className="rig-unit rig-cab">
-      <div className={`cab-box${four ? " four" : ""}${m.cabinet === "bass4x10" ? " ten" : ""}`}>
+      <div className={`cab-box${four ? " four" : ""}${cab.cabinet === "bass4x10" ? " ten" : ""}`}>
         <div className="cab-grille">
           {(four ? [0, 1, 2, 3] : [0]).map((k) => (
             <div key={k} className="speaker" ref={k === (four ? 1 : 0) ? cone : undefined}>
@@ -168,14 +182,14 @@ function Cabinet({ m, set }: { m: ToneModel; set: (p: Partial<ToneModel>) => voi
         </div>
         <div
           className="mic"
-          style={{ ["--mic" as string]: m.mic } as CSSProperties}
+          style={{ ["--mic" as string]: cab.mic } as CSSProperties}
           role="slider"
           tabIndex={0}
           aria-label={t("Microphone")}
           aria-valuemin={0}
           aria-valuemax={1}
-          aria-valuenow={m.mic}
-          aria-valuetext={m.mic < 0.33 ? t("Centre") : m.mic > 0.66 ? t("Edge") : t("Between")}
+          aria-valuenow={cab.mic}
+          aria-valuetext={where}
           title={t("Drag the microphone between the speaker's centre and its edge")}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -184,8 +198,8 @@ function Cabinet({ m, set }: { m: ToneModel; set: (p: Partial<ToneModel>) => voi
           onPointerMove={(e) => drag.current && place(e.clientX)}
           onPointerUp={() => (drag.current = false)}
           onKeyDown={(e) => {
-            if (e.key === "ArrowRight") set({ mic: clamp(m.mic + 0.05, 0, 1) });
-            else if (e.key === "ArrowLeft") set({ mic: clamp(m.mic - 0.05, 0, 1) });
+            if (e.key === "ArrowRight") set({ mic: clamp(cab.mic + 0.05, 0, 1) });
+            else if (e.key === "ArrowLeft") set({ mic: clamp(cab.mic - 0.05, 0, 1) });
             else return;
             e.preventDefault();
           }}
@@ -196,43 +210,369 @@ function Cabinet({ m, set }: { m: ToneModel; set: (p: Partial<ToneModel>) => voi
       </div>
       <div className="cab-switch" role="radiogroup" aria-label={t("Speakers")}>
         {options.map(([v, name]) => (
-          <button key={v} role="radio" aria-checked={m.cabinet === v} className={m.cabinet === v ? "on" : ""} onClick={() => set({ cabinet: v })}>
+          <button key={v} role="radio" aria-checked={cab.cabinet === v} className={cab.cabinet === v ? "on" : ""} onClick={() => set({ cabinet: v })}>
             {name}
           </button>
         ))}
       </div>
       <span className="unit-caption">
-        {t("Microphone")}: {m.mic < 0.33 ? t("Centre") : m.mic > 0.66 ? t("Edge") : t("Between")}
+        {t("Microphone")}: {where}
       </span>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- pedals */
+
+type KnobSpec = { key: string; label: string; min?: number; max?: number };
+type EffectSpec = {
+  name: string;
+  /** The enclosure's paint. */
+  paint: string;
+  /** Light silkscreen on a dark enclosure, dark on a light one. */
+  light?: boolean;
+  knobs: KnobSpec[];
+  /** A new one's settings. */
+  init: Record<string, unknown>;
+  /** Where a new one goes: drives and filters before the amp, time effects in its loop. */
+  after?: boolean;
+};
+
+// English text, translated where shown
+export const EFFECTS: Record<EffectType, EffectSpec> = {
+  compressor: { name: "Compressor", paint: "#2f5f80", knobs: [k("sustain", "Sustain"), k("level", "Level")], init: { sustain: 0.5, level: 0.5 } },
+  gate: { name: "Noise gate", paint: "#3a3a3c", knobs: [k("threshold", "Threshold")], init: { threshold: 0.4 } },
+  boost: { name: "Boost", paint: "#d9d2bf", light: true, knobs: [k("gain", "Gain"), k("tone", "Tone")], init: { gain: 0.4, tone: 0.5 } },
+  overdrive: { name: "Overdrive", paint: "#4b7a47", knobs: [k("drive", "Drive"), k("tone", "Tone"), k("level", "Level")], init: { drive: 0.5, tone: 0.5, level: 0.55 } },
+  distortion: { name: "Distortion", paint: "#c2652a", knobs: [k("drive", "Drive"), k("tone", "Tone"), k("level", "Level")], init: { drive: 0.6, tone: 0.5, level: 0.5 } },
+  fuzz: { name: "Fuzz", paint: "#7e3434", knobs: [k("fuzz", "Fuzz"), k("tone", "Tone"), k("level", "Level")], init: { fuzz: 0.7, tone: 0.5, level: 0.5 } },
+  wah: { name: "Wah", paint: "#242424", knobs: [k("position", "Pedal")], init: { position: 0.5 } },
+  eq: {
+    name: "EQ",
+    paint: "#b9bec4",
+    light: true,
+    knobs: [k("bass", "Low", -12, 12), k("mid", "Mid", -12, 12), k("treble", "High", -12, 12)],
+    init: { bass: 0, mid: 0, treble: 0 },
+  },
+  chorus: { name: "Chorus pedal", paint: "#4f86a3", knobs: [k("rate", "Rate"), k("depth", "Depth"), k("mix", "Blend")], init: { rate: 0.3, depth: 0.5, mix: 0.5 }, after: true },
+  flanger: {
+    name: "Flanger",
+    paint: "#5f4f86",
+    knobs: [k("rate", "Rate"), k("depth", "Depth"), k("feedback", "Feedback", -1, 1), k("mix", "Blend")],
+    init: { rate: 0.25, depth: 0.6, feedback: 0.4, mix: 0.5 },
+    after: true,
+  },
+  phaser: { name: "Phaser", paint: "#c4842a", knobs: [k("rate", "Rate"), k("depth", "Depth"), k("feedback", "Feedback")], init: { rate: 0.3, depth: 0.6, feedback: 0.4 }, after: true },
+  tremolo: { name: "Tremolo", paint: "#6e6048", knobs: [k("rate", "Rate"), k("depth", "Depth")], init: { rate: 0.4, depth: 0.5 }, after: true },
+  delay: {
+    name: "Delay",
+    paint: "#2f5e54",
+    knobs: [k("timeMs", "Time", 10, 2000), k("feedback", "Repeats"), k("mix", "Blend")],
+    init: { timeMs: 360, sync: null, feedback: 0.3, mix: 0.25 },
+    after: true,
+  },
+  reverb: { name: "Reverb", paint: "#4d5384", knobs: [k("size", "Size"), k("decay", "Decay"), k("mix", "Blend")], init: { size: 0.5, decay: 0.5, mix: 0.3 }, after: true },
+};
+function k(key: string, label: string, min?: number, max?: number): KnobSpec {
+  return { key, label, min, max };
+}
+
+const GROUPS: [string, EffectType[]][] = [
+  ["Dynamics", ["compressor", "gate", "boost"]],
+  ["Drive", ["overdrive", "distortion", "fuzz"]],
+  ["Filter", ["wah", "eq"]],
+  ["Modulation", ["chorus", "flanger", "phaser", "tremolo"]],
+  ["Ambience", ["delay", "reverb"]],
+];
+
+const DIVISIONS: [Division, string][] = [
+  ["quarter", "♩"],
+  ["dottedEighth", "♪."],
+  ["eighth", "♪"],
+  ["eighthTriplet", "♪³"],
+  ["sixteenth", "♬"],
+];
+
+/** The delay's time knob turns on a curve, fine at short times: 10 ms .. 2 s. */
+const msToKnob = (ms: number) => Math.log(ms / 10) / Math.log(200);
+const knobToMs = (v: number) => Math.round(10 * Math.pow(200, v));
+
+/** One pedal: its paint, its knobs, a status LED and a footswitch. */
+function PedalBox({
+  pedal,
+  onChange,
+  onRemove,
+  dragProps,
+}: {
+  pedal: Pedal;
+  onChange: (p: Pedal) => void;
+  onRemove: () => void;
+  dragProps: { draggable: boolean; onDragStart: (e: DragEvent) => void; onDragEnd: () => void };
+}) {
+  const spec = EFFECTS[pedal.type];
+  const num = (key: string) => Number(pedal[key] ?? 0);
+  const big = spec.knobs.length >= 4;
+  return (
+    <div className="rig-unit rig-pedal-unit">
+      <div
+        className={`pedal${pedal.on ? " on" : ""}${spec.light ? " light" : ""}${big ? " wide" : ""}`}
+        style={{ ["--paint" as string]: spec.paint } as CSSProperties}
+        {...dragProps}
+        title={t("Drag to move it along the chain")}
+      >
+        <button className="pedal-remove" onClick={onRemove} aria-label={t("Take off {name}", { name: t(spec.name) })} title={t("Take it off the board")}>
+          ×
+        </button>
+        <div className="pedal-knobs">
+          {spec.knobs.map((kn) =>
+            kn.key === "timeMs" ? (
+              pedal.sync ? (
+                <div key="sync" className="knob sync-pick">
+                  <select
+                    value={String(pedal.sync)}
+                    onChange={(e) => onChange({ ...pedal, sync: e.target.value || null })}
+                    aria-label={t("Time")}
+                  >
+                    {DIVISIONS.map(([d, mark]) => (
+                      <option key={d} value={d}>
+                        {mark}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="knob-label">{t("Time")}</span>
+                </div>
+              ) : (
+                <Knob
+                  key={kn.key}
+                  label={t(kn.label)}
+                  value={msToKnob(num("timeMs"))}
+                  size={40}
+                  display={`${num("timeMs")} ms`}
+                  onChange={(v) => onChange({ ...pedal, timeMs: knobToMs(v) })}
+                />
+              )
+            ) : (
+              <Knob
+                key={kn.key}
+                label={t(kn.label)}
+                value={num(kn.key)}
+                min={kn.min ?? 0}
+                max={kn.max ?? 1}
+                home={kn.min !== undefined && kn.min < 0 ? 0 : undefined}
+                size={40}
+                onChange={(v) => onChange({ ...pedal, [kn.key]: v })}
+              />
+            ),
+          )}
+        </div>
+        {pedal.type === "delay" && (
+          <button className={`pedal-tap${pedal.sync ? " on" : ""}`} onClick={() => onChange({ ...pedal, sync: pedal.sync ? null : "eighth" })} title={t("Follow the tempo")}>
+            {t("Tempo")}
+          </button>
+        )}
+        <span className="pedal-led" aria-hidden="true" />
+        <span className="pedal-name">{t(spec.name)}</span>
+        <button
+          className="footswitch"
+          role="switch"
+          aria-checked={pedal.on}
+          aria-label={t("{name} on", { name: t(spec.name) })}
+          onClick={() => onChange({ ...pedal, on: !pedal.on })}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** "+": a menu of pedals to put on the board. */
+function AddPedal({ onAdd }: { onAdd: (type: EffectType) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("pointerdown", down);
+    return () => window.removeEventListener("pointerdown", down);
+  }, [open]);
+  return (
+    <div className="add-pedal" ref={ref}>
+      <button className="add-pedal-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={t("Add a pedal")} title={t("Add a pedal")}>
+        <PlusIcon />
+      </button>
+      {open && (
+        <div className="add-pedal-menu" role="menu">
+          {GROUPS.map(([g, types]) => (
+            <div key={g} className="add-pedal-group">
+              <span>{t(g)}</span>
+              {types.map((ty) => (
+                <button
+                  key={ty}
+                  role="menuitem"
+                  style={{ ["--paint" as string]: EFFECTS[ty].paint } as CSSProperties}
+                  onClick={() => {
+                    onAdd(ty);
+                    setOpen(false);
+                  }}
+                >
+                  <i />
+                  {t(EFFECTS[ty].name)}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- amp */
+
+const VOICINGS: [AmpVoicing, string][] = [
+  ["clean", "Clean"],
+  ["crunch", "Crunch"],
+  ["highGain", "High gain"],
+  ["bass", "Bass amp"],
+];
+
+function AmpHead({ amp, home, onChange }: { amp: RigAmp; home?: RigAmp; onChange: (a: RigAmp) => void }) {
+  if (amp.type !== "builtin")
+    return (
+      <div className="rig-unit rig-amp">
+        <div className="amp-head empty">{amp.type === "external" ? t("Amp model") : t("No amp")}</div>
+        <span className="unit-caption">{t("Amp")}</span>
+      </div>
+    );
+  const h = home?.type === "builtin" ? home : undefined;
+  const set = (p: Partial<typeof amp>) => onChange({ ...amp, ...p });
+  const knob = (key: "gain" | "bass" | "mid" | "treble" | "presence" | "master", label: string) => (
+    <Knob label={label} value={amp[key]} home={h?.[key]} size={56} onChange={(v) => set({ [key]: v })} />
+  );
+  return (
+    <div className="rig-unit rig-amp">
+      <div className={`amp-head voicing-${amp.voicing}`}>
+        <div className="amp-panel">
+          <span className="amp-badge">Prisjam</span>
+          <div className="voicing" role="radiogroup" aria-label={t("Voicing")}>
+            {VOICINGS.map(([v, name]) => (
+              <button key={v} role="radio" aria-checked={amp.voicing === v} className={amp.voicing === v ? "on" : ""} onClick={() => set({ voicing: v })}>
+                {t(name)}
+              </button>
+            ))}
+          </div>
+          <span className="lamp" style={{ ["--glow" as string]: 0.35 + amp.gain * 0.65 } as CSSProperties} aria-hidden="true" />
+          <div className="amp-knobs">
+            {knob("gain", t("Gain"))}
+            {knob("bass", t("Low"))}
+            {knob("mid", t("Mid"))}
+            {knob("treble", t("High"))}
+            {knob("presence", t("Presence"))}
+            {knob("master", t("Master"))}
+          </div>
+        </div>
+      </div>
+      <span className="unit-caption">{t("Amp")}</span>
     </div>
   );
 }
 
 const Cable = () => <span className="rig-cable" aria-hidden="true" />;
 
+/* ---------------------------------------------------------------- the drawer */
+
 type Props = {
   /** The part's name and sound, for the drawer's title. */
   title: ReactNode;
-  model: ToneModel;
-  /** The preset's settings, for double-click and "Back to the preset". */
-  preset: ToneModel | null;
+  rig: Rig;
+  /** The preset's rig, for double-click and "Back to the preset". */
+  preset: Rig | null;
   moved: boolean;
-  onChange: (m: ToneModel | undefined) => void;
+  onChange: (r: Rig | undefined) => void;
   onClose: () => void;
 };
 
-export function RigDrawer({ title, model: m, preset, moved, onChange, onClose }: Props) {
-  const set = (p: Partial<ToneModel>) => onChange({ ...m, ...p });
+type Where = { list: "before" | "after"; i: number };
+
+export function RigDrawer({ title, rig, preset, moved, onChange, onClose }: Props) {
+  const set = (p: Partial<Rig>) => onChange({ ...rig, ...p });
+  const dragging = useRef<Where | null>(null);
+  const [drop, setDrop] = useState<Where | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const bass = m.instrument === "bass";
+  const bass = rig.guitar.instrument === "bass";
+  const g = rig.guitar;
+  const setGuitar = (p: Partial<Rig["guitar"]>) => set({ guitar: { ...g, ...p } });
+
+  const move = (from: Where, to: Where) => {
+    const lists = { before: [...rig.before], after: [...rig.after] };
+    const [p] = lists[from.list].splice(from.i, 1);
+    let i = to.i;
+    if (from.list === to.list && from.i < to.i) i -= 1;
+    lists[to.list].splice(i, 0, p);
+    set(lists);
+  };
+  /** A gap between pedals that takes a dragged pedal. */
+  const gap = (at: Where, children?: ReactNode) => (
+    <span
+      className={`pedal-gap${drop && drop.list === at.list && drop.i === at.i ? " over" : ""}`}
+      onDragOver={(e) => {
+        if (!dragging.current) return;
+        e.preventDefault();
+        setDrop(at);
+      }}
+      onDragLeave={() => setDrop((d) => (d && d.list === at.list && d.i === at.i ? null : d))}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (dragging.current) move(dragging.current, at);
+        dragging.current = null;
+        setDrop(null);
+      }}
+    >
+      {children ?? <Cable />}
+    </span>
+  );
+  const board = (list: "before" | "after") => (
+    <>
+      {rig[list].map((p, i) => (
+        <span key={`${list}-${i}`} className="pedal-slot">
+          {gap({ list, i })}
+          <PedalBox
+            pedal={p}
+            onChange={(np) => set({ [list]: rig[list].map((x, j) => (j === i ? np : x)) })}
+            onRemove={() => set({ [list]: rig[list].filter((_, j) => j !== i) })}
+            dragProps={{
+              draggable: true,
+              onDragStart: (e) => {
+                dragging.current = { list, i };
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", p.type);
+              },
+              onDragEnd: () => {
+                dragging.current = null;
+                setDrop(null);
+              },
+            }}
+          />
+        </span>
+      ))}
+      {gap({ list, i: rig[list].length })}
+    </>
+  );
+  const add = (type: EffectType) => {
+    const spec = EFFECTS[type];
+    const p = { on: true, type, ...spec.init } as Pedal;
+    if (spec.after) set({ after: [...rig.after, p] });
+    else set({ before: [...rig.before, p] });
+  };
+
   return createPortal(
     <section className="rig-drawer" role="dialog" aria-label={t("Rig")}>
       <header className="rig-head">
         <h3>{title}</h3>
+        <AddPedalHead onAdd={add} />
         <span className="hint">{t("Drag a knob up or down. Double-click to put it back. Each change takes a few seconds to be heard.")}</span>
         <button className="quiet" disabled={!moved} onClick={() => onChange(undefined)}>
           {t("Back to the preset")}
@@ -244,38 +584,48 @@ export function RigDrawer({ title, model: m, preset, moved, onChange, onClose }:
       <div className="rig-chain">
         <div className={`rig-unit rig-guitar${bass ? " bass" : ""}`}>
           <div className="control-plate">
-            <PickupSwitch value={m.pickup} onChange={(pickup) => set({ pickup })} />
-            <Knob label={t("Attack")} value={m.attack} home={preset?.attack} size={58} onChange={(attack) => set({ attack })} />
+            <PickupSwitch value={g.pickup} onChange={(pickup) => setGuitar({ pickup })} />
+            <Knob label={t("Attack")} value={g.attack} home={preset?.guitar.attack} size={54} onChange={(attack) => setGuitar({ attack })} />
           </div>
           <span className="unit-caption">{bass ? t("Bass") : t("Guitar")}</span>
         </div>
+        {board("before")}
+        <AmpHead amp={rig.amp} home={preset?.amp} onChange={(amp) => set({ amp })} />
         <Cable />
-        <div className="rig-unit rig-amp">
-          <div className="amp-head">
-            <div className="amp-panel">
-              <span className="amp-badge">Prisjam</span>
-              <span className="lamp" style={{ ["--glow" as string]: 0.35 + m.drive * 0.65 } as CSSProperties} aria-hidden="true" />
-              <div className="amp-knobs">
-                <Knob label={t("Drive")} value={m.drive} home={preset?.drive} size={70} onChange={(drive) => set({ drive })} />
-                <Knob label={t("Low")} value={m.bass} min={-1} home={preset?.bass} size={70} onChange={(bass) => set({ bass })} />
-                <Knob label={t("Mid")} value={m.mid} min={-1} home={preset?.mid} size={70} onChange={(mid) => set({ mid })} />
-                <Knob label={t("High")} value={m.treble} min={-1} home={preset?.treble} size={70} onChange={(treble) => set({ treble })} />
-              </div>
-            </div>
-          </div>
-          <span className="unit-caption">{t("Amp")}</span>
-        </div>
-        <Cable />
-        <Cabinet m={m} set={set} />
-        <Cable />
+        <Cabinet cab={rig.cab} bass={bass} onChange={(cab) => set({ cab })} />
+        {board("after")}
         <div className="rig-unit rig-room">
           <div className="room-box">
-            <Knob label={t("Size")} value={m.room} home={preset?.room} size={62} onChange={(room) => set({ room })} />
+            <Knob label={t("Size")} value={rig.room} home={preset?.room} size={56} onChange={(room) => set({ room })} />
+            <div className="double" role="radiogroup" aria-label={t("Double-tracked")}>
+              {(
+                [
+                  ["auto", t("Auto")],
+                  ["on", t("On")],
+                  ["off", t("Off")],
+                ] as [Rig["double"], string][]
+              ).map(([v, name]) => (
+                <button key={v} role="radio" aria-checked={rig.double === v} className={rig.double === v ? "on" : ""} onClick={() => set({ double: v })}>
+                  {name}
+                </button>
+              ))}
+            </div>
+            <span className="knob-label">{t("Double-tracked")}</span>
           </div>
           <span className="unit-caption">{t("Room")}</span>
         </div>
       </div>
     </section>,
     document.body,
+  );
+}
+
+/** The header's "Add a pedal", with a label. */
+function AddPedalHead({ onAdd }: { onAdd: (type: EffectType) => void }) {
+  return (
+    <span className="rig-add">
+      <AddPedal onAdd={onAdd} />
+      <span>{t("Add a pedal")}</span>
+    </span>
   );
 }
