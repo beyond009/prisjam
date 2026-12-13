@@ -9,6 +9,7 @@ import { IS_MAC, t } from "./i18n";
 import { TabCover } from "./TabCover";
 import { ToneDial } from "./ToneDial";
 import { TabEditBar, useTabEdit } from "./TabEdit";
+import { NewTabForm, type NewTab } from "./TabEditMore";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
 import { clampSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS } from "./practice";
@@ -259,6 +260,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           transport.setSpeed(speed);
           api.tempoPitch(speed, 0).catch(() => {});
           setVoices(l.voices);
+          setMuted((m) => l.tracks.map((_, i) => m[i] ?? false));
           setPlayed({ id, timeline: l.timeline, tracks: l.tracks });
           transport.seek(Math.min(at, Math.max(0, l.duration - 0.5)));
           if (was) transport.toggle();
@@ -269,8 +271,9 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   };
   const ed = useTabEdit({
     id: viewing?.tab.id ?? null,
-    onScore: (score, track, relayout) => {
-      setViewing((v) => (v ? { ...v, score } : v));
+    onScore: (score, track, relayout, focus) => {
+      const parts = score.tracks.length + (score.drums?.length ?? 0);
+      setViewing((v) => (v ? { ...v, score, track: focus ?? Math.min(v.track, parts - 1) } : v));
       setMine((m) => m.map((x) => (x.id === viewing?.tab.id ? { ...x, edited: true } : x)));
       const r = redraw.current;
       if (relayout) {
@@ -421,6 +424,20 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     );
   };
 
+  const [newTab, setNewTab] = useState(false);
+  /** A tab just made blank: opened, and edited once it's open. */
+  const editWhenOpen = useRef<string | null>(null);
+  const createTab = (n: NewTab) => {
+    setNewTab(false);
+    api.tabeditNew(n).then(
+      (lt) => {
+        setMine((m) => [lt, ...m.filter((x) => x.id !== lt.id)]);
+        editWhenOpen.current = lt.id;
+        view(lt);
+      },
+      (e) => onError(errorText(e)),
+    );
+  };
   const addFiles = async () => {
     const picked = await open({ multiple: true, filters: [{ name: t("Guitar Pro files"), extensions: GP_EXTS }] });
     const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
@@ -494,6 +511,12 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   };
 
   // hooks stay above the player's early return
+  useEffect(() => {
+    if (viewing && editWhenOpen.current === viewing.tab.id && !ed.on) {
+      editWhenOpen.current = null;
+      ed.start();
+    }
+  }, [viewing, ed]);
   // typing a name goes to its letter; otherwise the letter picked
   const queryLetter = letterOf(artistQuery);
   const shownLetter = artistQuery.trim() && queryLetter ? queryLetter : letter;
@@ -1081,6 +1104,16 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
         <button className="quiet" onClick={addFiles}>
           <PlusIcon /> {t("Add from files…")}
         </button>
+        <span className="tabedit-pop newtab-anchor">
+          <button className="quiet" onClick={() => setNewTab((o) => !o)} aria-expanded={newTab}>
+            <PencilIcon /> {t("New tab")}
+          </button>
+          {newTab && (
+            <Popover onClose={() => setNewTab(false)} anchor=".newtab-anchor" className="tabedit-panel newtab-panel" label={t("A new blank tab")}>
+              <NewTabForm onCreate={createTab} onCancel={() => setNewTab(false)} />
+            </Popover>
+          )}
+        </span>
       </header>
       <nav className="tablib-tabs" role="tablist">
         {(

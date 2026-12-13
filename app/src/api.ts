@@ -253,6 +253,8 @@ export const api = {
   tabeditRedo: (id: string) => invoke<ScoreView>("tabedit_redo", { id }),
   /** Back to the file (itself undoable). */
   tabeditRevert: (id: string) => invoke<ScoreView>("tabedit_revert", { id }),
+  /** A blank tab in My tabs (a Guitar Pro 5 file), in standard tuning. */
+  tabeditNew: (n: { title: string; artist: string; bass: boolean; tempo: number; num: number; den: number; bars: number }) => invoke<LocalTab>("tabedit_new", n),
   tabeditSaveGp5: (id: string, path: string) => invoke<void>("tabedit_save_gp5", { id, path }),
   tablibScore: (id: string) => invoke<Score>("tablib_score", { id }),
   tablibReveal: (id: string) => invoke<void>("tablib_reveal", { id }),

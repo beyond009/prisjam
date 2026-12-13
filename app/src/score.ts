@@ -86,6 +86,13 @@ export type Edit =
   | { op: "toggle"; at: Cursor; effect: Effect }
   | { op: "setText"; at: Cursor; text: string }
   | { op: "setTuning"; track: number; strings: number[]; capo: number }
+  | { op: "setBend"; at: Cursor; bend: { points: { at: number; semitones: number }[] } | null }
+  | { op: "tuplet"; at: Cursor; n: number }
+  | { op: "setRepeat"; bar: number; open: boolean; close: number; alternate: number }
+  | { op: "setSection"; bar: number; name: string | null }
+  | { op: "addTrack"; name: string; instrument: "guitar" | "bass"; strings: number[] }
+  | { op: "removeTrack"; track: number }
+  | { op: "renameTrack"; track: number; name: string }
   | { op: "insertBars"; at: number; count: number }
   | { op: "deleteBars"; from: number; count: number }
   | { op: "setTimeSignature"; bar: number; num: number; den: number }

@@ -240,6 +240,8 @@ export function installDevMock() {
       case "tabedit_redo":
       case "tabedit_revert":
         return { score: mockScore("a"), edited: cmd !== "tabedit_get", canUndo: cmd !== "tabedit_get", canRedo: false, cursor: null };
+      case "tabedit_new":
+        return { id: "new1", file: "new.gp5", title: (a.title as string) || "Untitled", artist: a.artist as string, kind: "gp5", tracks: ["Guitar"], bars: a.bars as number, addedAt: Date.now() / 1000 };
       case "tabedit_save_gp5":
         return null;
       case "tabedit_edit":

@@ -9,6 +9,7 @@ import { beatIndex, cursorAt, useEditKeys } from "./editKeys";
 import { t } from "./i18n";
 import { placeBeats, ticks, type Beat, type Clip, type Duration, type Edit, type Effect, type Placed, type Range, type Score, type ScoreNote, type ScoreView, type Spot } from "./score";
 import type { Sel } from "./Tab";
+import { BendButton, PartsButton, RepeatButton, SectionButton, TupletButton } from "./TabEditMore";
 import { Popover, RedoIcon, UndoIcon } from "./ui";
 
 type Options = {
@@ -16,7 +17,7 @@ type Options = {
   id: string | null;
   /** The score changed (an edit, undo, going back): the track it changed, when it says, and
    * whether its length may have changed (bars, time signatures, tempo: everything plays again). */
-  onScore: (score: Score, track: number | null, relayout: boolean) => void;
+  onScore: (score: Score, track: number | null, relayout: boolean, focus?: number) => void;
   onError: (msg: string) => void;
 };
 
@@ -58,10 +59,10 @@ export function useTabEdit({ id, onScore, onError }: Options) {
     setAnchor(null);
   }, [id]);
 
-  const take = useCallback((v: ScoreView, track: number | null, relayout = false) => {
+  const take = useCallback((v: ScoreView, track: number | null, relayout = false, focus?: number) => {
     setView(v);
     setOfferTune(null);
-    live.current.onScore(v.score, track, relayout);
+    live.current.onScore(v.score, track, relayout, focus);
     // the place stays on the score as it is now
     const last = v.score.bars.length - 1;
     const keep = (s: Sel | null) => (s ? { ...s, bar: Math.min(s.bar, last), ...(v.cursor && !relayout ? { string: v.cursor.string } : {}) } : s);
@@ -87,9 +88,16 @@ export function useTabEdit({ id, onScore, onError }: Options) {
     (edit: Edit) => {
       const id = live.current.id;
       if (!id) return;
-      const relayout = ["insertBars", "deleteBars", "setTimeSignature", "setTempo", "paste"].includes(edit.op);
-      const track = "at" in edit && typeof edit.at === "object" ? edit.at.track : "range" in edit ? edit.range.track : null;
-      api.tabeditEdit(id, edit).then((v) => take(v, v.cursor?.track ?? track, relayout || (edit.op === "paste" && v.score.bars.length !== live.current.bars)), failed);
+      const relayout = ["insertBars", "deleteBars", "setTimeSignature", "setTempo", "setRepeat", "addTrack", "removeTrack"].includes(edit.op);
+      const track = "at" in edit && typeof edit.at === "object" ? edit.at.track : "range" in edit ? edit.range.track : "track" in edit ? edit.track : null;
+      api.tabeditEdit(id, edit).then((v) => {
+        // a part added: show it; removed: no place on it is left
+        if (edit.op === "removeTrack") {
+          setSel(null);
+          setAnchor(null);
+        }
+        take(v, v.cursor?.track ?? track, relayout || (edit.op === "paste" && v.score.bars.length !== live.current.bars), edit.op === "addTrack" ? v.cursor?.track : undefined);
+      }, failed);
     },
     [take, failed],
   );
@@ -478,12 +486,13 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
         <button className={`tabedit-key${b?.dur.dots ? " on" : ""}`} disabled={!b} aria-pressed={!!b?.dur.dots} title={`${t("Dotted")}  (.)`} onClick={() => b && dur({ ...b.dur, dots: b.dur.dots ? 0 : 1 })}>
           •
         </button>
-        <button className={`tabedit-key${b?.dur.tuplet ? " on" : ""}`} disabled={!b} aria-pressed={!!b?.dur.tuplet} title={`${t("Triplet")}  (/)`} onClick={() => b && dur({ ...b.dur, tuplet: b.dur.tuplet ? undefined : [3, 2] })}>
-          3
-        </button>
+        <TupletButton beat={b} at={at} run={ed.run} />
       </div>
       <div className="tabedit-group" role="group" aria-label={t("Effects")}>
-        {EFFECTS.map(([e, mark, name, key]) => (
+        {EFFECTS.map(([e, mark, name, key]) =>
+          e === "bend" ? (
+            <BendButton key={e} note={note} at={at} run={ed.run} />
+          ) : (
           <button
             key={e}
             className={`tabedit-key fx${hasEffect(note, e) ? " on" : ""}`}
@@ -494,7 +503,8 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
           >
             {mark}
           </button>
-        ))}
+          ),
+        )}
       </div>
       <div className="tabedit-group end">
         <button className="quiet" disabled={!view?.edited} onClick={() => ed.revert()}>
@@ -523,6 +533,11 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
       <div className="tabedit-group">
         {can ? <TimeSignature key={`ts${bar}-${ed.score?.bars[bar]?.num}/${ed.score?.bars[bar]?.den}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>4/4</button>}
         {can ? <Tempo key={`tp${bar}-${ed.score?.bars[bar]?.tempo}-${ed.score?.tempo}`} ed={ed} bar={bar} /> : <button className="tabedit-key wide" disabled>♩</button>}
+      </div>
+      <div className="tabedit-group">
+        <RepeatButton key={`rp${bar}`} bar={bar} state={can ? ed.score?.bars[bar] : undefined} run={ed.run} />
+        <SectionButton key={`sc${bar}-${ed.score?.bars[bar]?.section ?? ""}`} bar={bar} state={can ? ed.score?.bars[bar] : undefined} run={ed.run} />
+        <PartsButton key={`pt${sel?.track ?? 0}-${ed.score?.tracks.length}-${ed.score?.tracks[sel?.track ?? 0]?.name}`} tracks={ed.score?.tracks ?? []} track={sel?.track ?? 0} run={ed.run} />
       </div>
       <div className="tabedit-group" role="group" aria-label={t("Clipboard")}>
         <button className="tabedit-key wide" disabled={!can} onClick={() => ed.copy()} title={t("Copy (⌘C)")}>

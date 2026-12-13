@@ -5993,3 +5993,95 @@ button.tablib-by:hover {
   height: 28px;
   font-size: var(--t-xs);
 }
+/* step 3: bends, repeats, parts, a new tab */
+.tabedit-note {
+  font-size: var(--t-xs);
+  color: var(--muted);
+  max-width: 260px;
+}
+.bend-form {
+  width: 268px;
+}
+.bend-curve {
+  touch-action: none;
+  border-radius: var(--r-sm);
+  background: var(--ground);
+  border: 1px solid var(--line);
+}
+.bend-curve line {
+  stroke: color-mix(in srgb, var(--line) 60%, transparent);
+  stroke-width: 1;
+}
+.bend-curve line.major {
+  stroke: var(--line);
+}
+.bend-curve line.axis {
+  stroke: var(--muted);
+}
+.bend-curve text {
+  font-size: 9px;
+  fill: var(--muted);
+}
+.bend-curve path {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2;
+}
+.bend-curve circle {
+  fill: var(--panel);
+  stroke: var(--primary);
+  stroke-width: 2;
+  cursor: grab;
+}
+.bend-curve circle:hover {
+  fill: var(--primary-soft);
+}
+.tabedit-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--t-sm);
+}
+.tabedit-pass {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.tabedit-form-row.grow > input {
+  flex: 1;
+  min-width: 0;
+}
+.parts-form {
+  width: 280px;
+}
+.newtab-panel {
+  left: auto;
+  right: 0;
+}
+.newtab-form {
+  width: 300px;
+}
+.newtab-form label {
+  display: grid;
+  gap: 4px;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.newtab-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px;
+}
+.newtab-row input,
+.newtab-row select {
+  width: 100%;
+}
+.danger-text {
+  color: var(--danger-text);
+}
+.tabedit-check > span {
+  white-space: nowrap;
+}
+.newtab-form .seg button {
+  flex: 1;
+}
