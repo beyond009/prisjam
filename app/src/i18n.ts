@@ -567,6 +567,8 @@ const ZH: Record<string, string> = {
   "Played by the synth": "合成音",
   "Drum kit": "鼓组",
   Sounds: "音色",
+  "Pick a tab to see its parts and open it.": "选一份谱子，查看声部并打开。",
+  "Pick a tab to see where it's from and download it.": "选一份谱子，查看来源并下载。",
   Downloaded: "已下载",
   "More drum kits…": "更多鼓组…",
   "More sounds…": "更多音色…",

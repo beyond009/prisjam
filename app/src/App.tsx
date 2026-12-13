@@ -957,7 +957,7 @@ export default function App() {
       </aside>
 
       <main className="stage">
-        <NeedsModelBanner models={models} onOpenSettings={() => openSettings("models")} />
+        {mode !== "tabs" && <NeedsModelBanner models={models} onOpenSettings={() => openSettings("models")} />}
         {error && (
           <div className="error" role="alert">
             <span>{error}</span>

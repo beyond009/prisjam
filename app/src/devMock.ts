@@ -175,6 +175,7 @@ export function installDevMock() {
     return scores.get(id)!;
   };
   const mockTabs: Record<string, unknown>[] = [];
+  const mockSounds = new Set<string>();
   mockIPC((cmd, args) => {
     const a = args as Record<string, unknown>;
     switch (cmd) {
@@ -295,6 +296,46 @@ export function installDevMock() {
         return { tracks: parts.map(() => "part"), voices, duration: 60, timeline: [] };
       }
       case "tablib_voice":
+        return null;
+      case "sounds_catalog": {
+        const e = (group: string, bank: number, preset: number, name: string, bytes: number, builtin = false) => {
+          const installed = builtin || mockSounds.has(`${bank}:${preset}`);
+          return { group, bank, preset, name, bytes, builtin, installed, pack: builtin ? "basic" : installed ? `gugs/${bank}-${preset}` : null };
+        };
+        return {
+          online: true,
+          sounds: [
+            e("drums", 128, 0, "Standard 1", 0, true),
+            e("drums", 128, 8, "Room", 3_100_000),
+            e("drums", 128, 16, "Power", 3_240_000),
+            e("drums", 128, 32, "Jazz", 2_960_000),
+            e("drums", 128, 40, "Brush", 2_410_000),
+            e("guitar", 0, 24, "Nylon Guitar", 812_000),
+            e("guitar", 0, 25, "Steel Guitar", 0, true),
+            e("guitar", 0, 27, "Clean Guitar", 0, true),
+            e("guitar", 0, 29, "Overdrive Guitar", 905_000),
+            e("guitar", 0, 30, "Distortion Guitar", 0, true),
+            e("bass", 0, 33, "Finger Bass", 0, true),
+            e("bass", 0, 34, "Pick Bass", 0, true),
+            e("bass", 0, 35, "Fretless Bass", 402_000),
+            e("bass", 0, 36, "Slap Bass 1", 518_000),
+          ],
+        };
+      }
+      case "sounds_download":
+        return (async () => {
+          for (let i = 0; i <= 40; i++) {
+            await emit("sound-progress", { bank: a.bank, preset: a.preset, done: i * 25_000, total: 1_000_000 });
+            await new Promise((r) => setTimeout(r, 60));
+          }
+          mockSounds.add(`${a.bank}:${a.preset}`);
+          return null;
+        })();
+      case "sounds_remove":
+        mockSounds.delete(`${a.bank}:${a.preset}`);
+        return null;
+      case "sounds_cancel":
+      case "sounds_preview":
         return null;
       case "sounds_list":
         return [

@@ -655,7 +655,9 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       </nav>
       <div className="tablib-body">
         {tab === "mine" ? mineList : siteList}
-        {tab === "mine" ? mineDetail || <aside className="tablib-detail empty" /> : siteDetail || <aside className="tablib-detail empty" />}
+        {tab === "mine"
+          ? mineDetail || <aside className="tablib-detail empty">{t("Pick a tab to see its parts and open it.")}</aside>
+          : siteDetail || <aside className="tablib-detail empty">{t("Pick a tab to see where it's from and download it.")}</aside>}
       </div>
       <footer className="tablib-credit">
         {t("Tabs are shared by the users of")}{" "}
