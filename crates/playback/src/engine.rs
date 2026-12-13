@@ -203,8 +203,15 @@ impl Engine {
             _ => false,
         };
         if !same {
+            let carry_on = self.tracks.is_some() && guard.as_ref().is_some_and(|t| t.continues);
             self.tracks = guard.clone();
             let n = self.tracks.as_ref().map_or(0, |t| t.stems.len());
+            if carry_on {
+                // a stem added or swapped: keep going, the new one fades in
+                self.gain_now.resize(n, 0.0);
+                self.gain_to.resize(n, 0.0);
+                return;
+            }
             self.gain_now = vec![0.0; n];
             self.gain_to = vec![0.0; n];
             self.heard = 0;
@@ -417,8 +424,10 @@ mod tests {
         let shared = Arc::new(Shared::new());
         *shared.tracks.lock().unwrap() = Some(Arc::new(Tracks {
             frames: n,
-            stems: vec![[crate::to_i16(&src), crate::to_i16(&src)]],
-            controls: vec![Control::default()],
+            stems: vec![Arc::new([crate::to_i16(&src), crate::to_i16(&src)])],
+            controls: vec![Arc::new(Control::default())],
+            names: vec!["test".into()],
+            continues: false,
         }));
         (Engine::new(shared.clone(), RATE), shared, src)
     }
@@ -445,6 +454,30 @@ mod tests {
                 c(x).total_cmp(&c(y))
             })
             .unwrap()
+    }
+
+    #[test]
+    fn a_stem_put_in_while_playing_keeps_the_position() {
+        let (mut e, sh, src) = engine(2);
+        sh.playing.store(true, Relaxed);
+        run(&mut e, 10, 480);
+        let before = sh.pos.load(Relaxed);
+        assert_eq!(before, 4800);
+        let cur = sh.tracks.lock().unwrap().clone().unwrap();
+        let mut stems = cur.stems.clone();
+        stems.push(Arc::new([crate::to_i16(&src), crate::to_i16(&src)]));
+        let mut controls = cur.controls.clone();
+        controls.push(Arc::new(Control::default()));
+        *sh.tracks.lock().unwrap() = Some(Arc::new(Tracks {
+            frames: cur.frames,
+            stems,
+            controls,
+            names: vec!["test".into(), "more".into()],
+            continues: true,
+        }));
+        run(&mut e, 10, 480);
+        assert_eq!(sh.pos.load(Relaxed), 9600);
+        assert!(sh.playing.load(Relaxed));
     }
 
     #[test]

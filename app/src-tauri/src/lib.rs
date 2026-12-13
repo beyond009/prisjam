@@ -5,6 +5,7 @@ mod export;
 mod library;
 mod midi;
 mod models;
+mod tabs;
 
 use anyhow::{Context, Result};
 use library::{Library, Prefs, Track};
@@ -562,25 +563,6 @@ fn stem_tab(stem: &str, notes: &library::SongNotes, grid: &analyze::Grid) -> Res
     Ok(analyze::Tab::new(notes, grid, instrument, tuning))
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StemTab {
-    tuning: analyze::Tuning,
-    notes: Vec<analyze::TabNote>,
-}
-
-/// Tablature of a guitar or bass stem for drawing: each note on the beat grid with its string and fret.
-#[tauri::command]
-fn notes_tab(state: State<'_, AppState>, id: String, stem: String) -> CmdResult<StemTab> {
-    let run = || -> Result<StemTab> {
-        let notes = state.library.notes(&id)?.context("no notes yet")?;
-        let grid = song_grid(&state, &id, &notes)?;
-        let tab = stem_tab(&stem, &notes, &grid)?;
-        Ok(StemTab { notes: tab.notes(&grid), tuning: tab.tuning })
-    };
-    run().map_err(err)
-}
-
 /// A name placed at a time in the song (a section, a chord), as the UI shows it.
 #[derive(serde::Deserialize)]
 struct Mark {
@@ -588,11 +570,13 @@ struct Mark {
     name: String,
 }
 
-/// Writes guitar and bass stems as tablature in one Guitar Pro 5 file, a track each, guitars
-/// before bass (the first track has the chord names over it), with the sections as markers.
+/// Writes the score's tracks of these stems (as edited, or made from the notes) as one Guitar
+/// Pro 5 file, guitars before bass (the first track has the chord names over it), with the
+/// sections as markers.
 #[tauri::command]
 fn notes_export_gp5(
     state: State<'_, AppState>,
+    scores: State<'_, tabs::ScoreState>,
     id: String,
     stems: Vec<String>,
     path: String,
@@ -600,30 +584,11 @@ fn notes_export_gp5(
     chords: Vec<Mark>,
 ) -> CmdResult<()> {
     let run = || -> Result<()> {
-        let notes = state.library.notes(&id)?.context("no notes yet")?;
-        let grid = song_grid(&state, &id, &notes)?;
-        let mut stems: Vec<&String> =
-            stems.iter().filter(|s| tab_settings(s).is_some() && notes.stems.contains_key(*s)).collect();
-        anyhow::ensure!(!stems.is_empty(), "no guitar or bass notes to write");
-        stems.sort_by_key(|s| (*s == "bass", (*s).clone()));
-        let tabs: Vec<(&String, analyze::Tab)> =
-            stems.into_iter().map(|s| Ok((s, stem_tab(s, &notes, &grid)?))).collect::<Result<_>>()?;
-        let title = state.library.get(&id).map(|t| t.title).unwrap_or_default();
-        let song = analyze::gp5::Song {
-            title: &title,
-            artist: "",
-            grid: &grid,
-            tracks: tabs
-                .iter()
-                .map(|(s, tab)| {
-                    let (_, name, program) = tab_settings(s).unwrap();
-                    analyze::gp5::Track { name, tab, program }
-                })
-                .collect(),
-            sections: sections.into_iter().map(|m| (m.t, m.name)).collect(),
-            chords: chords.into_iter().map(|m| (m.t, m.name)).collect(),
-        };
-        analyze::gp5::write(Path::new(&path), &song)
+        let mut score = tabs::for_export(&state, &scores, &id, sections, chords)?;
+        score.tracks.retain(|t| t.stem.as_ref().is_some_and(|s| stems.contains(s)));
+        anyhow::ensure!(!score.tracks.is_empty(), "no guitar or bass notes to write");
+        std::fs::write(&path, score::gp::write(&score))?;
+        Ok(())
     };
     run().map_err(err)
 }
@@ -1023,6 +988,7 @@ pub fn run() {
                 model_last_use: AtomicU64::new(0),
                 started: std::time::Instant::now(),
             });
+            app.manage(tabs::ScoreState::default());
             preload_separator(app.handle().clone());
             release_idle_models(app.handle().clone());
             let lib = app.state::<AppState>().library.clone();
@@ -1055,8 +1021,13 @@ pub fn run() {
             notes_export_midi,
             export_audio,
             files_existing,
-            notes_tab,
             notes_export_gp5,
+            tabs::score_get,
+            tabs::score_edit,
+            tabs::score_undo,
+            tabs::score_redo,
+            tabs::score_reset,
+            tabs::score_hear,
             find_sections,
             player_load,
             player_play,

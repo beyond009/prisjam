@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ChordSpan, SongChords } from "./chordSymbols";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { t } from "./i18n";
+import type { Edit, ScoreView } from "./score";
 
 export type Track = {
   id: string;
@@ -20,11 +21,6 @@ export type Note = { start: number; end: number; pitch: number; amplitude: numbe
 export type SongNotes = { model: string; stems: Record<string, { stamp: string; notes: Note[] }> };
 /** A name at a time in the song: a section or a chord. */
 export type Mark = { t: number; name: string };
-/** A guitar or bass stem as tablature: strings from the highest, notes on the beat grid. */
-export type StemTab = {
-  tuning: { name: string; strings: number[]; frets: number };
-  notes: { start: number; end: number; string: number; fret: number }[];
-};
 
 /** peaks: per stem, `peakRate` values per second of audio, 0..255 on one scale across stems. */
 /** Where models are downloaded from (Settings → Models). */
@@ -127,7 +123,14 @@ export const api = {
   /** Saved notes, transcribing any stem that is new or was split again (about 1 s per stem). */
   analyzeNotes: (id: string) => invoke<SongNotes>("analyze_notes", { id }),
   exportMidi: (id: string, stem: string, path: string) => invoke<void>("notes_export_midi", { id, stem, path }),
-  notesTab: (id: string, stem: string) => invoke<StemTab>("notes_tab", { id, stem }),
+  /** The song's score: as the user edited it, or made from the notes (sections and chords as shown). */
+  scoreGet: (id: string, sections: Mark[], chords: Mark[]) => invoke<ScoreView>("score_get", { id, sections, chords }),
+  scoreEdit: (id: string, edit: Edit) => invoke<ScoreView>("score_edit", { id, edit }),
+  scoreUndo: (id: string) => invoke<ScoreView>("score_undo", { id }),
+  scoreRedo: (id: string) => invoke<ScoreView>("score_redo", { id }),
+  scoreReset: (id: string, sections: Mark[], chords: Mark[]) => invoke<ScoreView>("score_reset", { id, sections, chords }),
+  /** Plays these stems' tracks with the synth into the player; their indices there (muted). */
+  scoreHear: (id: string, stems: string[]) => invoke<{ stem: string; index: number }[]>("score_hear", { id, stems }),
   /** Guitar and bass stems as tablature, guitars first; sections and chords as shown. */
   exportGp5: (id: string, stems: string[], path: string, sections: Mark[], chords: Mark[]) =>
     invoke<void>("notes_export_gp5", { id, stems, path, sections, chords }),

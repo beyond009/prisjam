@@ -3487,6 +3487,7 @@ dependencies = [
  "infer 0.1.0",
  "midir",
  "playback",
+ "score",
  "separate",
  "serde",
  "serde_json",

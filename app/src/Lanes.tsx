@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { formatTick, type Analysis, type Loaded, type Note, type StemPref, type StemTab } from "./api";
+import { formatTick, type Analysis, type Loaded, type Note, type StemPref } from "./api";
 import { fmtPrecise } from "./PracticeBar";
 import { snap, type Loop, type Section } from "./practice";
 import { ChordsRow, type ChordsStatus } from "./Chords";
@@ -7,6 +7,7 @@ import type { ChordSpan } from "./chordSymbols";
 import { SectionsRow } from "./Sections";
 import { NoteRoll, hasNotes } from "./Notes";
 import { TabRoll, hasTab } from "./Tab";
+import type { useScore } from "./useScore";
 import { t, useLang } from "./i18n";
 import { useThemeVersion } from "./theme";
 import { cssVar, tickStep, zoomAt, clampView, type View } from "./view";
@@ -74,15 +75,16 @@ type Props = {
     status: "working" | "ready" | "no-model" | "failed";
     /** Stems showing their notes instead of the waveform. */
     shown: string[];
-    /** Of those, the guitar and bass stems shown as tablature, and their tabs once worked out. */
+    /** Of those, the guitar and bass stems shown as tablature. */
     tabShown: string[];
-    tabs: Record<string, StemTab>;
     onToggle: (stem: string) => void;
     onOpenModels: () => void;
   };
 };
 
-export function Lanes(props: Props) {
+type ScoreUi = ReturnType<typeof useScore>;
+
+export function Lanes(props: Props & { score: ScoreUi }) {
   useThemeVersion(); // stem colours are read from the theme on each render
   useLang();
   const { loaded, analysis, controls, position, view, onView, onControl, onSeek, loop, onLoop, sections } = props;
@@ -252,7 +254,10 @@ export function Lanes(props: Props) {
           const stemNotes = nt.byStem[name];
           const showNotes = !!stemNotes && nt.shown.includes(name);
           const asTab = showNotes && hasTab(name) && nt.tabShown.includes(name);
-          const stemTab = asTab ? nt.tabs[name] : undefined;
+          const sc = props.score;
+          const ti = sc.trackOf[name];
+          const tab = asTab && sc.score && ti !== undefined ? sc.score : null;
+          const hearing = sc.hear.includes(name);
           return (
             <div
               className={`lane${audible ? "" : " silent"}${showNotes ? " with-notes" : ""}`}
@@ -317,6 +322,19 @@ export function Lanes(props: Props) {
                       ♪
                     </button>
                   )}
+                  {tab && (
+                    <button
+                      className={`toggle hear${hearing ? " on" : ""}`}
+                      aria-pressed={hearing}
+                      aria-label={t("Hear the tablature of {label}", { label })}
+                      title={
+                        hearing ? t("Playing the tablature. Click to hear the recording.") : t("Hear the tablature instead of the recording")
+                      }
+                      onClick={() => sc.toggleHear(name)}
+                    >
+                      ♫
+                    </button>
+                  )}
                 </div>
                 <input
                   className="gain"
@@ -335,8 +353,21 @@ export function Lanes(props: Props) {
               </div>
               <div className="wave-cell" {...scrub}>
                 {analysis && <BeatGrid analysis={analysis} view={view} width={width} />}
-                {stemTab ? (
-                  <TabRoll tab={stemTab} view={view} position={position} color={color} dim={!audible} />
+                {tab ? (
+                  <>
+                    <TabRoll
+                      score={tab}
+                      track={ti}
+                      placed={sc.placed[name] ?? []}
+                      view={view}
+                      position={position}
+                      color={color}
+                      dim={!audible}
+                      sel={sc.sel}
+                      onSelect={sc.select}
+                    />
+                    {(sc.sel?.track === ti || sc.view?.edited) && <TabTools score={sc} editing={sc.sel?.track === ti} />}
+                  </>
                 ) : showNotes ? (
                   <NoteRoll notes={stemNotes} view={view} position={position} color={color} dim={!audible} />
                 ) : (
@@ -474,3 +505,28 @@ const BeatGrid = memo(function BeatGrid({ analysis, view, width }: { analysis: A
     </div>
   );
 });
+
+/** Over a tablature lane while it is edited: undo, redo, back to the transcription, and the keys. */
+function TabTools({ score, editing }: { score: ScoreUi; editing: boolean }) {
+  const v = score.view;
+  return (
+    <div className="tab-tools" onPointerDown={(e) => e.stopPropagation()}>
+      {editing && (
+        <span className="tab-keys">
+          {t("0–9 fret · ← → note · ↑ ↓ string · + − . / note value · H P X B V S technique · ⌫ remove · Esc done")}
+        </span>
+      )}
+      <button className="quiet" disabled={!v?.canUndo} onClick={score.undo} title={t("Undo (⌘Z)")}>
+        ↶
+      </button>
+      <button className="quiet" disabled={!v?.canRedo} onClick={score.redo} title={t("Redo (⇧⌘Z)")}>
+        ↷
+      </button>
+      {v?.edited && (
+        <button className="quiet" onClick={score.reset} title={t("Drop your changes and write the tablature from the notes again")}>
+          {t("Start over")}
+        </button>
+      )}
+    </div>
+  );
+}

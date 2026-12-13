@@ -13,11 +13,11 @@ import {
   type Prefs,
   type Progress,
   type SongNotes,
-  type StemTab,
   type Track,
 } from "./api";
 import { hasNotes, loadShown, saveShown } from "./Notes";
 import { hasTab, loadTabShown, saveTabShown } from "./Tab";
+import { useScore } from "./useScore";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
 import { ExportSheet, type NotesStatus } from "./Export";
@@ -87,7 +87,6 @@ export default function App() {
   const [notes, setNotes] = useState<{ id: string; n: SongNotes | null; working: boolean; failed: boolean } | null>(null);
   const [notesShown, setNotesShown] = useState<string[]>(loadShown);
   const [tabShown, setTabShown] = useState<string[]>(loadTabShown);
-  const [tabs, setTabs] = useState<{ id: string; of: SongNotes | null; byStem: Record<string, StemTab> } | null>(null);
   const [chords, setChords] = useState<{ id: string; c: SongChords | null; working: boolean; failed: boolean } | null>(null);
   const [analyzing, setAnalyzing] = useState<string | null>(null);
   const [practice, setPractice] = useState<Practice>(DEFAULT_PRACTICE);
@@ -322,27 +321,19 @@ export default function App() {
     [notesShown, tabShown],
   );
 
-  // Tablature of the stems shown as tab: worked out from the saved notes and beats (quick), again
-  // whenever the notes or the beats change.
-  const tabKey = tabShown.join("|");
-  useEffect(() => {
-    const id = songNotes?.id;
-    const n = songNotes?.n ?? null;
-    if (!id || !n || !songAnalysis) return;
-    const want = tabKey.split("|").filter((s) => n.stems[s] && hasTab(s));
-    let stale = false;
-    setTabs((t) => (t && t.id === id && t.of === n ? t : { id, of: n, byStem: {} }));
-    for (const stem of want) {
-      api.notesTab(id, stem).then(
-        (tab) => !stale && setTabs((t) => (t && t.id === id && t.of === n ? { ...t, byStem: { ...t.byStem, [stem]: tab } } : t)),
-        (e) => console.warn("tablature", stem, e),
-      );
-    }
-    return () => {
-      stale = true;
-    };
-  }, [songNotes?.id, songNotes?.n, songAnalysis, tabKey]);
-  const songTabs = tabs && songNotes && tabs.id === songNotes.id && tabs.of === songNotes.n ? tabs.byStem : {};
+  // The score: tablature of the guitar and bass stems, edited in their lanes and heard by synth.
+  const scoreUi = useScore({
+    id: ready ? (loaded?.trackId ?? null) : null,
+    loaded,
+    stems: loaded?.stems ?? [],
+    controls,
+    basis: [songNotes?.n, songAnalysis],
+    shown: tabShown.filter((s) => notesShown.includes(s)),
+    marks: () => gp5Marks(),
+    playing: status.playing,
+    seek: (s: number) => seek(s),
+    setError,
+  });
   // ---------- practice: keep the player in step ----------
 
   const bpm = songAnalysis?.bpm ?? null;
@@ -1067,12 +1058,12 @@ export default function App() {
                   onRedo: () => workOutChords(loaded.trackId, () => live.current.loaded?.trackId !== loaded.trackId),
                   onOpenModels: () => setShowSettings(true),
                 }}
+                score={scoreUi}
                 notes={{
                   byStem: Object.fromEntries(Object.entries(songNotes?.n?.stems ?? {}).map(([k, v]) => [k, v.notes])),
                   status: notesStatus,
                   shown: notesShown,
                   tabShown,
-                  tabs: songTabs,
                   onToggle: toggleNotes,
                   onOpenModels: () => setShowSettings(true),
                 }}
@@ -1444,6 +1435,19 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["F", "Show the whole song"],
       ["⌘O", "Add songs"],
       ["⌘E", "Export audio, tablature or MIDI"],
+    ],
+  ],
+  [
+    "Editing tablature (click a note first)",
+    [
+      ["0 – 9", "Fret (two digits quickly for 10 and up)"],
+      ["← →", "Previous or next note (with Shift, a sixteenth)"],
+      ["↑ ↓", "String above or below (with Alt, move the note there)"],
+      ["+  −", "Longer or shorter note value"],
+      [".  /", "Dotted, triplet"],
+      ["H P X B V S", "Hammer-on, palm mute, dead note, bend, vibrato, slide"],
+      ["⌫", "Remove the note"],
+      ["⌘Z", "Undo (with Shift, redo)"],
     ],
   ],
 ];

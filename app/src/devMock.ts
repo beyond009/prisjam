@@ -111,6 +111,64 @@ export function installDevMock() {
     if (tr.stems.includes("piano")) stems.piano = make((_, b, r) => (b === 0 ? [r + 24, r + 28, r + 31] : []), 3.6);
     return { model: "basic_pitch/1", stems };
   };
+  // the mock notes as a score: bars on the mock beats, notes on the nearest sixteenth (lowest
+  // frets that fit), each held to the next (the real one is in Rust)
+  type MockNote = { string: number; fret: number; [k: string]: unknown };
+  type MockBeat = { dur: { value: number; dots?: number }; notes?: MockNote[] };
+  const scores = new Map<string, ReturnType<typeof makeScore>>();
+  const makeScore = (id: string) => {
+    const an = analysis(tracks.find((t) => t.id === id)!.duration, 96);
+    const down = an.downbeats;
+    const bars = down.slice(0, -1).map((t0, m) => {
+      const t1 = down[m + 1];
+      return { num: 4, den: 4, times: [0, 1, 2, 3, 4].map((k) => t0 + ((t1 - t0) * k) / 4) };
+    });
+    const values: [number, { value: number; dots?: number }][] = [
+      [16, { value: 1 }], [12, { value: 2, dots: 1 }], [8, { value: 2 }], [6, { value: 4, dots: 1 }],
+      [4, { value: 4 }], [3, { value: 8, dots: 1 }], [2, { value: 8 }], [1, { value: 16 }],
+    ];
+    const fill = (n: number, notes?: MockNote[]): MockBeat[] => {
+      const out: MockBeat[] = [];
+      for (let left = n; left > 0; ) {
+        const [len, dur] = values.find(([l]) => l <= left)!;
+        out.push(out.length === 0 && notes ? { dur, notes } : { dur, notes: notes?.map((x) => ({ string: x.string, fret: x.fret, tie: true })) });
+        left -= len;
+      }
+      return out;
+    };
+    const tracksOut = (["guitar", "bass"] as const).map((stem) => {
+      const strings = stem === "bass" ? [43, 38, 33, 28] : [64, 59, 55, 50, 45, 40];
+      const all = mockNotes(id).stems[stem]?.notes ?? [];
+      const barsOut = bars.map((b) => {
+        const t0 = b.times[0];
+        const sixteenth = (b.times[4] - t0) / 16;
+        const slots = new Map<number, MockNote[]>();
+        for (const n of all) {
+          const k = Math.round((n.start - t0) / sixteenth);
+          if (k < 0 || k >= 16) continue;
+          const at = slots.get(k) ?? [];
+          const taken = new Set(at.map((x) => x.string));
+          let best = -1;
+          strings.forEach((open, i) => {
+            const fret = n.pitch - open;
+            if (fret >= 0 && fret <= 22 && !taken.has(i + 1) && (best < 0 || fret < n.pitch - strings[best - 1])) best = i + 1;
+          });
+          if (best > 0) at.push({ string: best, fret: n.pitch - strings[best - 1] });
+          slots.set(k, at);
+        }
+        const starts = [...slots.keys()].sort((x, y) => x - y);
+        const beats: MockBeat[] = starts.length && starts[0] > 0 ? fill(starts[0]) : [];
+        starts.forEach((k, i) => beats.push(...fill((starts[i + 1] ?? 16) - k, slots.get(k)!.sort((x, y) => x.string - y.string))));
+        return { beats: beats.length ? beats : fill(16) };
+      });
+      return { name: stem === "bass" ? "Bass" : "Guitar", instrument: stem, stem, strings, frets: 22, program: stem === "bass" ? 33 : 29, bars: barsOut };
+    });
+    return { title: "", artist: "", tempo: 96, bars, tracks: tracksOut };
+  };
+  const mockScore = (id: string) => {
+    if (!scores.has(id)) scores.set(id, makeScore(id));
+    return scores.get(id)!;
+  };
   mockIPC((cmd, args) => {
     const a = args as Record<string, unknown>;
     switch (cmd) {
@@ -161,26 +219,27 @@ export function installDevMock() {
       case "notes_export_midi":
       case "notes_export_gp5":
         return null;
-      case "notes_tab": {
-        // the mock notes on the lowest frets that fit, a string each (the real one is in Rust)
-        const all = mockNotes(a.id);
-        const strings = a.stem === "bass" ? [43, 38, 33, 28] : [64, 59, 55, 50, 45, 40];
-        const notes: { start: number; end: number; string: number; fret: number }[] = [];
-        const used = new Map<number, Set<number>>();
-        for (const n of all.stems[a.stem as string]?.notes ?? []) {
-          const taken = used.get(n.start) ?? new Set<number>();
-          used.set(n.start, taken);
-          let best = -1;
-          strings.forEach((open, i) => {
-            const fret = n.pitch - open;
-            if (fret >= 0 && fret <= 22 && !taken.has(i + 1) && (best < 0 || fret < n.pitch - strings[best - 1])) best = i + 1;
-          });
-          if (best < 0) continue;
-          taken.add(best);
-          notes.push({ start: n.start, end: n.end, string: best, fret: n.pitch - strings[best - 1] });
+      case "score_get":
+      case "score_reset":
+        return { score: mockScore(a.id as string), edited: false, canUndo: false, canRedo: false, cursor: null };
+      case "score_edit": {
+        const sc = mockScore(a.id as string);
+        const e = a.edit as { op: string; at: { track: number; bar: number; beat: number; string: number }; fret?: number; effect?: string };
+        const beat = sc.tracks[e.at.track]?.bars[e.at.bar]?.beats[e.at.beat];
+        if (beat) {
+          const notes = (beat.notes ?? []).filter((n) => n.string !== e.at.string);
+          const old = (beat.notes ?? []).find((n) => n.string === e.at.string);
+          if (e.op === "setFret") notes.push({ string: e.at.string, fret: e.fret! });
+          if (e.op === "toggle" && old) notes.push({ ...old, [e.effect!]: !(old as Record<string, unknown>)[e.effect!] });
+          beat.notes = notes.sort((x, y) => x.string - y.string);
         }
-        return { tuning: { name: "Standard", strings, frets: 22 }, notes };
+        return { score: sc, edited: true, canUndo: true, canRedo: false, cursor: e.at };
       }
+      case "score_undo":
+      case "score_redo":
+        return { score: mockScore(a.id as string), edited: true, canUndo: false, canRedo: false, cursor: null };
+      case "score_hear":
+        return [];
       case "chords_set":
         savedChords.set(a.id as string, { model: "chords_lvc", edited: true, spans: a.spans });
         return null;

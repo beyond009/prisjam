@@ -20,6 +20,7 @@ audio-io.workspace = true
 infer.workspace = true
 midir.workspace = true
 playback.workspace = true
+score.workspace = true
 separate.workspace = true
 serde.workspace = true
 serde_json.workspace = true

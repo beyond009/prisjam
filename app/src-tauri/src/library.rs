@@ -5,6 +5,7 @@
 //!   <root>/<id>/analysis.json       beats, downbeats, tempo, meter, key (analyze::Analysis)
 //!   <root>/<id>/chords.json         chord spans (SongChords): recognised, or as the user corrected them
 //!   <root>/<id>/notes.json          notes per stem (SongNotes), with the stem file each came from
+//!   <root>/<id>/score.json          the tablature as the user edited it (tabs.rs)
 //!   <root>/<id>/source.<ext>        a copy of the file that was added, as it was
 //!   <root>/<id>/stems/<name>.flac   44.1 kHz stereo, 16-bit FLAC at STEM_HEADROOM
 //!
@@ -59,6 +60,13 @@ impl Library {
     pub fn open(root: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
         Ok(Self { root })
+    }
+
+    /// The song's folder (`<root>/<id>`), checked to exist.
+    pub fn song_dir(&self, id: &str) -> Result<PathBuf> {
+        let d = self.dir(id)?;
+        anyhow::ensure!(d.exists(), "track {id} not found");
+        Ok(d)
     }
 
     fn dir(&self, id: &str) -> Result<PathBuf> {

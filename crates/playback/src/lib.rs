@@ -38,8 +38,12 @@ impl Default for Control {
 /// anyway; the step after resampling is far below hearing.
 struct Tracks {
     frames: usize,
-    stems: Vec<[Vec<i16>; 2]>,
-    controls: Vec<Control>,
+    stems: Vec<Arc<[Vec<i16>; 2]>>,
+    controls: Vec<Arc<Control>>,
+    names: Vec<String>,
+    /// The same song as the tracks before, with a stem added or replaced (`put_stem`): playback
+    /// carries on where it is.
+    continues: bool,
 }
 
 /// What the player is doing, for the UI.
@@ -97,20 +101,53 @@ impl Player {
     /// Replaces what is playing. Stops playback and rewinds.
     pub fn load(&self, stems: Vec<StemInput>) -> Result<()> {
         let mut bufs = Vec::with_capacity(stems.len());
+        let names: Vec<String> = stems.iter().map(|s| s.name.clone()).collect();
         for s in stems {
             let [l, r] = s.channels;
             let a = audio_io::Audio { sample_rate: s.sample_rate, channels: vec![l, r] };
             let a = audio_io::resample(&a, self.rate).with_context(|| format!("resample stem {}", s.name))?;
-            bufs.push(a.into_stereo()?.map(|ch| to_i16(&ch)));
+            bufs.push(Arc::new(a.into_stereo()?.map(|ch| to_i16(&ch))));
         }
         let frames = bufs.iter().map(|b| b[0].len()).max().unwrap_or(0);
-        let controls = bufs.iter().map(|_| Control::default()).collect();
+        let controls = bufs.iter().map(|_| Arc::new(Control::default())).collect();
         self.shared.playing.store(false, Relaxed);
         *self.shared.tracks.lock().map_err(|_| anyhow!("player lock poisoned"))? =
-            Some(Arc::new(Tracks { frames, stems: bufs, controls }));
+            Some(Arc::new(Tracks { frames, stems: bufs, controls, names, continues: false }));
         self.shared.pos.store(0, Relaxed);
         self.shared.passes.store(0, Relaxed);
         Ok(())
+    }
+
+    /// Adds a stem to what is loaded, or replaces the one of the same name, without stopping or
+    /// moving playback; the song's length stays as it is. A new stem starts muted. Returns its index.
+    pub fn put_stem(&self, stem: StemInput) -> Result<usize> {
+        let cur = self.tracks().context("nothing loaded")?;
+        let a = audio_io::Audio { sample_rate: stem.sample_rate, channels: stem.channels.into() };
+        let a = audio_io::resample(&a, self.rate).with_context(|| format!("resample stem {}", stem.name))?;
+        let buf = Arc::new(a.into_stereo()?.map(|ch| to_i16(&ch)));
+        let (mut stems, mut controls, mut names) = (cur.stems.clone(), cur.controls.clone(), cur.names.clone());
+        let index = match names.iter().position(|n| *n == stem.name) {
+            Some(i) => {
+                stems[i] = buf;
+                i
+            }
+            None => {
+                stems.push(buf);
+                let c = Control::default();
+                c.mute.store(true, Relaxed);
+                controls.push(Arc::new(c));
+                names.push(stem.name);
+                stems.len() - 1
+            }
+        };
+        *self.shared.tracks.lock().map_err(|_| anyhow!("player lock poisoned"))? =
+            Some(Arc::new(Tracks { frames: cur.frames, stems, controls, names, continues: true }));
+        Ok(index)
+    }
+
+    /// Index of the loaded stem with this name.
+    pub fn stem_index(&self, name: &str) -> Option<usize> {
+        self.tracks()?.names.iter().position(|n| n == name)
     }
 
     pub fn play(&self) {
