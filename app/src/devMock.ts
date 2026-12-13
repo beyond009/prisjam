@@ -235,8 +235,16 @@ export function installDevMock() {
       case "score_get":
       case "score_reset":
         return { score: mockScore(a.id as string), edited: false, canUndo: false, canRedo: false, cursor: null };
+      case "tabedit_get":
+      case "tabedit_undo":
+      case "tabedit_redo":
+      case "tabedit_revert":
+        return { score: mockScore("a"), edited: cmd !== "tabedit_get", canUndo: cmd !== "tabedit_get", canRedo: false, cursor: null };
+      case "tabedit_save_gp5":
+        return null;
+      case "tabedit_edit":
       case "score_edit": {
-        const sc = mockScore(a.id as string);
+        const sc = mockScore(cmd === "tabedit_edit" ? "a" : (a.id as string));
         const e = a.edit as { op: string; at: { track: number; bar: number; beat: number; string: number }; fret?: number; effect?: string };
         const beat = sc.tracks[e.at.track]?.bars[e.at.bar]?.beats[e.at.beat];
         if (beat) {

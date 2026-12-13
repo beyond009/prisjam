@@ -167,6 +167,8 @@ export type LocalTab = {
   addedAt: number;
   source?: ScoreSource;
   sitePath?: string;
+  /** The user changed it (kept beside the file). */
+  edited?: boolean;
 };
 
 export type KeyScore = { tonic: number; minor: boolean; score: number };
@@ -244,6 +246,14 @@ export const api = {
   tablibDownload: (hit: TabHit) => invoke<LocalTab>("tablib_download", { hit }),
   tablibAddFiles: (paths: string[]) => invoke<{ added: LocalTab[]; failed: string[] }>("tablib_add_files", { paths }),
   tablibRemove: (id: string) => invoke<void>("tablib_remove", { id }),
+  /** A tab of the user's own to edit: as they changed it, else as its file has it. */
+  tabeditGet: (id: string) => invoke<ScoreView>("tabedit_get", { id }),
+  tabeditEdit: (id: string, edit: Edit) => invoke<ScoreView>("tabedit_edit", { id, edit }),
+  tabeditUndo: (id: string) => invoke<ScoreView>("tabedit_undo", { id }),
+  tabeditRedo: (id: string) => invoke<ScoreView>("tabedit_redo", { id }),
+  /** Back to the file (itself undoable). */
+  tabeditRevert: (id: string) => invoke<ScoreView>("tabedit_revert", { id }),
+  tabeditSaveGp5: (id: string, path: string) => invoke<void>("tabedit_save_gp5", { id, path }),
   tablibScore: (id: string) => invoke<Score>("tablib_score", { id }),
   tablibReveal: (id: string) => invoke<void>("tablib_reveal", { id }),
   /** Lays one of the user's tabs onto a song and makes it the song's score. */

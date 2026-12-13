@@ -8,10 +8,11 @@ import type { Sounds } from "./Sounds";
 import { IS_MAC, t } from "./i18n";
 import { TabCover } from "./TabCover";
 import { ToneDial } from "./ToneDial";
+import { TabEditBar, useTabEdit } from "./TabEdit";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
 import { clampSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS } from "./practice";
-import { LoopIcon, MinusIcon, PauseIcon, PlayIcon, PlusIcon, Popover, RestartIcon, SearchIcon, SpeedIcon } from "./ui";
+import { LoopIcon, MinusIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, Popover, RestartIcon, SearchIcon, SpeedIcon } from "./ui";
 import { Ribbon, type RibbonItem } from "./Ribbon";
 import { isGeneric } from "./partNames";
 import { useTransport } from "./useTransport";
@@ -241,6 +242,28 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const [soloed, setSoloed] = useState<number | null>(null);
   const [loop, setLoop] = useState<{ start: number; end: number; on: boolean } | null>(null);
   const transport = useTransport(!!played && !!viewing);
+  /** Editing the open tab; each change plays again, part by part, once the hand rests. */
+  const redraw = useRef<{ timer?: number; parts: Set<number> }>({ parts: new Set() });
+  const live = useRef({ played, voices });
+  live.current = { played, voices };
+  const ed = useTabEdit({
+    id: viewing?.tab.id ?? null,
+    onScore: (score, track) => {
+      setViewing((v) => (v ? { ...v, score } : v));
+      setMine((m) => m.map((x) => (x.id === viewing?.tab.id ? { ...x, edited: true } : x)));
+      const r = redraw.current;
+      if (track === null) score.tracks.forEach((_, i) => r.parts.add(i));
+      else r.parts.add(track);
+      window.clearTimeout(r.timer);
+      r.timer = window.setTimeout(() => {
+        const { played, voices } = live.current;
+        if (!played) return;
+        r.parts.forEach((i) => voices[i] && api.tablibVoice(played.id, i, voices[i]).catch((e) => onError(errorText(e))));
+        r.parts.clear();
+      }, 700);
+    },
+    onError,
+  });
   const [useOn, setUseOn] = useKept<string>("useOn", "");
 
   const loadMine = () => api.tablibList().then(setMine, (e) => onError(errorText(e)));
@@ -410,8 +433,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     const t0 = barStarts[Math.max(0, Math.min(barStarts.length - 1, target))];
     if (t0 !== undefined) transport.seek(t0);
   };
-  const keys = useRef({ changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek });
-  keys.current = { changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek };
+  const keys = useRef({ changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel });
+  keys.current = { changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel };
 
   // while a tab is open: space plays, arrows step bars, Home goes back, , and . change speed
   useEffect(() => {
@@ -420,6 +443,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       const el = e.target as HTMLElement;
       if (e.metaKey || e.ctrlKey || e.altKey || el.closest("input, select, textarea, [role=dialog]")) return;
       const k = keys.current;
+      // while a place on the tab is picked, the other keys edit it
+      if (k.picking && e.code !== "Space") return;
       if (e.code === "Space") k.toggle();
       else if (e.key === "ArrowLeft") k.seekBar(-1);
       else if (e.key === "ArrowRight") k.seekBar(1);
@@ -504,10 +529,20 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                     {t("From {site}", { site: src.site })}
                   </button>
                 )}
+                {(ed.view?.edited ?? viewing.tab.edited ?? mine.find((m) => m.id === viewing.tab.id)?.edited) && <span className="tag">{t("Edited")}</span>}
               </p>
             </div>
           </div>
+          {!ed.on && (
+            <div className="head-actions">
+              <button onClick={ed.start} title={t("Change notes, durations and effects; the file itself is kept")}>
+                <PencilIcon />
+                {t("Edit")}
+              </button>
+            </div>
+          )}
         </header>
+        {ed.on && <TabEditBar ed={ed} title={viewing.tab.title} />}
         <Ribbon
           items={ribbon}
           duration={dur}
@@ -527,8 +562,12 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           onTrack={(i) => setViewing((v) => (v ? { ...v, track: i } : v))}
           position={played ? transport.position : -1}
           playing={transport.status.playing}
-          sel={null}
-          onSelect={(s) => seekBar(s.bar, s.tick)}
+          sel={ed.sel}
+          onSelect={(s) => {
+            // a drum part can't be edited yet: clicking it only moves the playhead
+            if (ed.on && s.track < viewing.score.tracks.length) ed.select(s);
+            if (!transport.status.playing || !ed.on) seekBar(s.bar, s.tick);
+          }}
           onPrint={() => api.printPage().catch((e) => onError(errorText(e)))}
           timeline={tl}
           colorOf={(i) => `var(--s-${i >= viewing.score.tracks.length ? "drums" : viewing.score.tracks[i]?.instrument === "bass" ? "bass" : "guitar"})`}
