@@ -10,3 +10,5 @@ publish = false
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+roxmltree = "0.21"
+zip = { version = "4", default-features = false, features = ["deflate"] }

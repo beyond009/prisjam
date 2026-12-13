@@ -32,9 +32,9 @@ passage, slow it down or change its pitch without leaving the app. Nothing is up
   values, bends, slides, hammer-ons, palm mutes and more), with undo. Hear it through a built-in
   plucked-string synth in place of the stem.
 - **Tabs from the web.** Search [gprotab.net](https://gprotab.net/) from inside the app and bring a
-  Guitar Pro 3–5 tab into the song: it is lined up with the recording and its parts matched to the
-  guitar and bass stems. The tabs are shared by that site's users for personal study; the app
-  shows where each one came from.
+  Guitar Pro tab (GP3–5, .gpx or .gp) into the song: it is lined up with the recording and its
+  parts matched to the guitar and bass stems. The tabs are shared by that site's users for personal
+  study; the app shows where each one came from.
 - **Sections.** Finds the parts of the song that repeat and labels them (Part A, Part B and so on).
   Click one to jump there, double-click to loop it; rename, add and move them as you like.
 - **Practice.** A-B loops, speed and pitch, a count-in, and keyboard shortcuts. A MIDI foot pedal or
@@ -110,7 +110,7 @@ NOTICE.
 | `crates/infer` | ONNX Runtime sessions with explicit device choice (CPU / CoreML GPU / Neural Engine / DirectML) |
 | `crates/separate` | HTDemucs and Mel-Band RoFormer separation: Rust STFT/iSTFT and chunking around an ONNX core |
 | `crates/analyze` | Beats and downbeats (Beat This!, Rust log-mel and peak picking), tempo, meter, key, chords, sections |
-| `crates/score` | The score (tablature with rhythm): Guitar Pro 3–5 reading and GP5 writing, edits, plucked-string synth, alignment to a recording |
+| `crates/score` | The score (tablature with rhythm): Guitar Pro reading (GP3–5, .gpx, .gp) and GP5 writing, edits, plucked-string synth, alignment to a recording |
 | `crates/playback` | Native multi-stem player (cpal): gain, mute and solo per stem, tempo and pitch, loops, count-in |
 | `crates/cli` | `prisjam` developer CLI: `separate`, `decode`, `analyze`, `play-check` |
 | `app/` | Desktop app: Tauri v2 shell (`app/src-tauri`) and React UI (`app/src`) |

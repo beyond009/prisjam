@@ -9,11 +9,21 @@
 pub mod align;
 pub mod edit;
 pub mod gp;
+pub mod gpif;
 pub mod synth;
 
 use serde::{Deserialize, Serialize};
 
 /// Ticks per quarter note (as Guitar Pro and MIDI files usually count).
+/// Reads any Guitar Pro file we know: GP3, GP4, GP5 (`gp`), GP6 .gpx and GP7-8 .gp (`gpif`).
+pub fn read(bytes: &[u8]) -> anyhow::Result<(Score, gp::Skipped)> {
+    if gpif::is_gpif(bytes) {
+        gpif::read(bytes)
+    } else {
+        gp::read(bytes)
+    }
+}
+
 pub const QUARTER: u32 = 960;
 pub const WHOLE: u32 = 4 * QUARTER;
 

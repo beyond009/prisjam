@@ -52,7 +52,11 @@ fn main() -> Result<()> {
     match cmd.as_str() {
         "score" => {
             let input = PathBuf::from(pos.first().context("score IN.gp5")?);
-            let (mut score, skipped) = score::gp::read(&std::fs::read(&input)?)?;
+            let bytes = std::fs::read(&input)?;
+            if let Some(out) = opts.get("xml") {
+                std::fs::write(out, score::gpif::xml(&bytes)?)?;
+            }
+            let (mut score, skipped) = score::read(&bytes)?;
             // --align BEATS.json NOTES.json: laid onto a recording, from its beats ({"beats": [..]})
             // and transcribed notes ([{"start", "end", "pitch"}]); --bars OUT.json writes the bar starts
             if let Some(b) = opts.get("align") {

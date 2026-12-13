@@ -5,7 +5,7 @@
 //! The site has no API: its search and tab pages are read as HTML, which is small and regular.
 
 use crate::{err, tab_settings, tabs, AppState, CmdResult};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::time::Duration;
 
 pub const SITE: &str = "gprotab.net";
@@ -290,13 +290,7 @@ pub async fn tabsite_import(app: tauri::AppHandle, id: String, hit: HitIn) -> Cm
         let dir = state.library.song_dir(&id)?.join("tabs");
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(&name), &bytes)?;
-        let (mut score, _) = match score::gp::read(&bytes) {
-            Ok(s) => s,
-            Err(_) if bytes.starts_with(b"PK") || bytes.starts_with(b"BCFZ") || bytes.starts_with(b"BCFS") => {
-                bail!("this tab is in the newer Guitar Pro 6–8 format, which can't be read yet; try another")
-            }
-            Err(e) => return Err(e),
-        };
+        let (mut score, _) = score::read(&bytes).with_context(|| format!("{name} can't be read; try another tab"))?;
         ensure!(!score.tracks.is_empty(), "this tab has no guitar or bass parts");
         score.source = Some(score::Source {
             site: SITE.into(),
@@ -436,8 +430,8 @@ mod tests {
         assert!(!d.file_type.is_empty(), "{d:?}");
         let (bytes, name) = download(&hits[0].path).unwrap();
         assert!(name.contains('.'), "{name}");
-        if d.file_type.starts_with("gp") && d.file_type.len() == 3 {
-            score::gp::read(&bytes).unwrap();
+        if d.file_type.starts_with("gp") {
+            score::read(&bytes).unwrap();
         }
     }
 }

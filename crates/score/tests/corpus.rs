@@ -1,4 +1,4 @@
-//! Reads every Guitar Pro 3-5 file under $PRISJAM_GP_DIR (default data/rock/tabs, not in git) and
+//! Reads every Guitar Pro file (GP3-5, .gpx, .gp) under $PRISJAM_GP_DIR (default data/rock/tabs, not in git) and
 //! writes it back as GP5: each must read, and the GP5 copy must read back to the same score.
 
 #[test]
@@ -13,11 +13,11 @@ fn corpus() {
     let mut summary = String::new();
     for p in paths {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if !["gp3", "gp4", "gp5"].contains(&ext.as_str()) {
+        if !["gp3", "gp4", "gp5", "gpx", "gp"].contains(&ext.as_str()) {
             continue;
         }
         let bytes = std::fs::read(&p).unwrap();
-        match score::gp::read(&bytes) {
+        match score::read(&bytes) {
             Ok((s, skipped)) => {
                 let notes: usize =
                     s.tracks.iter().flat_map(|t| &t.bars).flat_map(|b| &b.beats).map(|b| b.notes.len()).sum();
@@ -36,7 +36,19 @@ fn corpus() {
                     );
                 }
                 let (back, _) = score::gp::read(&score::gp::write(&s)).unwrap();
-                let same = back.bars == s.bars && back.tracks.len() == s.tracks.len();
+                // GP5 keeps text in Latin-1: a section named in another script comes back renamed
+                let foreign =
+                    |b: &score::MasterBar| b.section.as_ref().is_some_and(|n| n.chars().any(|c| c as u32 > 0xff));
+                let same = back.bars.len() == s.bars.len()
+                    && s.bars.iter().zip(&back.bars).all(|(a, b)| {
+                        if foreign(a) {
+                            score::MasterBar { section: None, ..a.clone() }
+                                == score::MasterBar { section: None, ..b.clone() }
+                        } else {
+                            a == b
+                        }
+                    })
+                    && back.tracks.len() == s.tracks.len();
                 println!(
                     "ok   {:<60} bars {:4} tracks {} notes {:5} {:?}{}",
                     p.file_name().unwrap().to_string_lossy(),

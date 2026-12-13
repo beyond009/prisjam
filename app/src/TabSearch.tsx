@@ -7,8 +7,8 @@ import { t } from "./i18n";
 import { CloseIcon, Sheet } from "./ui";
 
 const SITE_URL = "https://gprotab.net/";
-/** Guitar Pro 3–5 can be read; .gpx and .gp (6–8) not yet. */
-const readable = (type: string) => /^gp[345]$/.test(type);
+/** Guitar Pro files of every version: GP3–5, .gpx (6), .gp (7–8). */
+const readable = (type: string) => /^gp[345x]?$/.test(type);
 
 type Props = {
   id: string;
@@ -171,7 +171,7 @@ export function TabSearch({ id, title, canImport, onImported, onClose }: Props) 
                   {t("Open its page")}
                 </button>
               </div>
-              {unreadable && <p className="hint bad">{t("This one is a newer Guitar Pro file (6–8), which can't be read yet. Pick a GP3, GP4 or GP5.")}</p>}
+              {unreadable && <p className="hint bad">{t("This one isn't a Guitar Pro file, so it can't be read. Pick another.")}</p>}
               {!canImport && <p className="hint">{t("Show the notes of a guitar or bass stem first: they're needed to line the tab up with the recording.")}</p>}
             </div>
           )}

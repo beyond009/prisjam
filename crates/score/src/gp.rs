@@ -335,7 +335,7 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
 }
 
 /// Tied notes carry the fret of the note they continue.
-fn fill_ties(track: &mut Track) {
+pub(crate) fn fill_ties(track: &mut Track) {
     let mut last = [0u8; 8];
     for bar in &mut track.bars {
         for beat in &mut bar.beats {

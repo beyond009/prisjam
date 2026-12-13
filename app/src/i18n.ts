@@ -547,7 +547,7 @@ const ZH: Record<string, string> = {
   "Looking it up…": "正在查看…",
   "{n} downloads": "下载 {n} 次",
   "Open its page": "打开网页",
-  "This one is a newer Guitar Pro file (6–8), which can't be read yet. Pick a GP3, GP4 or GP5.": "这是新版 Guitar Pro（6–8）文件，暂时读不了。请选 GP3、GP4 或 GP5。",
+  "This one isn't a Guitar Pro file, so it can't be read. Pick another.": "这份不是 Guitar Pro 文件，读不了，请换一份。",
   "Show the notes of a guitar or bass stem first: they're needed to line the tab up with the recording.": "请先在吉他或贝斯车道显示音符：要靠它们把谱子和录音对齐。",
   "Tabs are shared by the users of": "谱子由",
   "for personal study. The source stays with the tab.": "的用户分享，仅供个人学习。导入后会一直标明来源。",
