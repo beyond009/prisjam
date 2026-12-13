@@ -872,6 +872,7 @@ const ZH: Record<string, string> = {
   "Nothing has been copied to paste.": "还没有复制任何内容，没法粘贴。",
   "Nothing to undo.": "没有可以撤销的操作。",
   "Nothing to redo.": "没有可以重做的操作。",
+  "The stem splitter isn't downloaded yet": "分轨模型还没有下载",
   "A bend needs at least two points.": "推弦曲线至少要有两个点。",
   "Only a plain note value (no dot, not already a tuplet) can be split into a tuplet.": "只有普通时值（不带附点、本身也不是连音）才能分成连音。",
   "A tuplet has 3, 5, 6, 7, 9 to 13 notes.": "连音可以是 3、5、6、7、9 到 13 个音。",
