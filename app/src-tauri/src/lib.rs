@@ -440,7 +440,7 @@ fn note_settings(stem: &str) -> Option<(analyze::NoteParams, Line)> {
         // 7-string low B to the 24th fret of the high E, with a little room
         "guitar" | "guitar-lead" | "guitar-rhythm" => Some((analyze::NoteParams::guitar(), Line::Guitar)),
         // 5-string low B to the 24th fret of the G string
-        "bass" => Some((analyze::NoteParams::range(23, 67), Line::Mono)),
+        "bass" => Some((analyze::NoteParams::bass(), Line::Mono)),
         "piano" => Some((analyze::NoteParams::default(), Line::Free)),
         _ => None,
     }
@@ -558,11 +558,16 @@ fn song_grid(state: &AppState, id: &str, notes: &library::SongNotes) -> Result<a
     Ok(analyze::Grid::new(&a.beats, &a.downbeats, a.beats_per_bar, until))
 }
 
-/// A stem's saved notes as tablature on the song's beat grid.
-fn stem_tab(stem: &str, notes: &library::SongNotes, grid: &analyze::Grid) -> Result<analyze::Tab> {
+/// A stem's saved notes as tablature on the song's beat grid, in the song's tuning.
+fn stem_tab(
+    stem: &str,
+    notes: &library::SongNotes,
+    grid: &analyze::Grid,
+    tuned: analyze::Tuned,
+) -> Result<analyze::Tab> {
     let (instrument, _, _) = tab_settings(stem).with_context(|| format!("no tablature for the {stem} stem"))?;
     let notes = &notes.stems.get(stem).with_context(|| format!("no notes for the {stem} stem yet"))?.notes;
-    let tuning = analyze::Tuning::choose(notes, instrument);
+    let tuning = analyze::Tuning::for_stem(notes, instrument, tuned);
     Ok(analyze::Tab::new(notes, grid, instrument, tuning))
 }
 
@@ -570,6 +575,24 @@ fn stem_tab(stem: &str, notes: &library::SongNotes, grid: &analyze::Grid) -> Res
 #[tauri::command]
 fn print_page(window: tauri::WebviewWindow) -> CmdResult<()> {
     window.print().map_err(|e| e.to_string())
+}
+
+/// The song's tuning: the user's choice, else found from the notes.
+fn song_tuning(state: &AppState, id: &str, notes: &library::SongNotes) -> Result<analyze::Tuned> {
+    Ok(state.library.tuning(id)?.unwrap_or_else(|| detected_tuning(notes)))
+}
+
+/// How the band tuned, from the notes of all the guitar stems and the bass stem.
+fn detected_tuning(notes: &library::SongNotes) -> analyze::Tuned {
+    let of = |kind: analyze::Instrument| -> Vec<analyze::Note> {
+        notes
+            .stems
+            .iter()
+            .filter(|(stem, _)| tab_settings(stem).is_some_and(|(i, _, _)| i == kind))
+            .flat_map(|(_, s)| s.notes.iter().cloned())
+            .collect()
+    };
+    analyze::Tuned::detect(&of(analyze::Instrument::Guitar), &of(analyze::Instrument::Bass))
 }
 
 /// A name placed at a time in the song (a section, a chord), as the UI shows it.
@@ -601,6 +624,31 @@ fn notes_export_gp5(
         Ok(())
     };
     run().map_err(err)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SongTuning {
+    /// Found from the notes (standard before there are any).
+    detected: analyze::Tuned,
+    /// The user's choice, if any: it wins.
+    chosen: Option<analyze::Tuned>,
+}
+
+/// The song's tuning as found and as chosen.
+#[tauri::command]
+fn tuning_get(state: State<'_, AppState>, id: String) -> CmdResult<SongTuning> {
+    let run = || -> Result<SongTuning> {
+        let detected = state.library.notes(&id)?.map(|n| detected_tuning(&n)).unwrap_or_default();
+        Ok(SongTuning { detected, chosen: state.library.tuning(&id)? })
+    };
+    run().map_err(err)
+}
+
+/// Sets the song's tuning for its tablature (`None`: as found).
+#[tauri::command]
+fn tuning_set(state: State<'_, AppState>, id: String, tuning: Option<analyze::Tuned>) -> CmdResult<()> {
+    state.library.save_tuning(&id, tuning).map_err(err)
 }
 
 /// The saved analysis, if there is a current one.
@@ -1072,6 +1120,8 @@ pub fn run() {
             player_count_in,
             prefs_get,
             prefs_set,
+            tuning_get,
+            tuning_set,
             system_locales,
         ])
         .run(tauri::generate_context!())

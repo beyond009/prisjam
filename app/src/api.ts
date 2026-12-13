@@ -22,6 +22,11 @@ export type SongNotes = { model: string; stems: Record<string, { stamp: string; 
 /** A name at a time in the song: a section or a chord. */
 export type Mark = { t: number; name: string };
 
+/** How the band tuned: semitones down from standard, the lowest string a whole step lower still. */
+export type Tuned = { down: number; drop: boolean };
+/** The song's tuning as found from its notes, and as the user chose it (that wins). */
+export type SongTuning = { detected: Tuned; chosen: Tuned | null };
+
 /** peaks: per stem, `peakRate` values per second of audio, 0..255 on one scale across stems. */
 /** Where models are downloaded from (Settings → Models). */
 export type ModelSource = { kind: "auto" | "huggingface" | "mirror" } | { kind: "custom"; url: string };
@@ -184,6 +189,9 @@ export const api = {
   tablibUse: (id: string, song: string) => invoke<TabImported>("tablib_use", { id, song }),
   tabsiteOpen: (url: string) => invoke<void>("tabsite_open", { url }),
   scoreHear: (id: string, stems: string[]) => invoke<{ stem: string; index: number }[]>("score_hear", { id, stems }),
+  tuningGet: (id: string) => invoke<SongTuning>("tuning_get", { id }),
+  /** `null`: as found. */
+  tuningSet: (id: string, tuning: Tuned | null) => invoke<void>("tuning_set", { id, tuning }),
   /** Guitar and bass stems as tablature, guitars first; sections and chords as shown. */
   exportGp5: (id: string, stems: string[], path: string, sections: Mark[], chords: Mark[]) =>
     invoke<void>("notes_export_gp5", { id, stems, path, sections, chords }),

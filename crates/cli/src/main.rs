@@ -7,7 +7,7 @@
 //!   prisjam roformer INPUT OUT_DIR --model M.onnx [--device ...]  (any exported RoFormer)
 //!   prisjam chords INPUT|DIR [OUT.lab|OUT_DIR] [--model models/chords_lvc.onnx] [--device cpu|gpu]
 //!   prisjam notes INPUT|DIR OUT.json|OUT_DIR [--model models/basic_pitch.onnx] [--device cpu|gpu]
-//!                             [--as guitar [--no-restrike 1] [--no-power 1]] [--onset T] [--frame T] [--min-ms MS]
+//!                             [--as guitar [--no-restrike 1] [--no-power 1] | --as bass] [--onset T] [--frame T] [--min-ms MS]
 //!                             [--tolerance N] [--post 1]
 //!                                      (notes with Basic Pitch, as JSON plus a .mid beside it; --as guitar:
 //!                                      the guitar's range, notes picked again split, power chords completed,
@@ -19,6 +19,7 @@
 //!                                      (tablature as a Guitar Pro 5 file: beats from MIX or INPUT, notes
 //!                                      from NOTES.json as `notes` writes it, else transcribed; a track
 //!                                      per input; chord names from a .lab as `chords` writes it)
+//!   prisjam tuning GUITAR_NOTES.json [BASS_NOTES.json]   (the band's tuning, from `notes` output)
 //!   prisjam tab-eval DIR [--cost fret=0.05,shift=0.3,...]  (strings against GuitarSet, from guitarset_tabs.py)
 //!   prisjam analyze INPUT [--model models/beat_this.onnx] [--device cpu|gpu] [--drums DRUMS_STEM] [--dump DIR]
 //!                                      (beats, tempo, meter, key; with --drums the key is read from
@@ -273,6 +274,7 @@ fn main() -> Result<()> {
                 }
                 let mut params = match opts.get("as").map(String::as_str) {
                     Some("guitar") => analyze::NoteParams::guitar(),
+                    Some("bass") => analyze::NoteParams::bass(),
                     _ => analyze::NoteParams::default(),
                 };
                 // for sweeps: --onset, --frame (thresholds), --min-ms, --tolerance (frames)
@@ -298,6 +300,8 @@ fn main() -> Result<()> {
                     if !opts.contains_key("no-power") {
                         notes = analyze::notes::power_chords(notes, &mono, sr);
                     }
+                } else if opts.get("as").is_some_and(|a| a == "bass") {
+                    notes = analyze::notes::monophonic(notes, 0.05);
                 }
                 work_s += t.elapsed().as_secs_f64();
                 audio_s += mono.len() as f64 / sr as f64;
@@ -364,7 +368,7 @@ fn main() -> Result<()> {
                                 tr.guitar(&mono, &analyze::NoteParams::guitar())?
                             }
                             analyze::Instrument::Bass => analyze::notes::monophonic(
-                                tr.transcribe(&mono, &analyze::NoteParams::range(23, 67))?,
+                                tr.transcribe(&mono, &analyze::NoteParams::bass())?,
                                 0.05,
                             ),
                         }
@@ -375,10 +379,16 @@ fn main() -> Result<()> {
             let until = all.iter().flat_map(|p| p.2.iter().map(|n| n.end)).fold(0.0, f64::max);
             let grid = analyze::Grid::new(&beats, &downbeats, per_bar, until);
             let rhythm = rhythm_cost(&opts)?;
+            // one tuning for the band, from the guitars' and the bass's notes together
+            let of = |kind: analyze::Instrument| -> Vec<analyze::Note> {
+                all.iter().filter(|p| p.1 == kind).flat_map(|p| p.2.iter().cloned()).collect()
+            };
+            let tuned = analyze::Tuned::detect(&of(analyze::Instrument::Guitar), &of(analyze::Instrument::Bass));
+            eprintln!("tuning: {}", tuned.name());
             let tabs: Vec<analyze::Tab> = all
                 .iter()
                 .map(|(_, instrument, notes)| {
-                    let tuning = analyze::Tuning::choose(notes, *instrument);
+                    let tuning = analyze::Tuning::for_stem(notes, *instrument, tuned);
                     analyze::Tab::with_costs(notes, &grid, *instrument, tuning, &Default::default(), &rhythm)
                 })
                 .collect();
@@ -617,6 +627,18 @@ fn main() -> Result<()> {
                     100.0 * t[10] as f64 / t[8].max(1) as f64,
                 );
             }
+        }
+        "tuning" => {
+            // the band's tuning from transcribed notes (`notes` JSON), as the app finds it
+            let read = |p: Option<&String>| -> Result<Vec<analyze::Note>> {
+                match p {
+                    Some(p) => Ok(serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {p}"))?)?),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let guitar = read(Some(pos.first().context("tuning GUITAR_NOTES.json [BASS_NOTES.json]")?))?;
+            let tuned = analyze::Tuned::detect(&guitar, &read(pos.get(1))?);
+            println!("{}", tuned.name());
         }
         "tab-eval" => {
             // DIR of takes from guitarset_tabs.py: how often each note gets the string it was played on

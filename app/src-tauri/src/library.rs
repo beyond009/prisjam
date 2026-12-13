@@ -140,6 +140,25 @@ impl Library {
         write_json(&dir.join("chords.json"), c)
     }
 
+    /// The tuning the user chose for the song, if any (otherwise it is found from the notes).
+    pub fn tuning(&self, id: &str) -> Result<Option<analyze::Tuned>> {
+        let p = self.dir(id)?.join("tuning.json");
+        Ok(std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    /// `None` goes back to finding it.
+    pub fn save_tuning(&self, id: &str, t: Option<analyze::Tuned>) -> Result<()> {
+        let dir = self.dir(id)?;
+        anyhow::ensure!(dir.exists(), "track {id} not found");
+        match t {
+            Some(t) => write_json(&dir.join("tuning.json"), &t),
+            None => match std::fs::remove_file(dir.join("tuning.json")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            },
+        }
+    }
+
     /// The saved notes, if any (whatever their model or stems: the caller checks).
     pub fn notes(&self, id: &str) -> Result<Option<SongNotes>> {
         let p = self.dir(id)?.join("notes.json");

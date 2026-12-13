@@ -3,7 +3,7 @@
 //! `<library>/<id>/score.json`. Edits go through `score::edit` with undo and redo; each track can
 //! be heard through the plucked-string synth as an extra stem of the player ("tab:<stem>").
 
-use crate::{err, song_grid, stem_tab, tab_settings, with_player, AppState, CmdResult, Mark};
+use crate::{err, song_grid, song_tuning, stem_tab, tab_settings, with_player, AppState, CmdResult, Mark};
 use anyhow::{Context, Result};
 use score::edit::{Cursor, Edit, History};
 use score::Score;
@@ -68,15 +68,17 @@ fn save(state: &AppState, id: &str, score: &Score) -> Result<()> {
     Ok(())
 }
 
-/// The score made from the song's notes: a track per guitar or bass stem with notes, guitars first.
+/// The score made from the song's notes, in its tuning: a track per guitar or bass stem with
+/// notes, guitars first.
 fn generate(state: &AppState, id: &str, sections: Vec<Mark>, chords: Vec<Mark>) -> Result<Score> {
     let notes = state.library.notes(id)?.context("no notes yet")?;
     let grid = song_grid(state, id, &notes)?;
     let mut stems: Vec<&String> = notes.stems.keys().filter(|s| tab_settings(s).is_some()).collect();
     anyhow::ensure!(!stems.is_empty(), "no guitar or bass notes yet");
     stems.sort_by_key(|s| (*s == "bass", (*s).clone()));
+    let tuned = song_tuning(state, id, &notes)?;
     let tabs: Vec<(&String, analyze::Tab)> =
-        stems.into_iter().map(|s| Ok((s, stem_tab(s, &notes, &grid)?))).collect::<Result<_>>()?;
+        stems.into_iter().map(|s| Ok((s, stem_tab(s, &notes, &grid, tuned)?))).collect::<Result<_>>()?;
     let title = state.library.get(id).map(|t| t.title).unwrap_or_default();
     let song = analyze::gp5::Song {
         title: &title,

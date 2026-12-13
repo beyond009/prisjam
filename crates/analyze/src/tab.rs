@@ -22,31 +22,40 @@ pub struct Tuning {
 
 impl Tuning {
     pub fn guitar() -> Tuning {
-        Tuning { name: "Standard", strings: vec![64, 59, 55, 50, 45, 40], frets: 22 }
-    }
-    pub fn drop_d() -> Tuning {
-        Tuning { name: "Drop D", strings: vec![64, 59, 55, 50, 45, 38], frets: 22 }
+        Tuning::tuned(Instrument::Guitar, Tuned::STANDARD)
     }
     pub fn bass() -> Tuning {
-        Tuning { name: "Standard", strings: vec![43, 38, 33, 28], frets: 22 }
-    }
-    pub fn bass5() -> Tuning {
-        Tuning { name: "Five-string", strings: vec![43, 38, 33, 28, 23], frets: 22 }
+        Tuning::tuned(Instrument::Bass, Tuned::STANDARD)
     }
 
-    /// The usual tuning, or drop D (a five-string bass) when enough notes need the lower string.
-    pub fn choose(notes: &[Note], instrument: Instrument) -> Tuning {
-        let (plain, low) = match instrument {
+    /// Standard tuning (guitar EADGBE, bass EADG) moved as the band tuned.
+    pub fn tuned(instrument: Instrument, t: Tuned) -> Tuning {
+        let mut strings = match instrument {
             // drums have no tuning; never asked for
-            Instrument::Guitar | Instrument::Drums => (Tuning::guitar(), Tuning::drop_d()),
-            Instrument::Bass => (Tuning::bass(), Tuning::bass5()),
+            Instrument::Guitar | Instrument::Drums => vec![64, 59, 55, 50, 45, 40],
+            Instrument::Bass => vec![43, 38, 33, 28],
         };
-        let need = notes.iter().filter(|n| n.pitch < plain.lowest() && n.pitch >= low.lowest()).count();
-        if need >= 4 && need * 100 >= notes.len() {
-            low
-        } else {
-            plain
+        for s in &mut strings {
+            *s -= t.down;
         }
+        if t.drop {
+            *strings.last_mut().unwrap() -= 2;
+        }
+        Tuning { name: t.name(), strings, frets: 22 }
+    }
+
+    /// A stem's tuning in the song's tuning `t`: a bass gets a low B string (moved likewise) when
+    /// enough of its notes are below its lowest string.
+    pub fn for_stem(notes: &[Note], instrument: Instrument, t: Tuned) -> Tuning {
+        let mut tuning = Tuning::tuned(instrument, t);
+        if instrument == Instrument::Bass {
+            let low = tuning.lowest() - 5;
+            let need = notes.iter().filter(|n| n.pitch < tuning.lowest() && n.pitch >= low).count();
+            if need >= 4 && need * 100 >= notes.len() {
+                tuning.strings.push(low);
+            }
+        }
+        tuning
     }
 
     pub fn lowest(&self) -> u8 {
@@ -65,6 +74,72 @@ impl Tuning {
             p -= 12;
         }
         p
+    }
+}
+
+/// How a band tuned: semitones down from standard, and the lowest string a whole step lower still
+/// (drop tunings). Guitars and bass are taken to be tuned alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tuned {
+    pub down: u8,
+    pub drop: bool,
+}
+
+impl Tuned {
+    pub const STANDARD: Tuned = Tuned { down: 0, drop: false };
+
+    pub fn name(self) -> &'static str {
+        match (self.down, self.drop) {
+            (0, false) => "Standard",
+            (1, false) => "Eb Standard",
+            (2, false) => "D Standard",
+            (3, false) => "C# Standard",
+            (4, false) => "C Standard",
+            (0, true) => "Drop D",
+            (1, true) => "Drop C#",
+            (2, true) => "Drop C",
+            (3, true) => "Drop B",
+            _ => "Custom",
+        }
+    }
+
+    /// The tuning a song was played in, from the notes of its guitars and of its bass (either may
+    /// be empty). Notes below standard tuning's low strings are the evidence:
+    ///  - the bass's lowest common note under its low E (28), E-flat (27) giving Eb Standard and
+    ///    D (26) down to B (23) the drop tunings, unless the guitars' own lowest common note is
+    ///    well above the string that would make (a five-string bass in standard tuning); without
+    ///    low guitar notes at all, only E-flat and D count;
+    ///  - otherwise a guitar note under its low E (40) that is common (1% of the notes) and more
+    ///    common than the E itself (the bass bleeding into the guitar stem gives a few).
+    ///
+    /// On 21 recordings with published tabs (tools/score-eval tuning set: 10 standard, 6 Eb,
+    /// 3 Drop D, 2 D Standard, 1 Drop C#) the lowest string came out right for 19 and no standard
+    /// song moved. D Standard and Drop D have the same low string and the notes can't tell them
+    /// apart; Drop D, the commoner, is given.
+    pub fn detect(guitar: &[Note], bass: &[Note]) -> Tuned {
+        fn lowest_common(notes: &[Note], lo: u8, hi: u8, share: f64) -> Option<u8> {
+            (lo..=hi).find(|&p| {
+                let n = notes.iter().filter(|x| x.pitch == p).count();
+                n >= 3 && n as f64 >= share * notes.len() as f64
+            })
+        }
+        let share =
+            |notes: &[Note], p: u8| notes.iter().filter(|x| x.pitch == p).count() as f64 / notes.len().max(1) as f64;
+        let from_low = |low: u8| match low {
+            39 => Tuned { down: 1, drop: false },
+            l => Tuned { down: 38 - l, drop: true },
+        };
+        let gl = lowest_common(guitar, 35, 40, 0.004);
+        if let Some(bl) = lowest_common(bass, 23, 27, 0.005) {
+            if gl.map_or(bl >= 26, |g| g <= bl + 13) {
+                return from_low(bl + 12);
+            }
+        }
+        match gl {
+            Some(g) if g < 40 && share(guitar, g) >= 0.01 && share(guitar, g) > share(guitar, 40) => from_low(g),
+            _ => Tuned::STANDARD,
+        }
     }
 }
 
@@ -798,10 +873,30 @@ mod tests {
     }
 
     #[test]
-    fn drop_d_when_needed() {
-        let notes: Vec<Note> = (0..10).map(|i| note(i as f64, i as f64 + 0.5, 38)).collect();
-        assert_eq!(Tuning::choose(&notes, Instrument::Guitar).name, "Drop D");
-        assert_eq!(Tuning::choose(&notes[..2], Instrument::Guitar).name, "Standard");
+    fn tuning_from_the_lowest_notes() {
+        // `count` notes at each pitch
+        let notes = |spec: &[(u8, usize)]| -> Vec<Note> {
+            spec.iter().flat_map(|&(p, count)| (0..count).map(move |i| note(i as f64, i as f64 + 0.5, p))).collect()
+        };
+        let riff = notes(&[(45, 300), (52, 300), (57, 200)]);
+        let with = |extra: &[(u8, usize)]| [riff.clone(), notes(extra)].concat();
+        let detect = |g: &[Note], b: &[Note]| Tuned::detect(g, b).name();
+
+        assert_eq!(detect(&with(&[(40, 50)]), &notes(&[(28, 40), (33, 60)])), "Standard");
+        // the bass under its low E: half a step down; D, and the guitar there too: drop D
+        assert_eq!(detect(&with(&[(39, 20)]), &notes(&[(27, 10), (32, 90)])), "Eb Standard");
+        assert_eq!(detect(&with(&[(38, 30)]), &notes(&[(26, 20), (33, 80)])), "Drop D");
+        // a five-string bass under a guitar in standard tuning
+        assert_eq!(detect(&with(&[(40, 50)]), &notes(&[(23, 20), (28, 80)])), "Standard");
+        // no bass: a guitar note under E that is common and more common than E; a few are bleed
+        assert_eq!(detect(&with(&[(39, 20)]), &[]), "Eb Standard");
+        assert_eq!(detect(&with(&[(38, 20), (40, 60)]), &[]), "Standard");
+        assert_eq!(detect(&with(&[(39, 5)]), &[]), "Standard");
+
+        let t = Tuning::tuned(Instrument::Guitar, Tuned { down: 1, drop: true });
+        assert_eq!((t.name, t.strings), ("Drop C#", vec![63, 58, 54, 49, 44, 37]));
+        let low: Vec<Note> = notes(&[(26, 10), (33, 90)]);
+        assert_eq!(Tuning::for_stem(&low, Instrument::Bass, Tuned::STANDARD).strings, [43, 38, 33, 28, 23]);
         assert_eq!(Tuning::guitar().fold(30), 42);
     }
 }

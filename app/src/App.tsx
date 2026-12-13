@@ -339,13 +339,15 @@ export default function App() {
     [notesShown, tabShown],
   );
 
+  // bumped when the song's tuning is changed: a score made from the notes is made again
+  const [tuningRev, setTuningRev] = useState(0);
   // The score: tablature of the guitar and bass stems, edited in their lanes and heard by synth.
   const scoreUi = useScore({
     id: ready ? (loaded?.trackId ?? null) : null,
     loaded,
     stems: loaded?.stems ?? [],
     controls,
-    basis: [songNotes?.n, songAnalysis],
+    basis: [songNotes?.n, songAnalysis, tuningRev],
     shown: tabShown.filter((s) => notesShown.includes(s)),
     page,
     marks: () => gp5Marks(),
@@ -1359,6 +1361,7 @@ export default function App() {
             setShowSettings(true);
           }}
           onClose={() => setShowExport(false)}
+          onTuningChange={() => setTuningRev((r) => r + 1)}
           onDone={setToast}
           onError={setError}
         />

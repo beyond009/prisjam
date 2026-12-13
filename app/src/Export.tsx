@@ -1,8 +1,9 @@
-// "Export": stems or the mix as it plays (WAV or FLAC), tablature (Guitar Pro 5), or notes (MIDI).
-import { useState } from "react";
+// "Export": stems or the mix as it plays (WAV or FLAC), tablature (Guitar Pro 5) in the song's
+// tuning (as found, or as chosen here), or notes (MIDI).
+import { useEffect, useState } from "react";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { join } from "@tauri-apps/api/path";
-import { api, errorText, type Mark } from "./api";
+import { api, errorText, type Mark, type SongTuning, type Tuned } from "./api";
 import { stemInfo, type StemControl } from "./Lanes";
 import { hasTab } from "./Tab";
 import { t, useLang } from "./i18n";
@@ -41,10 +42,45 @@ type Props = {
   onClose: () => void;
   onDone: (message: string) => void;
   onError: (message: string) => void;
+  /** The song's tuning was changed here: tablature shown elsewhere is out of date. */
+  onTuningChange: () => void;
 };
 
-export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenModels, onClose, onDone, onError }: Props) {
+/** Tunings offered, most common first (names as `Tuned::name` in src-tauri, for people). */
+const TUNINGS: Tuned[] = [
+  { down: 0, drop: false },
+  { down: 1, drop: false },
+  { down: 2, drop: false },
+  { down: 0, drop: true },
+  { down: 1, drop: true },
+  { down: 2, drop: true },
+  { down: 3, drop: false },
+  { down: 3, drop: true },
+  { down: 4, drop: false },
+];
+const tuningKey = (x: Tuned) => `${x.down}${x.drop ? "d" : ""}`;
+export function tuningLabel(x: Tuned): string {
+  if (x.drop) return t("Drop {note}", { note: ["D", "C♯", "C", "B"][x.down] ?? "?" });
+  return [t("Standard (E)"), t("Half step down (E♭)"), t("Whole step down (D)"), t("C♯ Standard"), t("C Standard")][x.down] ?? "?";
+}
+
+export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenModels, onClose, onDone, onError, onTuningChange }: Props) {
   useLang();
+  const [tuning, setTuning] = useState<SongTuning | null>(null);
+  useEffect(() => {
+    api.tuningGet(id).then(setTuning, () => setTuning(null));
+  }, [id, notes.stems.length]);
+  const chooseTuning = async (key: string) => {
+    if (!tuning) return;
+    const chosen = TUNINGS.find((x) => tuningKey(x) === key) ?? null;
+    try {
+      await api.tuningSet(id, chosen);
+      setTuning({ ...tuning, chosen });
+      onTuningChange();
+    } catch (e) {
+      onError(errorText(e));
+    }
+  };
   const [what, setWhat] = useState<What>("stems");
   const [format, setFormatState] = useState<Format>(loadFormat);
   const [chosen, setChosen] = useState<Record<What, string[]>>(() => ({
@@ -198,6 +234,19 @@ export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenMo
             ))}
           </div>
           {what === "gp5" && <p className="note">{t("One Guitar Pro 5 file with a track per stem, the chord names and the sections.")}</p>}
+          {what === "gp5" && tuning && (
+            <div className="export-format">
+              <span>{t("Tuning")}</span>
+              <select value={tuning.chosen ? tuningKey(tuning.chosen) : "auto"} onChange={(e) => chooseTuning(e.target.value)}>
+                <option value="auto">{t("As found: {name}", { name: tuningLabel(tuning.detected) })}</option>
+                {TUNINGS.map((x) => (
+                  <option key={tuningKey(x)} value={tuningKey(x)}>
+                    {tuningLabel(x)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {what === "midi" && <p className="note">{t("A MIDI file per stem, at the song's tempo.")}</p>}
         </>
       )}

@@ -110,6 +110,11 @@ impl NoteParams {
     pub fn guitar() -> Self {
         Self { min_note_ms: 100.0, ..Self::range(35, 90) }
     }
+
+    /// A five-string bass's low B to the 24th fret of the G string (then `monophonic`).
+    pub fn bass() -> Self {
+        Self::range(23, 67)
+    }
 }
 
 /// One note at a time, for an instrument that mostly plays single notes (bass): of notes that

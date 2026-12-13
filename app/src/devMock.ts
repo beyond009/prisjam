@@ -60,6 +60,8 @@ export function installDevMock() {
     return { model: "chords_lvc", edited: false, spans: spans.filter((s) => s.end > s.start) };
   };
   const savedChords = new Map<string, unknown>([["a", chordsFor(214, 96)]]);
+  // the tuning chosen per song; the mock "finds" half a step down
+  const mockTuning = new Map<string, { down: number; drop: boolean }>();
   let playing = false;
   let position = 0;
   let current = tracks[0];
@@ -222,6 +224,12 @@ export function installDevMock() {
         return new Promise((ok) => setTimeout(() => ok(0), 700));
       case "notes_export_midi":
       case "notes_export_gp5":
+        return null;
+      case "tuning_get":
+        return { detected: { down: 1, drop: false }, chosen: mockTuning.get(a.id as string) ?? null };
+      case "tuning_set":
+        if (a.tuning) mockTuning.set(a.id as string, a.tuning as { down: number; drop: boolean });
+        else mockTuning.delete(a.id as string);
         return null;
       case "score_get":
       case "score_reset":
