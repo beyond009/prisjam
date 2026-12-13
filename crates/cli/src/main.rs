@@ -11,7 +11,7 @@
 //!                                      (notes with Basic Pitch, as JSON plus a .mid beside it; --as guitar:
 //!                                      the guitar's range, power chords completed, as the app does;
 //!                                      a folder in gives <name>.json + <name>.mid per file, as eval_notes.py reads)
-//!   prisjam tab INPUT OUT.gp5 [--as guitar|bass] [--beats MIX] [--notes NOTES.json]
+//!   prisjam tab INPUT OUT.gp5 [--as guitar|bass] [--beats MIX | --beats-json F] [--notes NOTES.json] [--json OUT]
 //!                             [--also PATH:guitar|bass,...] [--chords CHORDS.lab]
 //!                                      (tablature as a Guitar Pro 5 file: beats from MIX or INPUT, notes
 //!                                      from NOTES.json as `notes` writes it, else transcribed; a track
@@ -200,13 +200,28 @@ fn main() -> Result<()> {
                 "bass" => Ok(analyze::Instrument::Bass),
                 other => Err(anyhow::anyhow!("guitar or bass, not {other}")),
             };
-            let beat_model = PathBuf::from(opts.get("beat-model").map_or("models/beat_this.onnx", String::as_str));
             let device = infer::Device::Cpu;
-            let mut analyzer = analyze::Analyzer::open(&beat_model, device, None)?;
-            let beats_from = PathBuf::from(opts.get("beats").unwrap_or(&input.to_string_lossy().into_owned()));
-            let m = audio_io::decode(&beats_from)?;
-            let r = m.sample_rate;
-            let analysis = analyzer.analyze(&m.into_stereo()?, None, r)?;
+            // beats from --beats-json ({"beats", "downbeats", "perBar"}, e.g. a reference score's), or
+            // found in --beats (default INPUT)
+            let (beats, downbeats, per_bar): (Vec<f64>, Vec<f64>, Option<u32>) = match opts.get("beats-json") {
+                Some(p) => {
+                    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p)?)?;
+                    let list = |k: &str| -> Vec<f64> {
+                        v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default()
+                    };
+                    (list("beats"), list("downbeats"), v["perBar"].as_u64().map(|n| n as u32))
+                }
+                None => {
+                    let beat_model =
+                        PathBuf::from(opts.get("beat-model").map_or("models/beat_this.onnx", String::as_str));
+                    let mut analyzer = analyze::Analyzer::open(&beat_model, device, None)?;
+                    let beats_from = PathBuf::from(opts.get("beats").unwrap_or(&input.to_string_lossy().into_owned()));
+                    let m = audio_io::decode(&beats_from)?;
+                    let r = m.sample_rate;
+                    let a = analyzer.analyze(&m.into_stereo()?, None, r)?;
+                    (a.beats, a.downbeats, a.beats_per_bar)
+                }
+            };
 
             // (audio, instrument, notes file): INPUT, then each --also PATH:guitar|bass
             let mut parts = vec![(input.clone(), parse_as(opts.get("as").map_or("guitar", String::as_str))?, opts.get("notes").cloned())];
@@ -241,7 +256,7 @@ fn main() -> Result<()> {
                 all.push((path, instrument, notes));
             }
             let until = all.iter().flat_map(|p| p.2.iter().map(|n| n.end)).fold(0.0, f64::max);
-            let grid = analyze::Grid::new(&analysis.beats, &analysis.downbeats, analysis.beats_per_bar, until);
+            let grid = analyze::Grid::new(&beats, &downbeats, per_bar, until);
             let rhythm = rhythm_cost(&opts)?;
             let tabs: Vec<analyze::Tab> = all
                 .iter()
@@ -285,6 +300,34 @@ fn main() -> Result<()> {
                 chords,
             };
             analyze::gp5::write(&out, &song)?;
+            // --json OUT: the grid and every written note, with its time and place, for comparing scores
+            if let Some(dest) = opts.get("json") {
+                let tracks: Vec<serde_json::Value> = tabs
+                    .iter()
+                    .map(|tab| {
+                        let events: Vec<serde_json::Value> = tab
+                            .events
+                            .iter()
+                            .map(|e| {
+                                let pitches: Vec<u8> = e
+                                    .notes
+                                    .iter()
+                                    .map(|n| tab.tuning.strings[n.string as usize - 1] + n.fret)
+                                    .collect();
+                                serde_json::json!({
+                                    "tick": e.tick, "len": e.len, "time": grid.time(e.tick),
+                                    "end": grid.time(e.tick + e.len), "notes": e.notes, "pitches": pitches,
+                                })
+                            })
+                            .collect();
+                        serde_json::json!({ "tuning": tab.tuning, "subs": tab.subs, "events": events })
+                    })
+                    .collect();
+                let v = serde_json::json!({
+                    "ticksPerBeat": analyze::tab::TICKS_PER_BEAT, "beats": grid.beats, "bars": grid.bars, "tracks": tracks,
+                });
+                std::fs::write(dest, serde_json::to_string(&v)?)?;
+            }
             for ((path, _, notes), tab) in all.iter().zip(&tabs) {
                 let triplets = tab.subs.iter().filter(|&&s| s == 3).count();
                 eprintln!(
