@@ -228,6 +228,14 @@ export const ExportIcon = () => (
   </svg>
 );
 
+export const SongsIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
+    <path d="M6 12.5V3.5l7-1.5v9" />
+    <circle cx="4.2" cy="12.5" r="1.8" />
+    <circle cx="11.2" cy="11" r="1.8" />
+  </svg>
+);
+
 export const TabsIcon = () => (
   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {...stroke}>
     <path d="M2.5 4h11M2.5 7h11M2.5 10h11M2.5 13h11" />

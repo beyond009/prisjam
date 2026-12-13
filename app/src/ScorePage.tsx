@@ -7,9 +7,9 @@ import { t } from "./i18n";
 import { barAt, barTicks, SIXTEENTH, tickAt, ticks, type Beat, type MasterBar, type Score, type ScoreNote, type ScoreTrack } from "./score";
 import type { Sel } from "./Tab";
 
-const S = 13; // between strings
-const BELOW = 34; // under the bottom string: the rhythm
-const GAP = 14; // between systems
+const S = 15; // between strings
+const BELOW = 36; // under the bottom string: the rhythm
+const GAP = 26; // between systems
 const MARGIN = 8;
 const CLEF = 24; // "TAB" at the start of a system
 const TIMESIG = 16;
@@ -22,7 +22,7 @@ const NAMES = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B�
 const stringName = (p: number) => NAMES[((p % 12) + 12) % 12];
 
 /** Natural width of a beat's slot: longer notes get more room, but not in proportion. */
-const slot = (tk: number) => 15 + 21 * Math.sqrt(tk / 960);
+const slot = (tk: number) => 18 + 24 * Math.sqrt(tk / 960);
 
 type BeatBox = { i: number; tick: number; ticks: number; x: number; w: number; b: Beat };
 type BarBox = { m: number; x: number; w: number; lead: number; timeSig: boolean; beats: BeatBox[] };
@@ -83,7 +83,7 @@ function layout(score: Score, tr: ScoreTrack, width: number): Layout {
     const alt = bars.some((b) => !!score.bars[b.m].alternate);
     const pm = notes.some((x) => x.palmMute);
     const ring = notes.some((x) => x.letRing);
-    const top = 20 + (names ? 13 : 0) + (chords ? 13 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0);
+    const top = 22 + (names ? 24 : 0) + (chords ? 15 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0);
     const h = top + staff + BELOW + GAP;
     systems.push({ y, top, h, bars, names, chords, alt, pm, ring });
     y += h;
@@ -158,26 +158,32 @@ type Props = {
   playing: boolean;
   sel: Sel | null;
   onSelect: (s: Sel) => void;
-  onClose: () => void;
-  /** The close button's words (back to the stems, by default). */
-  closeLabel?: string;
   onPrint: () => void;
+  /** Per track, the controls shown beside its name in the parts panel (mute, solo…). */
+  partControls?: (i: number) => React.ReactNode;
+  /** Per track, its colour (that of its stem). */
+  colorOf?: (i: number) => string;
+  /** Per track, a short line under its name. */
+  partNote?: (i: number) => string;
   /** When the score plays on its own (not over a recording): its bars as played, repeats
    * written out, with their beat times. */
   timeline?: { bar: number; times: number[] }[];
-  /** Controls put in the header (play, speed). */
-  extra?: React.ReactNode;
 };
 
-export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onClose, closeLabel, onPrint, timeline, extra }: Props) {
+export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, onPrint, timeline, partControls, colorOf, partNote }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
     const el = wrap.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    // the room inside the padding
+    const inner = () => {
+      const cs = getComputedStyle(el);
+      return el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    };
+    const ro = new ResizeObserver(() => setWidth(inner()));
     ro.observe(el);
-    setWidth(el.clientWidth);
+    setWidth(inner());
     return () => ro.disconnect();
   }, []);
   const ti = Math.min(Math.max(0, track), score.tracks.length - 1);
@@ -224,48 +230,171 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
     onSelect({ track: ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string });
   };
 
+  // the notes sounding now, and the rest of the bar, for the fretboard
+  const sounding = useMemo(() => {
+    if (!tr || m < 0 || !playBar) return null;
+    const tick = tickAt(playBar, position);
+    let now: ScoreNote[] = [];
+    let at = 0;
+    for (const b of tr.bars[m]?.beats ?? []) {
+      const len = ticks(b.dur);
+      if (tick >= at && tick < at + len) now = b.notes ?? [];
+      at += len;
+    }
+    const bar = (tr.bars[m]?.beats ?? []).flatMap((b) => b.notes ?? []);
+    return { now, bar };
+  }, [tr, m, playBar, position]);
+
   return (
-    <div className="score-page">
-      <header className="score-page-head">
-        <div className="score-page-tracks" role="tablist" aria-label={t("Tracks")}>
-          {score.tracks.map((x, i) => (
-            <button key={i} role="tab" aria-selected={i === ti} className={i === ti ? "on" : ""} onClick={() => onTrack(i)}>
-              {x.name || t("Track {n}", { n: i + 1 })}
-            </button>
-          ))}
-        </div>
-        <span className="score-page-tuning">
-          {tr && tr.strings.slice().reverse().map(stringName).join(" ")}
-          {tr?.capo ? ` · ${t("capo {n}", { n: tr.capo })}` : ""}
-        </span>
-        {extra}
-        <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
-          {t("Print…")}
-        </button>
-        <button className="quiet" onClick={onClose} title={closeLabel ?? t("Back to the stems (T)")}>
-          {closeLabel ?? t("Back to the stems")}
-        </button>
-      </header>
-      <div className="score-page-body" ref={wrap}>
-        <div className="score-page-print-title">
-          <h1>{score.title}</h1>
-          {score.artist && <p>{score.artist}</p>}
-          {tr && <p>{tr.name}</p>}
-          {score.source && <p className="source">{t("Tab from {site}: {artist} – {title}", { site: score.source.site, artist: score.source.artist, title: score.source.title })}</p>}
-        </div>
-        {lay && tr && (
-          <div className="score-page-sheet" style={{ height: lay.height }}>
-            {lay.systems.map((s, si) => {
-              return (
-                <svg key={si} className="score-system" width={width} height={s.h} viewBox={`0 ${s.y} ${width} ${s.h}`} onPointerDown={(e) => pick(e, si)}>
-                  <SystemView s={s} score={score} tr={tr} staff={lay.staff} width={width} first={si === 0} />
-                </svg>
-              );
-            })}
-            <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} width={width} />
+    <div className="score-view">
+      <div className="score-main">
+        <div className="score-page-body" ref={wrap}>
+          <div className="score-page-print-title">
+            <h1>{score.title}</h1>
+            {score.artist && <p>{score.artist}</p>}
+            {tr && <p>{tr.name}</p>}
+            {score.source && <p className="source">{t("Tab from {site}: {artist} – {title}", { site: score.source.site, artist: score.source.artist, title: score.source.title })}</p>}
           </div>
-        )}
+          {lay && tr && (
+            <div className="score-page-sheet" style={{ height: lay.height }}>
+              {lay.systems.map((s, si) => {
+                return (
+                  <svg
+                    key={si}
+                    className={`score-system${playing && sys >= 0 && si !== sys ? " later" : ""}`}
+                    width={width}
+                    height={s.h}
+                    viewBox={`0 ${s.y} ${width} ${s.h}`}
+                    onPointerDown={(e) => pick(e, si)}
+                  >
+                    <SystemView s={s} score={score} tr={tr} staff={lay.staff} width={width} first={si === 0} />
+                  </svg>
+                );
+              })}
+              <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} width={width} />
+            </div>
+          )}
+        </div>
+        <aside className="score-parts">
+          <h3>{t("Parts")}</h3>
+          <div className="score-part-list" role="tablist" aria-label={t("Tracks")}>
+            {score.tracks.map((x, i) => (
+              <div
+                key={i}
+                role="tab"
+                tabIndex={0}
+                aria-selected={i === ti}
+                className={`score-part${i === ti ? " on" : ""}`}
+                style={{ "--c": colorOf?.(i) ?? "var(--s-guitar)" } as React.CSSProperties}
+                onClick={() => onTrack(i)}
+                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onTrack(i)}
+              >
+                <i className="dot" />
+                <div className="score-part-name">
+                  <b>{x.name || t("Track {n}", { n: i + 1 })}</b>
+                  <small>{partNote?.(i) ?? x.strings.slice().reverse().map(stringName).join(" ")}</small>
+                </div>
+                {partControls && (
+                  <div className="score-part-ctl" onClick={(e) => e.stopPropagation()}>
+                    {partControls(i)}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="score-parts-foot">
+            {tr && (
+              <p className="score-tuning">
+                {t("Tuning")} <b>{tr.strings.slice().reverse().map(stringName).join(" ")}</b>
+                {tr.capo ? ` · ${t("capo {n}", { n: tr.capo })}` : ""}
+              </p>
+            )}
+            <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
+              {t("Print…")}
+            </button>
+          </div>
+        </aside>
       </div>
+      {tr && <Fretboard track={tr} now={sounding?.now ?? []} bar={sounding?.bar ?? []} color={colorOf?.(ti) ?? "var(--s-guitar)"} />}
+    </div>
+  );
+}
+
+/** A neck with the notes sounding now (filled) and the rest of the bar (rings). */
+function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNote[]; bar: ScoreNote[]; color: string }) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(0);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const inner = () => {
+      const cs = getComputedStyle(el);
+      return el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    };
+    const ro = new ResizeObserver(() => setW(inner()));
+    ro.observe(el);
+    setW(inner());
+    return () => ro.disconnect();
+  }, []);
+  const n = track.strings.length;
+  const frets = Math.min(24, Math.max(15, track.frets || 22));
+  const shown = Math.min(frets, Math.max(15, ...bar.map((x) => x.fret + 1)));
+  const gap = 12;
+  const x0 = 52;
+  const y0 = 12;
+  const fw = Math.max(100, w - x0 - 4);
+  const xOf = (f: number) => x0 + (fw * (f - 0.5)) / shown;
+  const lineX = (k: number) => x0 + (fw * k) / shown;
+  const yOf = (s: number) => y0 + (s - 1) * gap;
+  const parts: React.ReactNode[] = [];
+  for (let k = 0; k <= shown; k++) {
+    parts.push(<line key={`f${k}`} className={k === 0 ? "fb-nut" : "fb-fret"} x1={lineX(k)} x2={lineX(k)} y1={y0} y2={yOf(n)} />);
+  }
+  for (let s = 1; s <= n; s++) {
+    parts.push(<line key={`s${s}`} className="fb-string" x1={x0} x2={x0 + fw} y1={yOf(s)} y2={yOf(s)} style={{ strokeWidth: 0.7 + (s - 1) * 0.25 }} />);
+    parts.push(
+      <text key={`n${s}`} className="fb-label" x={x0 - 34} y={yOf(s) + 3.5} textAnchor="middle">
+        {stringName(track.strings[s - 1])}
+      </text>,
+    );
+  }
+  const mid = y0 + ((n - 1) * gap) / 2;
+  for (const k of [3, 5, 7, 9, 15, 17, 19, 21]) if (k <= shown) parts.push(<circle key={`d${k}`} className="fb-dot" cx={xOf(k)} cy={mid} r={3.2} />);
+  if (12 <= shown) parts.push(<circle key="d12a" className="fb-dot" cx={xOf(12)} cy={mid - gap} r={3.2} />, <circle key="d12b" className="fb-dot" cx={xOf(12)} cy={mid + gap} r={3.2} />);
+  for (const k of [3, 5, 7, 9, 12, 15, 17, 19, 21, 24]) {
+    if (k <= shown) {
+      parts.push(
+        <text key={`l${k}`} className="fb-label" x={xOf(k)} y={yOf(n) + 15} textAnchor="middle">
+          {k}
+        </text>,
+      );
+    }
+  }
+  const at = (x: ScoreNote) => (x.fret === 0 ? x0 - 12 : xOf(x.fret));
+  const key = (x: ScoreNote) => `${x.string}.${x.fret}`;
+  const lit = new Set(now.filter((x) => !x.dead && !x.tie).map(key));
+  for (const x of bar) {
+    if (x.dead || lit.has(key(x)) || x.fret > shown) continue;
+    parts.push(<circle key={`r${key(x)}`} className="fb-ring" cx={at(x)} cy={yOf(x.string)} r={7} style={{ stroke: color }} />);
+  }
+  for (const x of now) {
+    if (x.dead || x.fret > shown) continue;
+    parts.push(
+      <g key={`o${key(x)}`}>
+        <circle cx={at(x)} cy={yOf(x.string)} r={8.5} style={{ fill: color }} />
+        <text className="fb-on" x={at(x)} y={yOf(x.string) + 3.6} textAnchor="middle">
+          {x.fret}
+        </text>
+      </g>,
+    );
+  }
+  return (
+    <div className="fretboard" ref={wrap} aria-hidden="true">
+      {w > 0 && (
+        <svg width={w} height={y0 + (n - 1) * gap + 22}>
+          {parts}
+        </svg>
+      )}
     </div>
   );
 }
@@ -332,7 +461,7 @@ const SystemView = memo(function SystemView({ s, score, tr, staff, width, first 
   ));
   if (first) {
     out.push(
-      <text key="tempo" className="sp-tempo" x={x0} y={s.y + 11}>
+      <text key="tempo" className="sp-tempo" x={x0} y={s.y + 15}>
         {`♩ = ${Math.round(score.tempo)}`}
       </text>,
     );
@@ -401,10 +530,15 @@ const SystemView = memo(function SystemView({ s, score, tr, staff, width, first 
     }
     // section
     if (mb.section) {
+      const sx = first && bar.m === s.bars[0].m ? Math.max(bx, x0 + 60) : bx;
+      const w = 14 + 7 * [...mb.section].length;
       out.push(
-        <text key={`sec${bar.m}`} className="sp-section" x={first && bar.m === s.bars[0].m ? Math.max(bx + 3, x0 + 52) : bx + 3} y={s.y + 11}>
-          {mb.section}
-        </text>,
+        <g key={`sec${bar.m}`} className="sp-section">
+          <rect x={sx} y={s.y + 2} width={w} height={19} rx={3} />
+          <text x={sx + 7} y={s.y + 15.5}>
+            {mb.section}
+          </text>
+        </g>,
       );
     }
 
@@ -415,7 +549,7 @@ const SystemView = memo(function SystemView({ s, score, tr, staff, width, first 
       const x = bx + b.x + ANCHOR;
       if (b.b.text) {
         out.push(
-          <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 11 + (s.names ? 13 : 0)} textAnchor="middle">
+          <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
             {b.b.text}
           </text>,
         );

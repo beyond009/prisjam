@@ -3016,7 +3016,7 @@ button.icon.small svg {
 .score-system {
   display: block;
   cursor: text;
-  font-family: system-ui, sans-serif;
+  font-family: var(--font);
 }
 .score-overlay {
   position: absolute;
@@ -3454,6 +3454,638 @@ button.icon.small svg {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ======================================================================
+   Direction A, "the practice desk": a narrow rail for the parts of the
+   app, the song list beside it, and one big working surface. One family
+   (Archivo), its width axis doing the work: wide for titles, narrow
+   tabular figures for frets and times. One filled button per screen.
+   ====================================================================== */
+.shell {
+  grid-template-columns: 72px 256px minmax(0, 1fr);
+}
+.shell.no-list {
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+
+/* the rail */
+.rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 16px 0 12px;
+  background: color-mix(in srgb, var(--panel) 70%, var(--ground));
+  border-right: 1px solid var(--line);
+}
+.rail-logo {
+  margin-bottom: 18px;
+}
+.rail-logo .logo-word {
+  font-size: 12px;
+  font-weight: 800;
+  font-stretch: 118%;
+  letter-spacing: -0.01em;
+}
+.rail > button {
+  width: 58px;
+  padding: 8px 0 6px;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.rail > button svg {
+  width: 19px;
+  height: 19px;
+}
+.rail > button:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--bone);
+}
+.rail > button.on,
+.rail > button.on:hover {
+  background: var(--raised);
+  color: var(--bone);
+  box-shadow: 0 1px 2px var(--shadow), 0 0 0 1px var(--line);
+}
+.rail-spacer {
+  flex: 1;
+}
+
+/* the song list */
+.library {
+  background: var(--ground);
+  padding: 20px 12px 10px;
+}
+.library[hidden] {
+  display: none;
+}
+.library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 2px 10px;
+}
+.library-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 750;
+  font-stretch: 112%;
+  letter-spacing: -0.01em;
+}
+.library-head .add {
+  width: auto;
+  padding: 5px 10px;
+  gap: 4px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.song-title {
+  font-weight: 600;
+}
+.song-meta {
+  font-stretch: 92%;
+}
+
+/* the song header */
+.stage {
+  padding: 22px 32px 0;
+}
+.head {
+  align-items: flex-end;
+  margin-bottom: 14px;
+}
+.head h1 {
+  font-size: 30px;
+  font-weight: 760;
+  font-stretch: 114%;
+  letter-spacing: -0.015em;
+  line-height: 1.05;
+}
+.title-row {
+  align-items: baseline;
+  gap: 6px 20px;
+}
+.facts {
+  gap: 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.fact {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.fact.practising {
+  padding: 0 0 1px;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--loop) 60%, transparent);
+}
+.facts .link,
+.facts button.link {
+  font-size: 13px;
+}
+.views {
+  display: flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+.views button {
+  border: 0;
+  background: transparent;
+  padding: 6px 16px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.views button.on,
+.views button.on:hover {
+  background: var(--raised);
+  color: var(--bone);
+  box-shadow: 0 1px 2px var(--shadow);
+}
+.actions {
+  gap: 10px;
+}
+.overview-row[hidden] {
+  display: none;
+}
+
+/* the model notice: a line, not a slab */
+.model-banner {
+  padding: 8px 10px 8px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+
+/* sections across the top */
+.ribbon {
+  display: flex;
+  gap: 3px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+.seg {
+  position: relative;
+  flex-basis: 0;
+  min-width: 26px;
+  height: 30px;
+  padding: 0 9px;
+  justify-content: flex-start;
+  border: 0;
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.seg span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.seg:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bone) 9%, var(--panel));
+  color: var(--bone);
+}
+.seg.now {
+  color: var(--bone);
+  background: color-mix(in srgb, var(--primary) 10%, var(--panel));
+}
+.seg.looped,
+.seg.looped:hover {
+  color: var(--bone);
+  background: color-mix(in srgb, var(--loop) 14%, var(--raised));
+  box-shadow: inset 0 0 0 1.5px var(--loop);
+}
+.seg-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--primary);
+}
+
+/* the score: sheet and parts side by side, the neck underneath */
+.score-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.score-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 248px;
+  background: var(--raised);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.score-view .score-page-body {
+  overflow-y: auto;
+  padding: 18px 20px 24px 24px;
+  min-height: 0;
+}
+.score-system.later {
+  opacity: 0.5;
+  transition: opacity 0.25s var(--ease);
+}
+.score-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 12px 12px;
+  border-left: 1px solid var(--line);
+  min-height: 0;
+}
+.score-parts h3 {
+  margin: 0 6px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.score-part-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+.score-part {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  cursor: default;
+}
+.score-part:hover {
+  background: var(--raised-hi);
+}
+.score-part.on {
+  background: color-mix(in srgb, var(--c) 12%, var(--raised));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 40%, transparent);
+}
+.score-part .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.score-part-name {
+  min-width: 0;
+  display: grid;
+}
+.score-part-name b {
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.score-part-name small {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.score-part-ctl {
+  display: flex;
+  gap: 3px;
+}
+.ms {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.ms.on {
+  background: var(--bone);
+  color: var(--raised);
+}
+.ms.on.mute {
+  background: var(--danger-text);
+}
+.score-parts-foot {
+  margin-top: auto;
+  display: grid;
+  gap: 6px;
+  padding: 10px 6px 0;
+  border-top: 1px solid var(--line);
+}
+.score-tuning {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.score-tuning b {
+  color: var(--bone);
+  font-weight: 600;
+  font-stretch: 90%;
+}
+.score-parts-foot .quiet {
+  justify-self: start;
+  padding-left: 0;
+}
+
+/* the neck */
+.fretboard {
+  flex-shrink: 0;
+  padding: 10px 16px 4px;
+  background: var(--raised);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.fretboard svg {
+  display: block;
+}
+.fb-nut {
+  stroke: var(--muted);
+  stroke-width: 3;
+}
+.fb-fret {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.fb-string {
+  stroke: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+.fb-dot {
+  fill: color-mix(in srgb, var(--bone) 9%, transparent);
+}
+.fb-label {
+  font-size: 10px;
+  fill: var(--faint);
+  font-stretch: 90%;
+}
+.fb-ring {
+  fill: none;
+  stroke-width: 1.5;
+  opacity: 0.55;
+}
+.fb-on {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-stretch: 85%;
+  fill: #fff;
+}
+
+/* the tablature itself: frets read first, rhythm and furniture after */
+.sp-string {
+  stroke: color-mix(in srgb, var(--muted) 38%, transparent);
+}
+.sp-barline {
+  stroke: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+.sp-fret {
+  font-size: 13.5px;
+  font-weight: 620;
+  font-stretch: 78%;
+  font-variant-numeric: tabular-nums;
+}
+.sp-clef {
+  font-stretch: 75%;
+  fill: var(--faint);
+}
+.sp-barnum {
+  font-stretch: 85%;
+}
+.sp-stem,
+.sp-beam,
+.sp-flag {
+  opacity: 0.6;
+}
+.sp-section rect {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1;
+}
+.sp-section text {
+  font-size: 11.5px;
+  font-weight: 650;
+  fill: var(--bone);
+}
+.sp-chord {
+  font-size: 13px;
+  font-weight: 700;
+}
+.sp-tempo {
+  font-size: 12px;
+  font-weight: 600;
+}
+.sp-now-bar {
+  fill: color-mix(in srgb, var(--primary) 7%, transparent);
+  rx: 4px;
+}
+.sp-playhead {
+  stroke: var(--primary);
+  stroke-width: 2;
+}
+
+/* no tab yet */
+.score-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 12%;
+  background: var(--raised);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.score-empty h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 720;
+  font-stretch: 110%;
+}
+.score-empty p {
+  margin: 0;
+  max-width: 56ch;
+  color: var(--muted);
+}
+.score-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.score-empty-actions .primary {
+  gap: 6px;
+}
+
+/* the transport: labels over values, one filled button */
+.transport {
+  margin: 12px -32px 0;
+  padding: 12px 32px 16px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--ground);
+}
+.clock-time {
+  font-size: 13px;
+}
+.clock-time strong {
+  font-size: 20px;
+  font-weight: 650;
+  font-stretch: 88%;
+}
+
+/* a tab opened from the library */
+.tab-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tab-view .head {
+  margin-bottom: 12px;
+}
+.back {
+  font-size: 12.5px;
+  color: var(--muted);
+  text-decoration: none;
+  margin-bottom: 4px;
+}
+.tab-practice {
+  gap: 18px;
+}
+.ctl {
+  display: grid;
+  gap: 1px;
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+  justify-items: start;
+}
+.ctl > span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.ctl b {
+  font-weight: 650;
+}
+.ctl select {
+  padding: 2px 4px;
+  font-weight: 650;
+}
+.ctl.loop-on b {
+  color: var(--loop-text);
+}
+
+/* the tab library, in the same voice */
+.tablib-head h1 {
+  font-size: 30px;
+  font-weight: 760;
+  font-stretch: 114%;
+  letter-spacing: -0.015em;
+}
+.tablib-search {
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow: 0 1px 2px var(--shadow);
+  border-color: transparent;
+}
+.tablib-search input {
+  height: 40px;
+  font-size: 14.5px;
+}
+.tablib-search button {
+  height: 30px;
+  border: 0;
+  background: var(--panel);
+  font-weight: 600;
+}
+.tablib-tabs {
+  border-bottom: 0;
+  gap: 4px;
+}
+.tablib-tabs button {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 13px;
+  font-weight: 600;
+}
+.tablib-tabs button.on {
+  background: var(--raised);
+  box-shadow: 0 1px 2px var(--shadow), 0 0 0 1px var(--line);
+  border-bottom-color: transparent;
+}
+.tablib-body {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+.tablib-list {
+  padding: 6px 6px;
+  border: 0;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.tablib-row {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.8fr) 44px;
+  padding: 9px 12px;
+  border-radius: 9px;
+}
+.ranked {
+  counter-reset: rank;
+}
+.ranked .tablib-row {
+  grid-template-columns: 28px minmax(0, 1.1fr) minmax(0, 0.8fr) 44px;
+  counter-increment: rank;
+}
+.ranked .tablib-row::before {
+  content: counter(rank);
+  font-size: 12px;
+  font-stretch: 85%;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+.tablib-song {
+  font-size: 14.5px;
+}
+.tablib-detail {
+  border: 0;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line);
+  padding: 20px;
+  gap: 12px;
+}
+.tablib-detail.empty {
+  box-shadow: none;
+  border: 1.5px dashed var(--line);
+}
+.tablib-detail h2 {
+  font-size: 22px;
+  font-weight: 740;
+  font-stretch: 110%;
+  line-height: 1.15;
+}
+.tablib-label {
+  text-transform: none;
+  letter-spacing: 0;
   font-size: 12px;
   color: var(--muted);
 }

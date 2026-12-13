@@ -20,6 +20,7 @@ import { hasTab, loadTabShown, saveTabShown } from "./Tab";
 import { TabSearch } from "./TabSearch";
 import { ScorePage } from "./ScorePage";
 import { TabLibrary } from "./TabLibrary";
+import { Ribbon } from "./Ribbon";
 import { useScore } from "./useScore";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
@@ -44,7 +45,7 @@ import {
 } from "./practice";
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings } from "./Settings";
 import { NeedsModelBanner, useModels } from "./Models";
-import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, TabsIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
+import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
@@ -352,10 +353,9 @@ export default function App() {
     seek: (s: number) => seek(s),
     setError,
   });
-  const canPage = ready && !!track && track.stems.some(hasTab);
   /** The page of tablature on or off; it opens on the first track whose lane shows tablature. */
   const togglePage = () => {
-    if (!canPage) return;
+    if (!ready) return;
     setPage((p) => {
       if (p !== null) return null;
       const tracks = scoreUi.score?.tracks ?? [];
@@ -881,17 +881,32 @@ export default function App() {
   const atMaxZoom = dur ? view.span <= Math.min(MIN_SPAN, dur) + 0.01 : true;
 
   return (
-    <div className="shell">
-      <aside className="library">
-        <header className="brand">
+    <div className={`shell${mode === "tabs" ? " no-list" : ""}`}>
+      <nav className="rail" aria-label={t("Sections of the app")}>
+        <div className="rail-logo">
           <Logo />
+        </div>
+        <button className={mode === "songs" ? "on" : ""} aria-current={mode === "songs"} onClick={() => setMode("songs")}>
+          <SongsIcon />
+          <span>{t("Songs")}</span>
+        </button>
+        <button className={mode === "tabs" ? "on" : ""} aria-current={mode === "tabs"} onClick={() => setMode("tabs")}>
+          <TabsIcon />
+          <span>{t("Tabs")}</span>
+        </button>
+        <div className="rail-spacer" />
+        <button onClick={() => setShowSettings(true)}>
+          <GearIcon />
+          <span>{t("Settings")}</span>
+        </button>
+      </nav>
+      <aside className="library" hidden={mode === "tabs"}>
+        <header className="library-head">
+          <h2>{t("Songs")}</h2>
+          <button className="add" onClick={addSongs} title={t("Add songs (⌘O)")}>
+            <PlusIcon /> {t("Add")}
+          </button>
         </header>
-        <button className="add" onClick={addSongs} title={t("Add songs (⌘O)")}>
-          <PlusIcon /> {t("Add song")}
-        </button>
-        <button className={`nav-tabs${mode === "tabs" ? " current" : ""}`} aria-current={mode === "tabs"} onClick={() => setMode("tabs")}>
-          <TabsIcon /> {t("Tabs")}
-        </button>
         <nav aria-label={t("Songs")}>
           {pending.map((p, i) => (
             <div key={`${p}-${i}`} className="song adding" aria-busy="true">
@@ -924,12 +939,6 @@ export default function App() {
           })}
         </nav>
         {tracks.length === 0 && pending.length === 0 && <p className="note">{t("Your songs will appear here.")}</p>}
-
-        <div className="library-foot">
-          <button className="quiet foot-button" onClick={() => setShowSettings(true)}>
-            <GearIcon /> {t("Settings")}
-          </button>
-        </div>
       </aside>
 
       <main className="stage">
@@ -1006,22 +1015,21 @@ export default function App() {
               </div>
               <div className="actions">
                 {running && <button onClick={() => api.cancelSeparate(track.id)}>{t("Stop")}</button>}
-                {ready && loaded?.trackId === track.id && (
-                  <button className="quiet find-tab" onClick={() => setShowTabSearch(true)} title={t("Find a tab for this song on gprotab.net")}>
-                    <SearchIcon />
-                    {t("Find a tab")}
+                <div className="views" role="tablist" aria-label={t("View")}>
+                  <button role="tab" aria-selected={page === null} className={page === null ? "on" : ""} onClick={() => setPage(null)} title={t("Stems (T)")}>
+                    {t("Stems")}
                   </button>
-                )}
-                {canPage && (
                   <button
-                    className={`quiet page-toggle${page !== null ? " on" : ""}`}
-                    aria-pressed={page !== null}
-                    onClick={togglePage}
-                    title={page !== null ? t("Back to the stems (T)") : t("Show the tablature as a page (T)")}
+                    role="tab"
+                    aria-selected={page !== null}
+                    className={page !== null ? "on" : ""}
+                    disabled={!ready}
+                    onClick={() => page === null && togglePage()}
+                    title={t("The tablature as a page (T)")}
                   >
-                    {page !== null ? t("Stems") : t("Score")}
+                    {t("Score")}
                   </button>
-                )}
+                </div>
                 <div className="menu-anchor">
                   <button
                     className="quiet icon menu-button"
@@ -1123,24 +1131,78 @@ export default function App() {
             </section>
 
             {ready && loaded && page !== null ? (
-              scoreUi.score ? (
-                <ScorePage
-                  score={scoreUi.score}
-                  track={page}
-                  onTrack={setPage}
-                  position={position}
-                  playing={status.playing}
-                  sel={scoreUi.sel}
-                  onSelect={scoreUi.select}
-                  onClose={() => setPage(null)}
-                  onPrint={() => api.printPage().catch((e) => setError(errorText(e)))}
-                />
+              scoreUi.score && scoreUi.score.tracks.length > 0 ? (
+                <>
+                  <Ribbon
+                    items={practice.sections.map((s, i) => {
+                      const [start, end] = sectionRange(practice.sections, i, dur);
+                      return { label: s.label, start, end };
+                    })}
+                    duration={dur}
+                    position={position}
+                    loop={practice.loop}
+                    onPick={(it) => {
+                      const l = practice.loop;
+                      if (l?.on && Math.abs(l.start - it.start) < 0.05 && Math.abs(l.end - it.end) < 0.05) setLoop({ ...l, on: false });
+                      else setLoop({ start: it.start, end: it.end, on: true });
+                    }}
+                  />
+                  <ScorePage
+                    score={scoreUi.score}
+                    track={page}
+                    onTrack={setPage}
+                    position={position}
+                    playing={status.playing}
+                    sel={scoreUi.sel}
+                    onSelect={(s) => {
+                      scoreUi.select(s);
+                      const times = scoreUi.score?.bars[s.bar]?.times;
+                      const mb = scoreUi.score?.bars[s.bar];
+                      if (times && mb && times.length === mb.num + 1) {
+                        const beat = s.tick / (3840 / mb.den);
+                        const k = Math.min(times.length - 2, Math.floor(beat));
+                        seek(times[k] + (beat - k) * (times[k + 1] - times[k]));
+                      }
+                    }}
+                    onPrint={() => api.printPage().catch((e) => setError(errorText(e)))}
+                    colorOf={(i) => `var(--s-${scoreUi.score?.tracks[i]?.stem ?? "guitar"})`}
+                    partNote={(i) => {
+                      const stem = scoreUi.score?.tracks[i]?.stem;
+                      return stem ? t("Heard from the {stem} stem", { stem: stemInfo(stem).label }) : t("Not matched to a stem");
+                    }}
+                    partControls={(i) => {
+                      const stem = scoreUi.score?.tracks[i]?.stem;
+                      const k = stem ? loaded.stems.indexOf(stem) : -1;
+                      if (k < 0) return null;
+                      const c = controls[k] ?? DEFAULT_CONTROL;
+                      return (
+                        <>
+                          <button className={`ms${c.mute ? " on mute" : ""}`} aria-pressed={c.mute} onClick={() => setControl(k, { ...c, mute: !c.mute })} title={t("Mute")}>
+                            M
+                          </button>
+                          <button className={`ms${c.solo ? " on" : ""}`} aria-pressed={c.solo} onClick={() => setControl(k, { ...c, solo: !c.solo })} title={t("Solo")}>
+                            S
+                          </button>
+                        </>
+                      );
+                    }}
+                  />
+                </>
               ) : (
-                <div className="score-page empty-page">
-                  <p className="note">{t("The tablature isn't ready yet. Show the notes of a guitar or bass stem, or find a tab online.")}</p>
-                  <button className="quiet" onClick={() => setPage(null)}>
-                    {t("Back to the stems")}
-                  </button>
+                <div className="score-empty">
+                  <h2>{t("No tablature for this song yet")}</h2>
+                  <p>{t("Find a tab on gprotab.net and it is lined up with the recording, or let Prisjam work out the guitar and bass notes and write the tab itself.")}</p>
+                  <div className="score-empty-actions">
+                    <button className="primary" onClick={() => setShowTabSearch(true)}>
+                      <SearchIcon /> {t("Find a tab")}
+                    </button>
+                    <button onClick={() => setMode("tabs")}>{t("Open the tab library")}</button>
+                    {track.stems.some(hasTab) && (
+                      <button className="quiet" onClick={() => setPage(null)}>
+                        {t("Show the notes in the stems")}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )
             ) : ready && loaded ? (
@@ -1193,7 +1255,7 @@ export default function App() {
               <LoadingLanes stems={track.stems.length ? track.stems : ["mix"]} />
             )}
 
-            <div className="overview-row">
+            <div className="overview-row" hidden={page !== null}>
               <div className="overview-corner">
                 <div className="zoom" role="group" aria-label={t("Zoom")}>
                   <button

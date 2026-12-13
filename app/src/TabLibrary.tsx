@@ -7,7 +7,8 @@ import { api, errorText, type LocalTab, type TabArtist, type TabDetails, type Ta
 import { t } from "./i18n";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
-import { PlusIcon, SearchIcon } from "./ui";
+import { PauseIcon, PlayIcon, PlusIcon, SearchIcon } from "./ui";
+import { Ribbon, type RibbonItem } from "./Ribbon";
 import { useTransport } from "./useTransport";
 
 const SITE_URL = "https://gprotab.net/";
@@ -55,6 +56,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
   const [played, setPlayed] = useState<{ id: string; timeline: { bar: number; times: number[] }[]; tracks: string[] } | null>(null);
   const [muted, setMuted] = useState<boolean[]>([]);
   const [speed, setSpeedValue] = useState(1);
+  const [soloed, setSoloed] = useState<number | null>(null);
+  const [loop, setLoop] = useState<{ start: number; end: number; on: boolean } | null>(null);
   const transport = useTransport(!!played && !!viewing);
   const [useOn, setUseOn] = useKept<string>("useOn", "");
 
@@ -139,6 +142,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
             transport.reset(l.duration);
             transport.setSpeed(1);
             setMuted(l.tracks.map(() => false));
+            setSoloed(null);
+            setLoop(null);
             setPlayed({ id: lt.id, timeline: l.timeline, tracks: l.tracks });
           })
           .catch((e) => onError(errorText(e)));
@@ -202,6 +207,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
 
   const close = () => {
     if (transport.status.playing) transport.pause();
+    if (loop) api.setLoop(null, null).catch(() => {});
+    setLoop(null);
     setViewing(null);
   };
 
@@ -216,64 +223,149 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
       transport.seek(p.times[k] + (beat - k) * (p.times[k + 1] - p.times[k]));
     };
     const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-    const controls = (
-      <div className="tab-transport">
-        <button className="primary play" disabled={!played} onClick={() => transport.toggle()} aria-label={transport.status.playing ? t("Pause") : t("Play")}>
-          {!played ? "…" : transport.status.playing ? "❚❚" : "▶"}
-        </button>
-        <span className="tab-time">
-          {fmt(transport.position)} / {fmt(transport.status.duration)}
-        </span>
-        <select
-          value={speed}
-          aria-label={t("Speed")}
-          disabled={!played}
-          onChange={(e) => {
-            const v = Number(e.target.value);
-            setSpeedValue(v);
-            transport.setSpeed(v);
-            api.tempoPitch(v, 0).catch(() => {});
-          }}
-        >
-          {[0.5, 0.6, 0.7, 0.8, 0.9, 1].map((v) => (
-            <option key={v} value={v}>
-              {Math.round(v * 100)}%
-            </option>
-          ))}
-        </select>
-        {played &&
-          played.tracks.length > 1 &&
-          played.tracks.map((name, i) => (
-            <label key={i} className="tab-mute" title={t("Hear this part")}>
-              <input
-                type="checkbox"
-                checked={!muted[i]}
-                onChange={() => {
-                  const m = muted.map((x, j) => (j === i ? !x : x));
-                  setMuted(m);
-                  api.setStem(i, 1, m[i], false).catch(() => {});
-                }}
-              />
-              {name || t("Track {n}", { n: i + 1 })}
-            </label>
-          ))}
-      </div>
-    );
+    const dur = transport.status.duration;
+    // sections as they play, repeats written out
+    const ribbon: RibbonItem[] = [];
+    for (const p of tl ?? []) {
+      const name = viewing.score.bars[p.bar]?.section;
+      if (name) ribbon.push({ label: name, start: p.times[0], end: dur });
+    }
+    ribbon.forEach((r, i) => (r.end = ribbon[i + 1]?.start ?? Math.max(r.start, dur - 2)));
+    const playBar = tl?.find((x) => x.times[0] <= transport.position && transport.position < x.times[x.times.length - 1]);
+    const src = viewing.tab.source;
     return (
-      <ScorePage
-        score={viewing.score}
-        track={viewing.track}
-        onTrack={(i) => setViewing((v) => (v ? { ...v, track: i } : v))}
-        position={played ? transport.position : -1}
-        playing={transport.status.playing}
-        sel={null}
-        onSelect={(s) => seekBar(s.bar, s.tick)}
-        onClose={close}
-        timeline={tl}
-        extra={controls}
-        closeLabel={t("Back to the tabs")}
-        onPrint={() => api.printPage().catch((e) => onError(errorText(e)))}
-      />
+      <div className="tab-view">
+        <header className="head">
+          <div className="head-text">
+            <button className="link back" onClick={close}>
+              ‹ {t("Tabs")}
+            </button>
+            <div className="title-row">
+              <h1>{viewing.tab.title}</h1>
+              <p className="facts">
+                {viewing.tab.artist && <span>{viewing.tab.artist}</span>}
+                <span>
+                  <b>{Math.round(viewing.score.tempo)}</b> BPM
+                </span>
+                {viewing.score.bars[0] && (
+                  <span>
+                    <b>
+                      {viewing.score.bars[0].num}/{viewing.score.bars[0].den}
+                    </b>
+                  </span>
+                )}
+                {src && (
+                  <button className="link" onClick={() => api.tabsiteOpen(src.url).catch(() => {})}>
+                    {t("From {site}", { site: src.site })}
+                  </button>
+                )}
+              </p>
+            </div>
+          </div>
+        </header>
+        <Ribbon
+          items={ribbon}
+          duration={dur}
+          position={transport.position}
+          loop={loop}
+          onPick={(it) => {
+            const on = !(loop?.on && Math.abs(loop.start - it.start) < 0.05);
+            const l = { start: it.start, end: it.end, on };
+            setLoop(on ? l : null);
+            api.setLoop(on ? it.start : null, on ? it.end : null).catch(() => {});
+            if (on) transport.seek(it.start);
+          }}
+        />
+        <ScorePage
+          score={viewing.score}
+          track={viewing.track}
+          onTrack={(i) => setViewing((v) => (v ? { ...v, track: i } : v))}
+          position={played ? transport.position : -1}
+          playing={transport.status.playing}
+          sel={null}
+          onSelect={(s) => seekBar(s.bar, s.tick)}
+          onPrint={() => api.printPage().catch((e) => onError(errorText(e)))}
+          timeline={tl}
+          colorOf={(i) => `var(--s-${viewing.score.tracks[i]?.instrument === "bass" ? "bass" : "guitar"})`}
+          partNote={() => t("Played by the synth")}
+          partControls={(i) =>
+            played ? (
+              <>
+                <button
+                  className={`ms${muted[i] ? " on mute" : ""}`}
+                  aria-pressed={!!muted[i]}
+                  title={t("Mute")}
+                  onClick={() => {
+                    const m = muted.map((x, j) => (j === i ? !x : x));
+                    setMuted(m);
+                    api.setStem(i, 1, m[i], soloed === i).catch(() => {});
+                  }}
+                >
+                  M
+                </button>
+                <button
+                  className={`ms${soloed === i ? " on" : ""}`}
+                  aria-pressed={soloed === i}
+                  title={t("Solo")}
+                  onClick={() => {
+                    const next = soloed === i ? null : i;
+                    setSoloed(next);
+                    played.tracks.forEach((_, j) => api.setStem(j, 1, !!muted[j], next === j).catch(() => {}));
+                  }}
+                >
+                  S
+                </button>
+              </>
+            ) : null
+          }
+        />
+        <footer className="transport">
+          <div className="transport-left">
+            <button className="play" disabled={!played} onClick={() => transport.toggle()} aria-label={transport.status.playing ? t("Pause") : t("Play")} title={t("Play (Space)")}>
+              {transport.status.playing ? <PauseIcon /> : <PlayIcon />}
+            </button>
+            <div className="clock">
+              <span className="clock-time">
+                <strong>{fmt(transport.position)}</strong> / {fmt(dur)}
+              </span>
+              <span className="clock-where">{!played ? t("Getting the sound ready…") : playBar ? t("Bar {n}", { n: playBar.bar + 1 }) : ""}</span>
+            </div>
+          </div>
+          <div className="practice tab-practice">
+            <label className="ctl">
+              <span>{t("Speed")}</span>
+              <select
+                value={speed}
+                disabled={!played}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setSpeedValue(v);
+                  transport.setSpeed(v);
+                  api.tempoPitch(v, 0).catch(() => {});
+                }}
+              >
+                {[0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 1].map((v) => (
+                  <option key={v} value={v}>
+                    {Math.round(v * 100)}%
+                  </option>
+                ))}
+              </select>
+            </label>
+            {loop?.on && (
+              <button
+                className="ctl loop-on"
+                onClick={() => {
+                  setLoop(null);
+                  api.setLoop(null, null).catch(() => {});
+                }}
+              >
+                <span>{t("Loop")}</span>
+                <b>{t("Stop")}</b>
+              </button>
+            )}
+          </div>
+        </footer>
+      </div>
     );
   }
 
@@ -289,7 +381,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer }: Props) {
   const mineTab = mine.find((m) => m.id === pickedMine) ?? null;
 
   const siteList = (
-    <div className="tablib-list" role="listbox" aria-label={t("Tabs")}>
+    <div className={`tablib-list${tab === "popular" ? " ranked" : ""}`} role="listbox" aria-label={t("Tabs")}>
       {tab === "found" && found && found.artists.length > 0 && (
         <div className="tablib-artists">
           <span className="tablib-label">{t("Artists")}</span>
