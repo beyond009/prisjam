@@ -733,6 +733,9 @@ fn shift(from: Option<f64>, to: Option<f64>, k: &FretCost) -> f64 {
 
 /// A shape per group, along the cheapest path; returns the notes and how many were left out.
 fn fret(groups: &[Group], grid: &Grid, tuning: &Tuning, k: &FretCost) -> (Vec<Vec<Fretted>>, usize) {
+    if groups.is_empty() {
+        return (Vec::new(), 0); // a stem with no notes: an empty tab
+    }
     let mut dropped = 0;
     let options: Vec<Vec<Shape>> = groups
         .iter()
@@ -870,6 +873,14 @@ mod tests {
         let d: Vec<f64> = [0, 4, 8, 11, 16].iter().map(|&i| b[i]).collect();
         let g = Grid::new(&b, &d, Some(4), 0.0);
         assert_eq!(g.bars[..5], [0, 4, 8, 12, 16]);
+    }
+
+    #[test]
+    fn no_notes_is_an_empty_tab() {
+        let g = grid(8);
+        let tab = Tab::new(&[], &g, Instrument::Bass, Tuning::bass());
+        assert!(tab.events.is_empty() && tab.notes(&g).is_empty());
+        assert_eq!(tab.subs.len(), g.n_beats());
     }
 
     #[test]

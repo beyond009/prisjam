@@ -744,6 +744,10 @@ pub fn write_midi(path: &Path, notes: &[Note], bpm: f64, program: u8) -> Result<
     f.extend_from_slice(b"MTrk");
     f.extend_from_slice(&(track.len() as u32).to_be_bytes());
     f.extend_from_slice(&track);
+    // several stems go to a folder named after the song, which may not exist yet
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("could not make the folder {}", dir.display()))?;
+    }
     std::fs::write(path, f).with_context(|| format!("write {}", path.display()))
 }
 

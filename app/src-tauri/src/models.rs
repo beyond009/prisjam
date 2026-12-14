@@ -262,8 +262,6 @@ pub fn download(
     Ok(())
 }
 
-/// Fetches `urls` in turn until one answers, into `dest` through a `.part` file, checking the
-/// size and SHA-256. `progress(bytes so far)`.
 /// The HTTP client for downloads: the system's proxy and certificates, redirects followed
 /// (Hugging Face sends files from its CDN).
 pub fn agent() -> ureq::Agent {
@@ -278,6 +276,8 @@ pub fn agent() -> ureq::Agent {
                     .build(),
             )
             .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            // no limit on the whole body (a model takes minutes); `fetch_one` watches for stalls
             .timeout_recv_body(None)
             .build(),
     )
@@ -293,6 +293,12 @@ pub fn hf_urls(url: &str, source: &Source) -> Vec<String> {
     }
 }
 
+/// A download with no bytes for this long has stalled.
+const STALL: Duration = Duration::from_secs(60);
+
+/// Fetches `urls` in turn until one gives the whole file, into `dest` through a `.part` file,
+/// checking the size and SHA-256. An address that doesn't answer, breaks off or stalls half way
+/// gives way to the next. `progress(bytes so far)`.
 #[allow(clippy::too_many_arguments)]
 fn fetch(
     agent: &ureq::Agent,
@@ -305,37 +311,78 @@ fn fetch(
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut tried = Vec::new();
-    let resp = loop {
-        let Some(url) = urls.get(tried.len()) else {
-            bail!(
-                "could not download {name}: {}. Try another download source in Settings \u{2192} Models",
-                tried.join("; ")
-            );
-        };
-        match agent.get(url).call() {
-            Ok(r) => break r,
-            Err(e) => tried.push(format!("{url}: {e}")),
+    for url in urls {
+        match fetch_one(agent, url, name, size, sha256, dest, &mut progress, cancel) {
+            Ok(()) => return Ok(()),
+            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => tried.push(format!("{url}: {e:#}")),
         }
-    };
+    }
+    bail!("could not download {name}: {}. Try another download source in Settings \u{2192} Models", tried.join("; "))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_one(
+    agent: &ureq::Agent,
+    url: &str,
+    name: &str,
+    size: u64,
+    sha256: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("cancelled");
+    }
+    let resp = agent.get(url).call()?;
     let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
+    // The body is read on its own thread: a read on a connection gone quiet can block for as
+    // long as the system keeps the connection, and here that must neither hold up a cancel nor
+    // go unnoticed. Left behind after a stall or a cancel, the thread ends when its read does.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<Vec<u8>>>(16);
+    std::thread::spawn(move || loop {
+        let mut buf = vec![0u8; 1 << 16];
+        let sent = match body.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.truncate(n);
+                tx.send(Ok(buf))
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                break;
+            }
+        };
+        if sent.is_err() {
+            break; // the download was given up
+        }
+    });
     let part = PathBuf::from(format!("{}.part", dest.display()));
     let res = (|| -> Result<()> {
+        use std::sync::mpsc::RecvTimeoutError;
         let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
         let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 1 << 16];
         let mut got = 0u64;
+        let mut last = std::time::Instant::now();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 bail!("cancelled");
             }
-            let n = body.read(&mut buf)?;
-            if n == 0 {
-                break;
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(chunk) => {
+                    let chunk = chunk?;
+                    hash.update(&chunk);
+                    out.write_all(&chunk)?;
+                    got += chunk.len() as u64;
+                    progress(got.min(size));
+                    last = std::time::Instant::now();
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    ensure!(last.elapsed() < STALL, "{name} stopped arriving ({got} of {size} bytes)");
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            hash.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
-            got += n as u64;
-            progress(got.min(size));
         }
         out.flush()?;
         ensure!(got == size, "{name} arrived incomplete ({got} of {size} bytes)");
@@ -407,7 +454,15 @@ mod tests {
     #[test]
     fn manifest_parses_and_names_every_model_the_app_uses() {
         let ids: Vec<_> = manifest().models.iter().map(|m| m.id.as_str()).collect();
-        for id in ["htdemucs_6s", "htdemucs_ft_bass", "guitar_becruily", "guitar_lead", "chords_lvc", "beat_this"] {
+        for id in [
+            "htdemucs_6s",
+            "htdemucs_ft_bass",
+            "guitar_becruily",
+            "guitar_lead",
+            "chords_lvc",
+            "basic_pitch",
+            "beat_this",
+        ] {
             assert!(ids.contains(&id), "{id} missing from models.json");
         }
         for m in &manifest().models {

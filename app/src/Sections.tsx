@@ -81,7 +81,9 @@ export function SectionsRow({ sections, view, width, duration, position, analysi
           const w = ((Math.min(b, end) - left) / view.span) * width;
           return (
             <div
-              key={`${s.t}-${i}`}
+              // by place, not by time: a key that changed as the edge is dragged would replace the
+              // element under the pointer and lose the drag
+              key={i}
               className={`section${i === current ? " current" : ""}${menu === i ? " editing" : ""}`}
               style={{ left: pct(left), width: `${(w / width) * 100}%` }}
             >
