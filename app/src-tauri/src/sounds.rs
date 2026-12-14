@@ -381,9 +381,28 @@ fn range(
     bail!("could not reach the sound library: {}. Try another download source in Settings → Models", tried.join("; "))
 }
 
-/// The voice a part gets unless chosen: the built-in kit, or the built-in guitar or bass nearest
-/// the track's own General MIDI program.
+/// The voice a part gets unless chosen: the built-in kit for drums; for electric guitars and
+/// basses, the rig preset nearest the track's General MIDI program (clean, crunch, lead; finger or
+/// pick bass); acoustic guitars, which the rig doesn't model, keep the built-in sampled ones.
 pub fn default_voice(score: &score::Score, part: Part) -> Voice {
+    match part {
+        Part::Drums(_) => Voice::Font { pack: BASIC_ID.into(), bank: 128, preset: 0 },
+        Part::Track(ti) => {
+            let t = &score.tracks[ti];
+            match (t.instrument, t.program) {
+                (score::Instrument::Bass, _) => {
+                    Voice::Rig { preset: score::model::Model::preset_for(t).into(), rig: None }
+                }
+                (_, 24..=25) => font_voice(score, part),
+                _ => Voice::Rig { preset: score::model::Model::preset_for(t).into(), rig: None },
+            }
+        }
+    }
+}
+
+/// The built-in sampled sound nearest a part: the kit, or the guitar or bass nearest the track's
+/// own General MIDI program.
+pub fn font_voice(score: &score::Score, part: Part) -> Voice {
     let (bank, preset) = match part {
         Part::Drums(_) => (128, 0),
         Part::Track(ti) => {
@@ -705,6 +724,40 @@ pub async fn sounds_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long a whole tab takes to play out with the default voices, beside the sampled ones:
+    /// `PRISJAM_TAB=song.gp4 cargo test -p prisjam-app --release --lib -- --ignored default_voices_speed --nocapture`
+    #[test]
+    #[ignore]
+    fn default_voices_speed() {
+        let Ok(path) = std::env::var("PRISJAM_TAB") else { return };
+        let (score, _) = score::read(&std::fs::read(&path).unwrap()).unwrap();
+        let sounds = Sounds::new(PathBuf::from("/nonexistent"));
+        let rate = 44_100;
+        let frames = (score::synth::length(&score) * rate as f64) as usize;
+        let parts: Vec<Part> = (0..score.tracks.len()).map(Part::Track).collect();
+        for (name, pick) in [("sampled", font_voice as fn(&score::Score, Part) -> Voice), ("default", default_voice)] {
+            let t = std::time::Instant::now();
+            std::thread::scope(|sc| {
+                let jobs: Vec<_> = parts
+                    .iter()
+                    .map(|&p| {
+                        let (sounds, score) = (&sounds, &score);
+                        sc.spawn(move || render(sounds, score, p, &pick(score, p), rate, frames).unwrap())
+                    })
+                    .collect();
+                jobs.into_iter().for_each(|j| {
+                    j.join().unwrap();
+                });
+            });
+            eprintln!(
+                "{name}: {} parts, {:.0} s of music in {:.2} s",
+                parts.len(),
+                frames as f64 / rate as f64,
+                t.elapsed().as_secs_f64()
+            );
+        }
+    }
 
     /// A rig through a real capture and an impulse response, beside the built-in amp:
     /// `PRISJAM_NAM=capture.nam cargo test -p prisjam-app --release --lib -- --ignored rig_through_a_capture --nocapture`

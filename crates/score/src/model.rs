@@ -107,14 +107,18 @@ impl Model {
 
     /// The preset a track gets unless chosen, from its General MIDI program.
     pub fn for_track(track: &Track) -> Model {
-        let id = match (track.instrument, track.program) {
+        Model::preset(Model::preset_for(track)).unwrap()
+    }
+
+    /// The id of the preset a track gets unless chosen, from its General MIDI program.
+    pub fn preset_for(track: &Track) -> &'static str {
+        match (track.instrument, track.program) {
             (Instrument::Bass, 34) => "bass-pick",
             (Instrument::Bass, _) => "bass-finger",
             (_, 30) => "electric-lead",
             (_, 29) => "electric-crunch",
             _ => "electric-clean",
-        };
-        Model::preset(id).unwrap()
+        }
     }
 }
 
