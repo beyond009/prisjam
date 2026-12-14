@@ -5,7 +5,10 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
 const t3k = (toneId: number, title: string, creator: string, license: string) => ({ toneId, title, creator, creatorUrl: null, license, url: `https://www.tone3000.com/tones/${toneId}`, modelUrl: "", size: "standard", image: null });
-const mockTones: { id: string; kind: string; name: string; file: string | null; gear: string | null; includesCab: boolean | null; from: unknown; added: number }[] = [
+const mockTones: { id: string; kind: string; name: string; file: string | null; gear: string | null; includesCab: boolean | null; from: unknown; added: number; builtin?: boolean }[] = [
+  { id: "builtin/jc", kind: "amp", name: "Solid-State Clean", file: "x", gear: "amp", includesCab: false, from: null, added: 0, builtin: true },
+  { id: "builtin/5153", kind: "amp", name: "Modern High Gain", file: "x", gear: "amp", includesCab: false, from: null, added: 0, builtin: true },
+  { id: "builtin/mesa", kind: "ir", name: "4×12 Modern", file: "x", gear: "cab", includesCab: true, from: null, added: 0, builtin: true },
   { id: "t3k/11", kind: "amp", name: "Crunch Ch. Gain 6", file: "a.nam", gear: "amp", includesCab: false, from: { ...t3k(901, "British 800 Head", "tonehunter", "cc-by"), modelId: 11 }, added: 5 },
   { id: "t3k/12", kind: "amp", name: "Lead Ch. Gain 9", file: null, gear: "amp", includesCab: false, from: { ...t3k(901, "British 800 Head", "tonehunter", "cc-by"), modelId: 12 }, added: 4 },
   { id: "file/ab12", kind: "amp", name: "My Plexi DI", file: "b.nam", gear: null, includesCab: null, from: null, added: 3 },
@@ -360,7 +363,7 @@ export function installDevMock() {
           { ...clean, id: "electric-lead" },
           rig("clean-chorus", guitar("middle", 0.55), [{ on: true, type: "compressor", sustain: 0.45, level: 0.5 }], amp("clean", 0.12, [0.5, 0.45, 0.6], 0.55, 0.4), cab("combo1x12", 0.3), [{ on: true, type: "chorus", rate: 0.3, depth: 0.45, mix: 0.5 }, { on: true, type: "reverb", size: 0.5, decay: 0.4, mix: 0.2 }], 0.4),
           rig("blues-drive", guitar("neck", 0.65), [{ on: true, type: "overdrive", drive: 0.45, tone: 0.7, level: 0.6 }], amp("crunch", 0.35, [0.55, 0.6, 0.5], 0.5, 0.55), cab("combo1x12", 0.4), [{ on: true, type: "delay", timeMs: 340, sync: null, feedback: 0.25, mix: 0.18 }], 0.45),
-          rig("metal", guitar("bridge", 0.8), [{ on: true, type: "gate", threshold: 0.45 }, { on: true, type: "boost", gain: 0.3, tone: 0.6 }], amp("highGain", 0.75, [0.55, 0.45, 0.6], 0.6, 0.5), cab("closed4x12", 0.4), [], 0.35),
+          rig("metal", guitar("bridge", 0.8), [{ on: true, type: "gate", threshold: 0.45 }, { on: true, type: "boost", gain: 0.3, tone: 0.6 }], { type: "external", id: "builtin/5153", input: 0.5 }, { type: "ir", id: "builtin/mesa" }, [], 0.35),
         ];
       }
       case "sounds_models": {

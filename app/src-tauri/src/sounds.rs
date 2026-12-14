@@ -438,9 +438,7 @@ pub fn render(
         (Voice::Rig { preset, rig }, Part::Track(ti)) => {
             let rig = match rig {
                 Some(r) => r.clone(),
-                None => {
-                    score::rig::Rig::preset(preset).unwrap_or_else(|| score::rig::Rig::for_track(&score.tracks[ti]))
-                }
+                None => rig_preset(preset).unwrap_or_else(|| score::rig::Rig::for_track(&score.tracks[ti])),
             };
             Ok(louder(render_rig(sounds, score, part, &rig, rate, frames)?))
         }
@@ -644,10 +642,45 @@ pub struct RigPreset {
     rig: score::rig::Rig,
 }
 
+/// The rig presets: the score crate's, the guitars' played through the amp captures and cabinets
+/// that come with Prisjam (`tones::BUILTIN`); the basses keep the modelled bass amp (no bass
+/// capture comes with Prisjam yet).
+pub fn rig_presets() -> Vec<(&'static str, score::rig::Rig)> {
+    use score::rig::{Amp, Cab, Effect};
+    score::rig::Rig::presets()
+        .into_iter()
+        .map(|(id, mut rig)| {
+            let (amp, input, cab) = match id {
+                // measured on a guitar-level sine (tones.rs `builtin_drive`): the solid-state amp
+                // is the one that stays clean; the Deluxe capture is a cranked one, crunch; the
+                // overdrive capture cleans up when played softly; the 5153 is saturated throughout
+                "electric-clean" | "clean-chorus" | "ambient" => ("jc", 0.5, "celestion"),
+                "electric-crunch" => ("deluxe", 0.5, "celestion"),
+                "blues-drive" => ("dumble", 0.55, "celestion"),
+                "electric-lead" => ("jcm", 0.7, "celestion"),
+                "fuzz-lead" => ("jcm", 0.45, "celestion"),
+                "metal" => ("5153", 0.5, "mesa"),
+                _ => return (id, rig),
+            };
+            rig.amp = Amp::External { id: format!("builtin/{amp}"), input };
+            rig.cab = Cab::Ir { id: format!("builtin/{cab}") };
+            // the overdrive capture and the boosted high-gain one have their drive already
+            if matches!(id, "blues-drive" | "metal") {
+                rig.before.retain(|p| !matches!(p.effect, Effect::Overdrive { .. }));
+            }
+            (id, rig)
+        })
+        .collect()
+}
+
+pub fn rig_preset(id: &str) -> Option<score::rig::Rig> {
+    rig_presets().into_iter().find(|(k, _)| *k == id).map(|(_, r)| r)
+}
+
 /// The rig presets.
 #[tauri::command]
 pub fn sounds_rigs() -> Vec<RigPreset> {
-    score::rig::Rig::presets().into_iter().map(|(id, rig)| RigPreset { id, rig }).collect()
+    rig_presets().into_iter().map(|(id, rig)| RigPreset { id, rig }).collect()
 }
 
 /// The modelled instruments' presets.
@@ -862,7 +895,7 @@ mod tests {
         for (g, id) in [(Group::Guitar, "metal"), (Group::Bass, "bass-drive")] {
             let (score, part) = demo(g);
             let frames = (score::synth::length(&score) * 22_050.0) as usize;
-            let v = Voice::Rig { preset: id.into(), rig: score::rig::Rig::preset(id) };
+            let v = Voice::Rig { preset: id.into(), rig: rig_preset(id) };
             let [l, _] = render(&s, &score, part, &v, 22_050, frames).unwrap();
             let peak = l.iter().fold(0f32, |m, x| m.max(x.abs()));
             assert!(peak > 0.05, "{id}: {peak}");
@@ -873,6 +906,32 @@ mod tests {
         let v: Voice = serde_json::from_str(json).unwrap();
         assert_eq!(v, Voice::Model { preset: "electric-lead".into(), tone: None });
         assert_eq!(serde_json::to_string(&v).unwrap(), json);
+    }
+
+    /// Every rig preset plays the demo through its amp (capture or modelled) and cabinet, and the
+    /// guitars' sit within a few decibels of each other.
+    #[test]
+    fn every_rig_preset_plays() {
+        let s = Sounds::new(PathBuf::from("/nonexistent"));
+        let mut levels = vec![];
+        for (id, rig) in rig_presets() {
+            let bass = rig.guitar.instrument == score::model::ModelInstrument::Bass;
+            let (score, part) = demo(if bass { Group::Bass } else { Group::Guitar });
+            let frames = (score::synth::length(&score) * 22_050.0) as usize;
+            let [l, r] =
+                render(&s, &score, part, &Voice::Rig { preset: id.into(), rig: None }, 22_050, frames).unwrap();
+            assert!(l.iter().chain(&r).all(|x| x.is_finite()), "{id}");
+            let rms = (l.iter().map(|x| x * x).sum::<f32>() / l.len() as f32).sqrt();
+            let peak = l.iter().chain(&r).fold(0f32, |m, x| m.max(x.abs()));
+            eprintln!("{id}: rms {rms:.3} peak {peak:.3}");
+            assert!(peak > 0.05 && peak < 1.5, "{id}: peak {peak}");
+            if !bass {
+                levels.push((id, 20.0 * rms.log10()));
+            }
+        }
+        let lo = levels.iter().map(|l| l.1).fold(f32::MAX, f32::min);
+        let hi = levels.iter().map(|l| l.1).fold(f32::MIN, f32::max);
+        assert!(hi - lo < 9.0, "guitar presets span {:.1} dB: {levels:?}", hi - lo);
     }
 
     /// Lists the real library and downloads one kit from it (network).

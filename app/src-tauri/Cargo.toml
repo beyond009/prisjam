@@ -21,6 +21,8 @@ infer.workspace = true
 midir.workspace = true
 # neural amp captures (.nam) in the rig
 nam-rs = "0.5"
+# the built-in impulse responses, read from memory
+hound.workspace = true
 # TONE3000 sign-in (PKCE) and its answer
 getrandom = "0.3"
 url = "2"

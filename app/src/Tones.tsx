@@ -61,8 +61,12 @@ export function PoweredBy() {
   );
 }
 
-/** Where a tone came from, in a line: its creator on TONE3000, or a file. */
+/** A tone's name: Prisjam's own are translated. */
+export const toneName = (x: Tone) => (x.builtin ? t(x.name) : x.name);
+
+/** Where a tone came from, in a line: Prisjam, its creator on TONE3000, or a file. */
 export function toneSource(x: Tone): string {
+  if (x.builtin) return t("Comes with Prisjam");
   if (!x.from) return t("From a file");
   return x.from.creator ? t("by {who} on TONE3000", { who: x.from.creator }) : "TONE3000";
 }
@@ -193,12 +197,14 @@ export function TonePicker({ kind, current, opener, onPick, onClose }: PickerPro
   // TONE3000's grouped under their tone; files on their own
   const groups: { key: string; head?: Tone; items: Tone[] }[] = [];
   for (const x of list) {
-    const k = x.from ? `t3k-${x.from.toneId}` : "files";
+    const k = x.builtin ? "builtin" : x.from ? `t3k-${x.from.toneId}` : "files";
     let g = groups.find((g) => g.key === k);
     if (!g) groups.push((g = { key: k, head: x.from ? x : undefined, items: [] }));
     g.items.push(x);
   }
-  groups.sort((a, b) => (a.key === "files" ? 1 : b.key === "files" ? -1 : 0));
+  // Prisjam's first, then TONE3000's, then files
+  const rank = (k: string) => (k === "builtin" ? 0 : k === "files" ? 2 : 1);
+  groups.sort((a, b) => rank(a.key) - rank(b.key));
 
   return (
     <div className="tone-picker" ref={ref} style={style} role="dialog" aria-label={kind === "amp" ? t("Amp captures") : t("Cabinet impulse responses")}>
@@ -230,19 +236,22 @@ export function TonePicker({ kind, current, opener, onPick, onClose }: PickerPro
                 </span>
               </div>
             ) : (
-              list.some((x) => x.from) && <div className="tone-group-head"><span>{t("Your files")}</span></div>
+              <div className="tone-group-head">
+                <span>{g.key === "builtin" ? t("Comes with Prisjam") : t("Your files")}</span>
+                {g.key === "builtin" && <span className="tone-credit">{t("from TONE3000's open-source library (MIT)")}</span>}
+              </div>
             )}
             {g.items.map((x) => (
               <div key={x.id} className={`tone-row${x.id === current ? " on" : ""}`}>
                 <button className="tone-choose" onClick={() => choose(x)} disabled={!!busy} aria-pressed={x.id === current}>
-                  <span className="tone-name">{x.name}</span>
+                  <span className="tone-name">{toneName(x)}</span>
                   <span className="tone-meta">
                     {busy === x.id ? t("Downloading…") : !x.file ? t("Downloads when chosen") : x.includesCab ? t("Cabinet included") : x.from?.size && x.from.size !== "standard" ? x.from.size : ""}
                   </span>
                 </button>
-                <button className="icon quiet tone-remove" onClick={() => remove(x)} disabled={!!busy || x.id === current} aria-label={t("Remove {name}", { name: x.name })} title={x.id === current ? t("In use") : t("Remove")}>
+                {!x.builtin && <button className="icon quiet tone-remove" onClick={() => remove(x)} disabled={!!busy || x.id === current} aria-label={t("Remove {name}", { name: x.name })} title={x.id === current ? t("In use") : t("Remove")}>
                   <CloseIcon />
-                </button>
+                </button>}
               </div>
             ))}
           </section>

@@ -3496,6 +3496,7 @@ dependencies = [
  "anyhow",
  "audio-io",
  "getrandom 0.3.4",
+ "hound",
  "infer 0.1.0",
  "midir",
  "nam-rs",

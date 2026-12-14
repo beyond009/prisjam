@@ -1032,4 +1032,13 @@ const ZH: Record<string, string> = {
   "Sign out of TONE3000": "退出 TONE3000 登录",
   Save: "保存",
   "Change app key": "更换应用密钥",
+  "Comes with Prisjam": "Prisjam 内置",
+  "from TONE3000's open-source library (MIT)": "来自 TONE3000 的开源库（MIT 许可）",
+  "American Clean": "美式清音",
+  "Solid-State Clean": "晶体管清音",
+  "British Crunch": "英式轻失真",
+  "Boutique Overdrive": "精品过载",
+  "Modern High Gain": "现代高增益",
+  "4×12 British": "4×12 英式箱",
+  "4×12 Modern": "4×12 现代箱",
 };

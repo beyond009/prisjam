@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type P
 import { createPortal } from "react-dom";
 import type { AmpVoicing, Division, EffectType, Pedal, Rig, RigAmp, RigCab, Tone, ToneModel } from "./api";
 import { t } from "./i18n";
-import { licenseName, openTone3000, toneSource, TonePicker, useTone } from "./Tones";
+import { licenseName, openTone3000, toneName, toneSource, TonePicker, useTone } from "./Tones";
 import { CloseIcon, PlusIcon } from "./ui";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -163,8 +163,8 @@ function Borrowed({ id, kind, empty }: { id: string; kind: "amp" | "ir"; empty: 
   if (!tone) return <span className="borrowed-name missing">{empty}</span>;
   return (
     <>
-      <span className="borrowed-name" title={tone.name}>
-        {tone.name}
+      <span className="borrowed-name" title={toneName(tone)}>
+        {toneName(tone)}
       </span>
       <span className="borrowed-from">
         {tone.from?.url ? (

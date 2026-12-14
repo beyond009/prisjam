@@ -277,6 +277,7 @@ fn listed(info: &ToneInfo, models: Vec<ModelInfo>) -> Vec<Tone> {
             }),
             // keep TONE3000's order within the tone
             added: t.saturating_sub(i as u64),
+            builtin: false,
         })
         .collect()
 }

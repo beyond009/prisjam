@@ -137,6 +137,8 @@ export type Tone = {
   includesCab: boolean | null;
   from: ToneOrigin | null;
   added: number;
+  /** Comes with Prisjam: always there, can't be removed. */
+  builtin: boolean;
 };
 export type Tone3000Status = { hasKey: boolean; ownKey: boolean; signedIn: boolean; picking: boolean };
 /** A guitar's rig (crates/score rig.rs `Rig`). */

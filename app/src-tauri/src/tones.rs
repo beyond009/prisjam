@@ -57,6 +57,67 @@ pub struct Tone {
     pub from: Option<Origin>,
     /// Seconds since 1970.
     pub added: u64,
+    /// Comes with Prisjam (`BUILTIN`): always there, can't be removed.
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+/// A tone that comes with Prisjam: the files in `tones/` (see its README for where they come
+/// from and their licence).
+struct Builtin {
+    id: &'static str,
+    kind: Kind,
+    name: &'static str,
+    bytes: &'static [u8],
+}
+
+const BUILTIN: &[Builtin] = &[
+    Builtin {
+        id: "builtin/deluxe",
+        kind: Kind::Amp,
+        name: "American Clean",
+        bytes: include_bytes!("../tones/deluxe.nam"),
+    },
+    Builtin { id: "builtin/jc", kind: Kind::Amp, name: "Solid-State Clean", bytes: include_bytes!("../tones/jc.nam") },
+    Builtin { id: "builtin/jcm", kind: Kind::Amp, name: "British Crunch", bytes: include_bytes!("../tones/jcm.nam") },
+    Builtin {
+        id: "builtin/dumble",
+        kind: Kind::Amp,
+        name: "Boutique Overdrive",
+        bytes: include_bytes!("../tones/dumble.nam"),
+    },
+    Builtin {
+        id: "builtin/5153",
+        kind: Kind::Amp,
+        name: "Modern High Gain",
+        bytes: include_bytes!("../tones/5153.nam"),
+    },
+    Builtin {
+        id: "builtin/celestion",
+        kind: Kind::Ir,
+        name: "4×12 British",
+        bytes: include_bytes!("../tones/celestion.wav"),
+    },
+    Builtin { id: "builtin/mesa", kind: Kind::Ir, name: "4×12 Modern", bytes: include_bytes!("../tones/mesa.wav") },
+];
+
+fn builtin(id: &str) -> Option<&'static Builtin> {
+    BUILTIN.iter().find(|b| b.id == id)
+}
+
+fn builtin_tone(b: &Builtin) -> Tone {
+    Tone {
+        id: b.id.into(),
+        kind: b.kind,
+        name: b.name.into(),
+        // never read from the tones folder; set, so it counts as there
+        file: Some(b.id.into()),
+        gear: Some(if b.kind == Kind::Amp { "amp" } else { "cab" }.into()),
+        includes_cab: Some(b.kind == Kind::Ir),
+        from: None,
+        added: 0,
+        builtin: true,
+    }
 }
 
 type IrKey = (String, u32);
@@ -116,16 +177,17 @@ impl Tones {
         Ok(())
     }
 
-    /// Newest first.
+    /// Prisjam's own, then the person's, newest first.
     pub fn list(&self) -> Vec<Tone> {
-        self.with_list(|l| {
-            let mut v = l.clone();
-            v.sort_by_key(|t| std::cmp::Reverse(t.added));
-            v
-        })
+        let mut v: Vec<Tone> = self.with_list(|l| l.clone());
+        v.sort_by_key(|t| std::cmp::Reverse(t.added));
+        BUILTIN.iter().map(builtin_tone).chain(v).collect()
     }
 
     pub fn get(&self, id: &str) -> Option<Tone> {
+        if let Some(b) = builtin(id) {
+            return Some(builtin_tone(b));
+        }
         self.with_list(|l| l.iter().find(|t| t.id == id).cloned())
     }
 
@@ -166,11 +228,22 @@ impl Tones {
         std::fs::create_dir_all(&self.dir)?;
         let file = format!("{}.{ext}", id.replace('/', "-"));
         std::fs::write(self.dir.join(&file), &bytes)?;
-        self.put(Tone { id, kind, name, file: Some(file), gear, includes_cab, from: None, added: now() })
+        self.put(Tone {
+            id,
+            kind,
+            name,
+            file: Some(file),
+            gear,
+            includes_cab,
+            from: None,
+            added: now(),
+            builtin: false,
+        })
     }
 
     /// Takes a tone off the list and deletes its file.
     pub fn remove(&self, id: &str) -> Result<()> {
+        ensure!(builtin(id).is_none(), "the tones that come with Prisjam can't be removed");
         let gone = self.with_list(|l| {
             let at = l.iter().position(|t| t.id == id)?;
             let t = l.remove(at);
@@ -228,7 +301,10 @@ impl Tones {
         if let Some(m) = self.models.lock().unwrap().get(id) {
             return Ok(m.clone());
         }
-        let bytes = std::fs::read(self.path(id)?)?;
+        let bytes = match builtin(id) {
+            Some(b) => b.bytes.to_vec(),
+            None => std::fs::read(self.path(id)?)?,
+        };
         let m = Arc::new(check_nam(&bytes)?);
         self.models.lock().unwrap().insert(id.to_string(), m.clone());
         Ok(m)
@@ -240,7 +316,11 @@ impl Tones {
         if let Some(v) = self.irs.lock().unwrap().get(&key) {
             return Ok(v.clone());
         }
-        let v = Arc::new(load_ir(&self.path(id)?, rate)?);
+        let audio = match builtin(id) {
+            Some(b) => wav_bytes(b.bytes)?,
+            None => audio_io::decode(&self.path(id)?)?,
+        };
+        let v = Arc::new(load_ir(audio, rate)?);
         self.irs.lock().unwrap().insert(key, v.clone());
         Ok(v)
     }
@@ -262,8 +342,7 @@ fn check_ir(path: &Path) -> Result<()> {
 
 /// An impulse response, mixed to mono, at `rate`, its silent tail cut and at most `IR_SECONDS`
 /// long. Its loudness doesn't matter: the rig keeps the level the cabinet is given.
-fn load_ir(path: &Path, rate: u32) -> Result<Vec<f32>> {
-    let a = audio_io::decode(path)?;
+fn load_ir(a: audio_io::Audio, rate: u32) -> Result<Vec<f32>> {
     let n = a.channels.len().max(1) as f32;
     let mono: Vec<f32> = (0..a.frames()).map(|i| a.channels.iter().map(|c| c[i]).sum::<f32>() / n).collect();
     let a = audio_io::resample(&audio_io::Audio { sample_rate: a.sample_rate, channels: vec![mono] }, rate)?;
@@ -280,6 +359,22 @@ fn load_ir(path: &Path, rate: u32) -> Result<Vec<f32>> {
         *x *= 1.0 - (k as f32 + 1.0) / (fade as f32 + 1.0);
     }
     Ok(v)
+}
+
+/// A WAV file in memory (a built-in impulse response), 16/24/32-bit integer or 32-bit float.
+fn wav_bytes(bytes: &[u8]) -> Result<audio_io::Audio> {
+    let r = hound::WavReader::new(std::io::Cursor::new(bytes))?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.into_samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
+            r.into_samples::<i32>().map(|v| v.map(|v| v as f32 * scale)).collect::<Result<_, _>>()?
+        }
+    };
+    let channels = (0..ch).map(|c| samples.iter().skip(c).step_by(ch).copied().collect()).collect();
+    Ok(audio_io::Audio { sample_rate: spec.sample_rate, channels })
 }
 
 /// Plays a capture over a take, in place, at `rate`. A capture runs at its own rate, so the take
@@ -425,7 +520,7 @@ mod tests {
         assert_eq!(t.includes_cab, Some(false));
         // the same file again is the same tone
         assert_eq!(tones.import(&f).unwrap().id, t.id);
-        assert_eq!(Tones::new(d.join("tones")).list().len(), 1);
+        assert_eq!(Tones::new(d.join("tones")).list().len(), BUILTIN.len() + 1);
 
         let m = tones.model(&t.id).unwrap();
         let rate = 44_100;
@@ -465,7 +560,7 @@ mod tests {
         assert!(diff < 1e-4, "pieces differ from one go by {diff}");
 
         tones.remove(&t.id).unwrap();
-        assert!(tones.list().is_empty());
+        assert_eq!(tones.list().len(), BUILTIN.len());
         assert!(tones.model(&t.id).is_err());
     }
 
@@ -486,6 +581,27 @@ mod tests {
         // the silent second of the file is cut
         assert!(v.len() < 44_100 / 2, "{}", v.len());
         assert!(v.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn the_built_in_tones_load_and_stay() {
+        let tones = Tones::new(temp("builtin").join("tones"));
+        for b in BUILTIN {
+            match b.kind {
+                Kind::Amp => {
+                    let m = tones.model(b.id).unwrap();
+                    let mut x: Vec<f32> = (0..44_100).map(|i| 0.3 * (i as f32 * 0.0157).sin()).collect();
+                    play(&m, &mut x, 44_100).unwrap();
+                    assert!(x.iter().all(|v| v.is_finite()) && x.iter().any(|v| v.abs() > 1e-3), "{}", b.id);
+                }
+                Kind::Ir => {
+                    let v = tones.ir(b.id, 44_100).unwrap();
+                    assert!(v.len() > 1000 && v.len() <= 44_100, "{} {}", b.id, v.len());
+                }
+            }
+            assert!(tones.remove(b.id).is_err());
+        }
+        assert_eq!(tones.list().iter().filter(|t| t.builtin).count(), BUILTIN.len());
     }
 
     #[test]
@@ -517,5 +633,41 @@ mod timing {
         super::play(&m, &mut x, rate).unwrap();
         let peak = x.iter().fold(0f32, |a, v| a.max(v.abs()));
         eprintln!("{secs} s of guitar through {path}: {:.2} s, peak {peak:.3}", t.elapsed().as_secs_f32());
+    }
+}
+
+#[cfg(test)]
+mod character {
+    /// How much each built-in capture distorts a guitar-level sine (110 Hz, DI peaks -10 dBFS):
+    /// `cargo test -p prisjam-app --release --lib -- --ignored builtin_drive --nocapture`
+    #[test]
+    #[ignore]
+    fn builtin_drive() {
+        let tones = super::Tones::new(std::env::temp_dir().join("prisjam-drive"));
+        let rate = 48_000u32;
+        let f = 110.0f32;
+        for b in super::BUILTIN.iter().filter(|b| b.kind == super::Kind::Amp) {
+            let m = tones.model(b.id).unwrap();
+            let mut prev = 0f32;
+            for amp in [0.01f32, 0.1, 0.316] {
+                let mut x: Vec<f32> =
+                    (0..rate).map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * f / rate as f32).sin()).collect();
+                super::play(&m, &mut x, rate).unwrap();
+                let tail = &x[rate as usize / 2..];
+                let mag = |h: f32| {
+                    let w = 2.0 * std::f32::consts::PI * f * h / rate as f32;
+                    let (re, im) = tail.iter().enumerate().fold((0f32, 0f32), |(re, im), (i, v)| {
+                        (re + v * (w * i as f32).cos(), im - v * (w * i as f32).sin())
+                    });
+                    (re * re + im * im).sqrt()
+                };
+                let fund = mag(1.0);
+                let harm = (2..=9).map(|h| mag(h as f32).powi(2)).sum::<f32>().sqrt();
+                let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
+                let grew = if prev > 0.0 { 20.0 * (rms / prev).log10() } else { 0.0 };
+                prev = rms;
+                eprintln!("{:>18} in {:.2}: THD {:>5.1}%, out +{grew:.1} dB", b.name, amp, 100.0 * harm / fund);
+            }
+        }
     }
 }

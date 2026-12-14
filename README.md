@@ -170,5 +170,9 @@ Prisjam's code is licensed under either of [Apache License 2.0](LICENSE-APACHE) 
 [MIT](LICENSE-MIT), at your option. The models are not part of this repository and keep their own
 licences (see Models).
 
+The amp captures and cabinet impulse responses built into the rig (`app/src-tauri/tones/`) come
+from TONE3000's open-source [nam-wasm](https://github.com/tone-3000/nam-wasm) library, under the
+MIT licence; see that folder's README.
+
 Unless you say otherwise, any contribution you submit for inclusion is dual-licensed as above,
 without any additional terms.

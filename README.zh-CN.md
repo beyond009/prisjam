@@ -73,4 +73,6 @@ App 从 [huggingface.co/d0d0d9/prisjam-models](https://huggingface.co/d0d0d9/pri
 
 Prisjam 的代码可任选 [Apache License 2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT) 授权。模型不在本仓库中，各自沿用原有许可（见上文“模型”）。
 
+音色台内置的音箱模型和箱体脉冲响应（`app/src-tauri/tones/`）来自 TONE3000 的开源库 [nam-wasm](https://github.com/tone-3000/nam-wasm)，按 MIT 许可使用，详见该文件夹的 README。
+
 除非你另行声明，你提交的贡献都按上述双许可授权，不附加其他条款。
