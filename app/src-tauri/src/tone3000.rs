@@ -10,8 +10,10 @@
 //! choose among them; each is downloaded when first chosen, never ahead (TONE3000's terms: only
 //! on the person's request, no caching of the catalog).
 //!
-//! The app's key (a publishable `t3k_pub_…` key: safe to ship, it only names the app) comes from
-//! the build (`PRISJAM_TONE3000_KEY`) or from Settings.
+//! The app's key is a publishable `t3k_pub_…` key: TONE3000 makes it safe to ship (it only names
+//! the app; every request is made with the signed-in person's own token). Prisjam's is built in;
+//! `PRISJAM_TONE3000_KEY` at build time, or a key typed in the picker, replaces it. The secret
+//! `t3k_cs_` key is for servers and never goes in the app.
 
 use crate::tones::{Kind, Origin, Tone};
 use crate::{err, CmdResult};
@@ -27,6 +29,8 @@ use tauri::Manager;
 
 const SITE: &str = "https://www.tone3000.com";
 const API: &str = "https://www.tone3000.com/api/v1";
+/// Prisjam's publishable key (see the top).
+const APP_KEY: &str = "t3k_pub_KFAKSrhVMccKe4z4VuhpPFjRUIc7Soee";
 /// How long the browser page may stay open before the pick is given up.
 const WAIT: Duration = Duration::from_secs(15 * 60);
 
@@ -67,7 +71,7 @@ fn key(saved: &Saved) -> Option<String> {
     saved
         .key
         .clone()
-        .or_else(|| option_env!("PRISJAM_TONE3000_KEY").map(str::to_string))
+        .or_else(|| Some(option_env!("PRISJAM_TONE3000_KEY").unwrap_or(APP_KEY).to_string()))
         .filter(|k| !k.trim().is_empty())
 }
 
