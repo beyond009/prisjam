@@ -69,6 +69,9 @@ struct Builtin {
     kind: Kind,
     name: &'static str,
     bytes: &'static [u8],
+    /// Which size of an A2 capture plays (0 the smallest, 1 the full one): the small one where
+    /// it is within about 2% of the full one (`slim_error`), 2.4 times as fast.
+    slim: f32,
 }
 
 const BUILTIN: &[Builtin] = &[
@@ -77,28 +80,50 @@ const BUILTIN: &[Builtin] = &[
         kind: Kind::Amp,
         name: "American Clean",
         bytes: include_bytes!("../tones/deluxe.nam"),
+        slim: 0.0,
     },
-    Builtin { id: "builtin/jc", kind: Kind::Amp, name: "Solid-State Clean", bytes: include_bytes!("../tones/jc.nam") },
-    Builtin { id: "builtin/jcm", kind: Kind::Amp, name: "British Crunch", bytes: include_bytes!("../tones/jcm.nam") },
+    Builtin {
+        id: "builtin/jc",
+        kind: Kind::Amp,
+        name: "Solid-State Clean",
+        bytes: include_bytes!("../tones/jc.nam"),
+        slim: 0.0,
+    },
+    Builtin {
+        id: "builtin/jcm",
+        kind: Kind::Amp,
+        name: "British Crunch",
+        bytes: include_bytes!("../tones/jcm.nam"),
+        slim: 0.0,
+    },
     Builtin {
         id: "builtin/dumble",
         kind: Kind::Amp,
         name: "Boutique Overdrive",
         bytes: include_bytes!("../tones/dumble.nam"),
+        slim: 0.0,
     },
     Builtin {
         id: "builtin/5153",
         kind: Kind::Amp,
         name: "Modern High Gain",
         bytes: include_bytes!("../tones/5153.nam"),
+        slim: 1.0,
     },
     Builtin {
         id: "builtin/celestion",
         kind: Kind::Ir,
         name: "4×12 British",
         bytes: include_bytes!("../tones/celestion.wav"),
+        slim: 0.0,
     },
-    Builtin { id: "builtin/mesa", kind: Kind::Ir, name: "4×12 Modern", bytes: include_bytes!("../tones/mesa.wav") },
+    Builtin {
+        id: "builtin/mesa",
+        kind: Kind::Ir,
+        name: "4×12 Modern",
+        bytes: include_bytes!("../tones/mesa.wav"),
+        slim: 0.0,
+    },
 ];
 
 fn builtin(id: &str) -> Option<&'static Builtin> {
@@ -310,6 +335,11 @@ impl Tones {
         Ok(m)
     }
 
+    /// Which size of an A2 capture plays: a built-in one's own; the full one otherwise.
+    pub fn slim(&self, id: &str) -> f32 {
+        builtin(id).map_or(1.0, |b| b.slim)
+    }
+
     /// The impulse response at `rate`, mono.
     pub fn ir(&self, id: &str, rate: u32) -> Result<Arc<Vec<f32>>> {
         let key = (id.to_string(), rate);
@@ -378,48 +408,99 @@ fn wav_bytes(bytes: &[u8]) -> Result<audio_io::Audio> {
 }
 
 /// Plays a capture over a take, in place, at `rate`. A capture runs at its own rate, so the take
-/// is resampled to it and back. Long takes are cut into pieces played on every core; each piece
-/// starts by playing what came before it (a capture remembers a short time back, half a second
-/// at most), so the pieces join without a seam.
-pub fn play(model: &NamModel, x: &mut [f32], rate: u32) -> Result<()> {
-    let probe = nam_rs::Model::from_nam(model).map_err(|e| anyhow::anyhow!("{e}"))?;
+/// is resampled to it and back. Only the stretches that sound are played (a part rests for much
+/// of a song): silence through a capture comes out as the capture's silence, so the rest is that.
+/// The stretches, cut into pieces, are played on every core; each piece starts by playing what
+/// came before it (a capture remembers a short time back, half a second at most), so the pieces
+/// join without a seam.
+pub fn play(model: &NamModel, x: &mut [f32], rate: u32, slim: f32) -> Result<()> {
+    let built = || -> Result<nam_rs::Model> {
+        let mut m = nam_rs::Model::from_nam(model).map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(sl) = m.as_slimmable_mut() {
+            sl.set_slim_size_and_reset(slim);
+        }
+        Ok(m)
+    };
+    let mut probe = built()?;
     let own = probe.expected_sample_rate().round() as u32;
     let memory = (probe.receptive_field().max(1)).min(own as usize / 2) + own as usize / 100;
+    // what the capture puts out for silence, once settled
+    let rest = {
+        let mut z = vec![0f32; memory];
+        z.chunks_mut(4096).for_each(|b| probe.process_buffer(b));
+        z.last().copied().unwrap_or(0.0)
+    };
     drop(probe);
     let len = x.len();
-    let mut at_own = if own == rate {
+    let src = if own == rate {
         x.to_vec()
     } else {
         let a = audio_io::Audio { sample_rate: rate, channels: vec![x.to_vec()] };
         audio_io::resample(&a, own)?.channels.into_iter().next().unwrap_or_default()
     };
+    let n = src.len();
+
+    // the stretches that sound (a gap shorter than twice the capture's memory is played
+    // through), each with the memory after it, where the capture still answers what came before
+    const QUIET: f32 = 1e-4; // -80 dB below full scale; a guitar comes in at about -10 dB
+    let mut spans: Vec<(usize, usize)> = vec![];
+    let mut i = 0;
+    while i < n {
+        if src[i].abs() <= QUIET {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut last = i;
+        while i < n && i - last < 2 * memory {
+            if src[i].abs() > QUIET {
+                last = i;
+            }
+            i += 1;
+        }
+        let end = (last + 1 + memory).min(n);
+        match spans.last_mut() {
+            Some(p) if start <= p.1 => p.1 = p.1.max(end),
+            _ => spans.push((start, end)),
+        }
+        i = end.max(i);
+    }
+
+    // the pieces, about one per core and at least two seconds long
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get()).max(1);
-    let piece = (at_own.len().div_ceil(cores)).max(own as usize * 2);
-    let src = at_own.clone();
-    std::thread::scope(|s| -> Result<()> {
-        let jobs: Vec<_> = at_own
-            .chunks_mut(piece)
-            .enumerate()
-            .map(|(i, out)| {
-                let src = &src;
-                s.spawn(move || -> Result<()> {
-                    let mut m = nam_rs::Model::from_nam(model).map_err(|e| anyhow::anyhow!("{e}"))?;
-                    let start = i * piece;
-                    let lead = memory.min(start);
-                    let mut buf = src[start - lead..start + out.len()].to_vec();
-                    for block in buf.chunks_mut(4096) {
-                        m.process_buffer(block);
+    let sounding: usize = spans.iter().map(|(a, b)| b - a).sum();
+    let piece = sounding.div_ceil(cores).max(own as usize * 2);
+    let jobs: Vec<(usize, usize)> =
+        spans.iter().flat_map(|&(a, b)| (a..b).step_by(piece).map(move |p| (p, (p + piece).min(b)))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let played: Vec<Vec<(usize, Vec<f32>)>> = std::thread::scope(|s| -> Result<_> {
+        let workers: Vec<_> = (0..cores.min(jobs.len()))
+            .map(|_| {
+                let (src, jobs, next) = (&src, &jobs, &next);
+                s.spawn(move || -> Result<Vec<(usize, Vec<f32>)>> {
+                    let mut m = built()?;
+                    let mut out = vec![];
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(a, b)) = jobs.get(k) else { break };
+                        m.reset();
+                        let lead = memory.min(a);
+                        let mut buf = src[a - lead..b].to_vec();
+                        buf.chunks_mut(4096).for_each(|block| m.process_buffer(block));
+                        buf.drain(..lead);
+                        out.push((a, buf));
                     }
-                    out.copy_from_slice(&buf[lead..]);
-                    Ok(())
+                    Ok(out)
                 })
             })
             .collect();
-        for j in jobs {
-            j.join().map_err(|_| anyhow::anyhow!("the capture stopped"))??;
-        }
-        Ok(())
+        workers.into_iter().map(|w| w.join().map_err(|_| anyhow::anyhow!("the capture stopped"))?).collect()
     })?;
+    let mut at_own = vec![rest; n];
+    for (a, buf) in played.into_iter().flatten() {
+        at_own[a..a + buf.len()].copy_from_slice(&buf);
+    }
+
     if own != rate {
         let a = audio_io::Audio { sample_rate: own, channels: vec![at_own] };
         at_own = audio_io::resample(&a, rate)?.channels.into_iter().next().unwrap_or_default();
@@ -527,7 +608,7 @@ mod tests {
         let mut x: Vec<f32> =
             (0..rate * 3).map(|i| 0.3 * (i as f32 * 2.0 * std::f32::consts::PI * 110.0 / rate as f32).sin()).collect();
         let dry = x.clone();
-        play(&m, &mut x, rate as u32).unwrap();
+        play(&m, &mut x, rate as u32, 1.0).unwrap();
         assert_eq!(x.len(), dry.len());
         assert!(x.iter().all(|v| v.is_finite()));
         assert!(x.iter().map(|v| v * v).sum::<f32>() > 0.0);
@@ -564,6 +645,37 @@ mod tests {
         assert!(tones.model(&t.id).is_err());
     }
 
+    /// A take with long rests, played only where it sounds, comes out as played in one go.
+    #[test]
+    fn rests_are_skipped_without_a_trace() {
+        let tones = Tones::new(temp("rests").join("tones"));
+        let m = tones.model("builtin/jcm").unwrap();
+        let rate = 48_000usize;
+        let mut x = vec![0f32; rate * 12];
+        for (k, start) in [rate / 2, rate * 4, rate * 4 + rate / 3, rate * 9].into_iter().enumerate() {
+            for i in 0..rate {
+                let t = i as f32 / rate as f32;
+                x[start + i] +=
+                    0.3 * (-t * 3.0).exp() * (t * 2.0 * std::f32::consts::PI * (110.0 + 40.0 * k as f32)).sin();
+            }
+        }
+        let mut whole = x.clone();
+        let mut mm = nam_rs::Model::from_nam(&m).unwrap();
+        whole.chunks_mut(4096).for_each(|b| mm.process_buffer(b));
+        let (mut px, mut py) = (0f32, 0f32);
+        let r = 1.0 - 2.0 * std::f32::consts::PI * 10.0 / rate as f32;
+        for v in whole.iter_mut() {
+            let y = *v - px + r * py;
+            px = *v;
+            py = y;
+            *v = y;
+        }
+        play(&m, &mut x, rate as u32, 1.0).unwrap();
+        let peak = whole.iter().fold(0f32, |a, v| a.max(v.abs()));
+        let diff = x.iter().zip(&whole).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(diff < peak * 1e-3, "differs by {diff} (peak {peak})");
+    }
+
     #[test]
     fn an_impulse_response_comes_in_at_the_render_rate() {
         let d = temp("ir");
@@ -591,7 +703,7 @@ mod tests {
                 Kind::Amp => {
                     let m = tones.model(b.id).unwrap();
                     let mut x: Vec<f32> = (0..44_100).map(|i| 0.3 * (i as f32 * 0.0157).sin()).collect();
-                    play(&m, &mut x, 44_100).unwrap();
+                    play(&m, &mut x, 44_100, 1.0).unwrap();
                     assert!(x.iter().all(|v| v.is_finite()) && x.iter().any(|v| v.abs() > 1e-3), "{}", b.id);
                 }
                 Kind::Ir => {
@@ -630,7 +742,7 @@ mod timing {
             .map(|i| 0.3 * (i as f32 * 2.0 * std::f32::consts::PI * 110.0 / rate as f32).sin())
             .collect();
         let t = std::time::Instant::now();
-        super::play(&m, &mut x, rate).unwrap();
+        super::play(&m, &mut x, rate, 1.0).unwrap();
         let peak = x.iter().fold(0f32, |a, v| a.max(v.abs()));
         eprintln!("{secs} s of guitar through {path}: {:.2} s, peak {peak:.3}", t.elapsed().as_secs_f32());
     }
@@ -638,6 +750,36 @@ mod timing {
 
 #[cfg(test)]
 mod character {
+    /// How far each built-in capture's small size is from its full size, on a guitar take:
+    /// `cargo test -p prisjam-app --release --lib -- --ignored slim_error --nocapture`
+    #[test]
+    #[ignore]
+    fn slim_error() {
+        let tones = super::Tones::new(std::env::temp_dir().join("prisjam-slim"));
+        let (score, part) = crate::sounds::demo_for_tests();
+        let rate = 48_000u32;
+        let frames = (score::synth::length(&score) * rate as f64) as usize;
+        let rig = crate::sounds::rig_preset("electric-crunch").unwrap();
+        let score::sound::Part::Track(ti) = part else { return };
+        for b in super::BUILTIN.iter().filter(|b| b.kind == super::Kind::Amp) {
+            let m = tones.model(b.id).unwrap();
+            let x = score::rig::di(&score, ti, &rig, 0, 0.0, rate, frames);
+            let run = |size: f32| {
+                let mut mm = nam_rs::Model::from_nam(&m).unwrap();
+                if let Some(sl) = mm.as_slimmable_mut() {
+                    sl.set_slim_size_and_reset(size);
+                }
+                let mut y = x.clone();
+                y.chunks_mut(4096).for_each(|c| mm.process_buffer(c));
+                y
+            };
+            let (big, small) = (run(1.0), run(0.0));
+            let e: f32 = big.iter().zip(&small).map(|(a, b)| (a - b).powi(2)).sum();
+            let p: f32 = big.iter().map(|a| a * a).sum();
+            eprintln!("{:>18}: small vs full ESR {:.2}% ({:.1} dB)", b.name, 100.0 * e / p, 10.0 * (e / p).log10());
+        }
+    }
+
     /// How much each built-in capture distorts a guitar-level sine (110 Hz, DI peaks -10 dBFS):
     /// `cargo test -p prisjam-app --release --lib -- --ignored builtin_drive --nocapture`
     #[test]
@@ -652,7 +794,7 @@ mod character {
             for amp in [0.01f32, 0.1, 0.316] {
                 let mut x: Vec<f32> =
                     (0..rate).map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * f / rate as f32).sin()).collect();
-                super::play(&m, &mut x, rate).unwrap();
+                super::play(&m, &mut x, rate, 1.0).unwrap();
                 let tail = &x[rate as usize / 2..];
                 let mag = |h: f32| {
                     let w = 2.0 * std::f32::consts::PI * f * h / rate as f32;

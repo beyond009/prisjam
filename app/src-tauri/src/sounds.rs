@@ -469,9 +469,9 @@ fn render_rig(
     frames: usize,
 ) -> Result<[Vec<f32>; 2]> {
     use score::rig::{Amp, Cab, Hooks};
-    let model = match &rig.amp {
-        Amp::External { id, .. } => Some(sounds.tones.model(id)?),
-        _ => None,
+    let (model, slim) = match &rig.amp {
+        Amp::External { id, .. } => (Some(sounds.tones.model(id)?), sounds.tones.slim(id)),
+        _ => (None, 1.0),
     };
     let ir = match &rig.cab {
         Cab::Ir { id } => Some(sounds.tones.ir(id, rate)?),
@@ -480,14 +480,23 @@ fn render_rig(
     let failed: Mutex<Option<anyhow::Error>> = Mutex::default();
     let amp = |x: &mut [f32]| {
         if let Some(m) = &model {
-            if let Err(e) = crate::tones::play(m, x, rate) {
+            let t = std::time::Instant::now();
+            let r = crate::tones::play(m, x, rate, slim);
+            if std::env::var("PRISJAM_TIMING").is_ok() {
+                eprintln!("  capture: {:.2} s", t.elapsed().as_secs_f32());
+            }
+            if let Err(e) = r {
                 failed.lock().unwrap().get_or_insert(e);
             }
         }
     };
     let hooks =
         Hooks { amp: model.is_some().then_some(&amp as &score::rig::AmpHook), ir: ir.as_deref().map(|v| &v[..]) };
+    let t = std::time::Instant::now();
     let out = score::rig::render_rig(score, part, rig, &hooks, rate, frames);
+    if std::env::var("PRISJAM_TIMING").is_ok() {
+        eprintln!("rig {part:?}: {:.2} s", t.elapsed().as_secs_f32());
+    }
     match failed.into_inner().unwrap() {
         Some(e) => Err(e),
         None => Ok(out),
@@ -500,6 +509,11 @@ fn louder([mut l, mut r]: [Vec<f32>; 2]) -> [Vec<f32>; 2] {
         *x *= 1.6;
     }
     [l, r]
+}
+
+#[cfg(test)]
+pub fn demo_for_tests() -> (score::Score, Part) {
+    demo(Group::Guitar)
 }
 
 /// A few seconds to hear a sound by: a rock beat and a fill for a kit, chords and a riff for a
@@ -757,6 +771,32 @@ pub async fn sounds_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a part's time goes: `PRISJAM_TAB=… PRISJAM_PART=2 cargo test … --ignored rig_stages --nocapture`
+    #[test]
+    #[ignore]
+    fn rig_stages() {
+        let Ok(path) = std::env::var("PRISJAM_TAB") else { return };
+        let ti: usize = std::env::var("PRISJAM_PART").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let (score, _) = score::read(&std::fs::read(&path).unwrap()).unwrap();
+        let sounds = Sounds::new(PathBuf::from("/nonexistent"));
+        let rate = 44_100;
+        let frames = (score::synth::length(&score) * rate as f64) as usize;
+        let v = default_voice(&score, Part::Track(ti));
+        let Voice::Rig { preset, .. } = &v else { return eprintln!("{v:?}") };
+        let rig = rig_preset(preset).unwrap();
+        eprintln!("track {ti} {:?} program {}: {preset}", score.tracks[ti].instrument, score.tracks[ti].program);
+        let t = std::time::Instant::now();
+        let mut x = score::rig::di(&score, ti, &rig, 0, 0.0, rate, frames);
+        eprintln!("di {:.2}", t.elapsed().as_secs_f32());
+        let t = std::time::Instant::now();
+        score::rig::amp_and_cab(&mut x, &rig, &score::rig::Hooks::default(), rate);
+        eprintln!("amp+cab (no hooks) {:.2}", t.elapsed().as_secs_f32());
+        let t = std::time::Instant::now();
+        let _ = score::rig::finish(vec![x.clone(), x], &score, &rig, rate);
+        eprintln!("finish {:.2}", t.elapsed().as_secs_f32());
+        let _ = sounds;
+    }
 
     /// How long a whole tab takes to play out with the default voices, beside the sampled ones:
     /// `PRISJAM_TAB=song.gp4 cargo test -p prisjam-app --release --lib -- --ignored default_voices_speed --nocapture`
