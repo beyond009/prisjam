@@ -508,10 +508,13 @@ export default function App() {
 
   useEffect(() => {
     const un = getCurrentWebview().onDragDropEvent((e) => {
-      if (e.payload.type === "enter" || e.payload.type === "over") setDragging(true);
+      // something dragged inside the window, not files from outside
+      if (e.payload.type === "enter" && e.payload.paths.length === 0) return;
+      if (e.payload.type === "enter") setDragging(true);
       else if (e.payload.type === "leave") setDragging(false);
       else if (e.payload.type === "drop") {
         setDragging(false);
+        if (e.payload.paths.length === 0) return;
         const audio = e.payload.paths.filter((p) => AUDIO_EXTS.includes(p.split(".").pop()?.toLowerCase() ?? ""));
         if (audio.length) importPaths(audio);
         else setError(t("That isn't an audio file. Drop an mp3, wav, flac, m4a or ogg file."));

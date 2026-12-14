@@ -5,7 +5,7 @@
 // centre and its edge), the pedals in the amp's effects loop, and the room. Pedals are added from
 // a menu, switched on and off by their footswitch, dragged to reorder (across the amp too) and
 // taken off. It opens as a drawer over the score with the part still playing.
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { AmpVoicing, Division, EffectType, Pedal, Rig, RigAmp, RigCab, Tone, ToneModel } from "./api";
 import { t } from "./i18n";
@@ -397,7 +397,7 @@ function PedalBox({
   pedal: Pedal;
   onChange: (p: Pedal) => void;
   onRemove: () => void;
-  dragProps: { draggable: boolean; onDragStart: (e: DragEvent) => void; onDragEnd: () => void };
+  dragProps: { onPointerDown: (e: RPointerEvent<HTMLDivElement>) => void; lifted: { dx: number; dy: number } | null };
 }) {
   const spec = EFFECTS[pedal.type];
   const num = (key: string) => Number(pedal[key] ?? 0);
@@ -405,9 +405,14 @@ function PedalBox({
   return (
     <div className="rig-unit rig-pedal-unit">
       <div
-        className={`pedal${pedal.on ? " on" : ""}${spec.light ? " light" : ""}${big ? " wide" : ""}`}
-        style={{ ["--paint" as string]: spec.paint } as CSSProperties}
-        {...dragProps}
+        className={`pedal${pedal.on ? " on" : ""}${spec.light ? " light" : ""}${big ? " wide" : ""}${dragProps.lifted ? " lifted" : ""}`}
+        style={
+          {
+            ["--paint" as string]: spec.paint,
+            ...(dragProps.lifted ? { ["--dx" as string]: `${dragProps.lifted.dx}px`, ["--dy" as string]: `${dragProps.lifted.dy}px` } : {}),
+          } as CSSProperties
+        }
+        onPointerDown={dragProps.onPointerDown}
         title={t("Drag to move it along the chain")}
       >
         <button className="pedal-remove" onClick={onRemove} aria-label={t("Take off {name}", { name: t(spec.name) })} title={t("Take it off the board")}>
@@ -668,8 +673,12 @@ type Where = { list: "before" | "after"; i: number };
 
 export function RigDrawer({ title, rig, preset, moved, onChange, onClose }: Props) {
   const set = (p: Partial<Rig>) => onChange({ ...rig, ...p });
-  const dragging = useRef<Where | null>(null);
   const [drop, setDrop] = useState<Where | null>(null);
+  // a pedal picked up and carried along the chain (pointer events: the window takes HTML
+  // drag-and-drop for dropped files, so a drag would arrive there as a file that isn't one)
+  const [lift, setLift] = useState<{ from: Where; dx: number; dy: number } | null>(null);
+  const liftDrop = useRef<Where | null>(null);
+  liftDrop.current = drop;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -687,22 +696,51 @@ export function RigDrawer({ title, rig, preset, moved, onChange, onClose }: Prop
     lists[to.list].splice(i, 0, p);
     set(lists);
   };
+  /** Picks a pedal up once the pointer has moved a little (a press on a knob, a switch or a
+   * button is theirs); the gap nearest the pointer takes it. */
+  const pickUp = (from: Where) => (e: RPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as Element).closest("button, input, select, .knob, .sync-pick")) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let lifted = false;
+    const nearest = (x: number, y: number): Where | null => {
+      let best: { at: Where; d: number } | null = null;
+      for (const g of document.querySelectorAll<HTMLElement>(".rig-drawer .pedal-gap[data-list]")) {
+        const r = g.getBoundingClientRect();
+        const d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+        if (!best || d < best.d) best = { at: { list: g.dataset.list as Where["list"], i: Number(g.dataset.i) }, d };
+      }
+      return best && best.d < 220 ? best.at : null;
+    };
+    const moveTo = (ev: PointerEvent) => {
+      const dx = ev.clientX - x0;
+      const dy = ev.clientY - y0;
+      if (!lifted && Math.hypot(dx, dy) < 6) return;
+      lifted = true;
+      setLift({ from, dx, dy });
+      setDrop(nearest(ev.clientX, ev.clientY));
+    };
+    const end = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", moveTo);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      if (lifted) {
+        const to = ev.type === "pointerup" ? liftDrop.current : null;
+        if (to && !(to.list === from.list && (to.i === from.i || to.i === from.i + 1))) move(from, to);
+      }
+      setLift(null);
+      setDrop(null);
+    };
+    window.addEventListener("pointermove", moveTo);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
   /** A gap between pedals that takes a dragged pedal. */
   const gap = (at: Where, children?: ReactNode) => (
     <span
       className={`pedal-gap${drop && drop.list === at.list && drop.i === at.i ? " over" : ""}`}
-      onDragOver={(e) => {
-        if (!dragging.current) return;
-        e.preventDefault();
-        setDrop(at);
-      }}
-      onDragLeave={() => setDrop((d) => (d && d.list === at.list && d.i === at.i ? null : d))}
-      onDrop={(e) => {
-        e.preventDefault();
-        if (dragging.current) move(dragging.current, at);
-        dragging.current = null;
-        setDrop(null);
-      }}
+      data-list={at.list}
+      data-i={at.i}
     >
       {children ?? <Cable />}
     </span>
@@ -717,16 +755,8 @@ export function RigDrawer({ title, rig, preset, moved, onChange, onClose }: Prop
             onChange={(np) => set({ [list]: rig[list].map((x, j) => (j === i ? np : x)) })}
             onRemove={() => set({ [list]: rig[list].filter((_, j) => j !== i) })}
             dragProps={{
-              draggable: true,
-              onDragStart: (e) => {
-                dragging.current = { list, i };
-                e.dataTransfer.effectAllowed = "move";
-                e.dataTransfer.setData("text/plain", p.type);
-              },
-              onDragEnd: () => {
-                dragging.current = null;
-                setDrop(null);
-              },
+              onPointerDown: pickUp({ list, i }),
+              lifted: lift && lift.from.list === list && lift.from.i === i ? lift : null,
             }}
           />
         </span>
@@ -742,7 +772,7 @@ export function RigDrawer({ title, rig, preset, moved, onChange, onClose }: Prop
   };
 
   return createPortal(
-    <section className="rig-drawer" role="dialog" aria-label={t("Rig")}>
+    <section className={`rig-drawer${lift ? " dragging" : ""}`} role="dialog" aria-label={t("Rig")}>
       <header className="rig-head">
         <h3>{title}</h3>
         <AddPedalHead onAdd={add} />

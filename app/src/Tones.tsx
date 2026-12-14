@@ -3,6 +3,7 @@
 // TONE3000's grouped under their tone with its creator and licence (as TONE3000 asks), and
 // opens TONE3000's own select page in the browser to find more.
 import { open } from "@tauri-apps/plugin-dialog";
+import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, errorText, type Tone, type Tone3000Status } from "./api";
 import { lang, t } from "./i18n";
@@ -87,7 +88,8 @@ function placeAbove(el: HTMLElement | null, width: number): CSSProperties {
   if (!el) return { left: 16, bottom: 120, width };
   const r = el.getBoundingClientRect();
   const left = Math.min(Math.max(8, r.left + r.width / 2 - width / 2), window.innerWidth - width - 8);
-  return { left, bottom: window.innerHeight - r.top + 10, width };
+  // above the opener, no taller than the room there
+  return { left, bottom: window.innerHeight - r.top + 10, width, maxHeight: Math.min(560, r.top - 22) };
 }
 
 export function TonePicker({ kind, current, opener, onPick, onClose }: PickerProps) {
@@ -206,7 +208,8 @@ export function TonePicker({ kind, current, opener, onPick, onClose }: PickerPro
   const rank = (k: string) => (k === "builtin" ? 0 : k === "files" ? 2 : 1);
   groups.sort((a, b) => rank(a.key) - rank(b.key));
 
-  return (
+  return createPortal(
+
     <div className="tone-picker" ref={ref} style={style} role="dialog" aria-label={kind === "amp" ? t("Amp captures") : t("Cabinet impulse responses")}>
       <header>
         <h4>{kind === "amp" ? t("Amp captures") : t("Cabinet impulse responses")}</h4>
@@ -303,6 +306,7 @@ export function TonePicker({ kind, current, opener, onPick, onClose }: PickerPro
           )}
         </div>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -6778,3 +6778,26 @@ button.tablib-by:hover {
   font-size: 10.5px;
   color: rgba(236, 230, 218, 0.4);
 }
+/* the app's button hover would paint the picker's rows white in the light theme */
+.tone-picker .tone-choose:hover:not(:disabled),
+.tone-picker button.icon.quiet:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+}
+.tone-picker button.icon.quiet:hover:not(:disabled) {
+  color: #ece6da;
+}
+/* a pedal being dragged along the chain */
+.pedal.lifted {
+  position: relative;
+  z-index: 5;
+  pointer-events: none;
+  cursor: grabbing;
+  transform: translate(var(--dx), var(--dy)) rotate(-2deg) scale(1.03);
+  box-shadow: 0 22px 40px rgba(0, 0, 0, 0.55);
+  transition: none;
+}
+.rig-drawer.dragging,
+.rig-drawer.dragging * {
+  cursor: grabbing !important;
+}
