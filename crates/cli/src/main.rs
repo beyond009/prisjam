@@ -19,6 +19,10 @@
 //!                                      (tablature as a Guitar Pro 5 file: beats from MIX or INPUT, notes
 //!                                      from NOTES.json as `notes` writes it, else transcribed; a track
 //!                                      per input; chord names from a .lab as `chords` writes it)
+//!   prisjam drums INPUT|DIR OUT.json|OUT_DIR [--model models/adtof.onnx] [--dump DIR]
+//!                                      (drum hits with ADTOF: [{time, class, key, strength}]; a folder in
+//!                                      gives <name>.json per file; --dump writes the spectrogram and
+//!                                      activations as f32 for tools/model-lab/compare_drums.py)
 //!   prisjam tuning GUITAR_NOTES.json [BASS_NOTES.json]   (the band's tuning, from `notes` output)
 //!   prisjam tab-eval DIR [--cost fret=0.05,shift=0.3,...]  (strings against GuitarSet, from guitarset_tabs.py)
 //!   prisjam analyze INPUT [--model models/beat_this.onnx] [--device cpu|gpu] [--drums DRUMS_STEM] [--dump DIR]
@@ -232,6 +236,53 @@ fn main() -> Result<()> {
                 }
             }
             eprintln!("{:.0}s of audio in {:.1}s ({:.1}s recognising)", audio_s, t_all.elapsed().as_secs_f64(), chord_s);
+        }
+        "drums" => {
+            let input = PathBuf::from(pos.first().context("drums INPUT|DIR OUT.json|OUT_DIR")?);
+            let out = PathBuf::from(pos.get(1).context("drums INPUT|DIR OUT.json|OUT_DIR")?);
+            let model = PathBuf::from(opts.get("model").map_or("models/adtof.onnx", String::as_str));
+            let device = infer::Device::parse(opts.get("device").map_or("cpu", String::as_str))?;
+            let mut tr = analyze::DrumTranscriber::open(&model, device, None)?;
+            let sr = tr.meta().sample_rate;
+            let jobs: Vec<(PathBuf, PathBuf)> = if input.is_dir() {
+                std::fs::create_dir_all(&out)?;
+                let mut files: Vec<_> = std::fs::read_dir(&input)?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| ["wav", "flac", "mp3"].contains(&x.to_str().unwrap_or(""))))
+                    .collect();
+                files.sort();
+                files.into_iter().map(|p| (p.clone(), out.join(p.with_extension("json").file_name().unwrap()))).collect()
+            } else {
+                vec![(input.clone(), out.clone())]
+            };
+            for (path, json) in &jobs {
+                let a = audio_io::decode(path)?;
+                let rate = a.sample_rate;
+                let n = a.channels.len() as f32;
+                let m: Vec<f32> = (0..a.channels[0].len()).map(|j| a.channels.iter().map(|c| c[j]).sum::<f32>() / n).collect();
+                let mono = if rate == sr { m } else { audio_io::resample(&audio_io::Audio { sample_rate: rate, channels: vec![m] }, sr)?.channels.remove(0) };
+                let t = Instant::now();
+                let spect = tr.spectrogram(&mono);
+                let t_spec = t.elapsed();
+                let act = tr.activations(&spect)?;
+                let hits = tr.hits(&act, 1.0);
+                if let Some(dir) = opts.get("dump") {
+                    let dir = PathBuf::from(dir);
+                    std::fs::create_dir_all(&dir)?;
+                    let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+                    std::fs::write(dir.join("spect.f32"), bytes(&spect))?;
+                    std::fs::write(dir.join("act.f32"), bytes(&act))?;
+                }
+                std::fs::write(json, serde_json::to_string(&hits)?)?;
+                eprintln!(
+                    "{}: {} hits, {:.1} s of audio in {:.2?} (spectrogram {:.2?})",
+                    path.display(),
+                    hits.len(),
+                    mono.len() as f64 / sr as f64,
+                    t.elapsed(),
+                    t_spec
+                );
+            }
         }
         "notes" => {
             let input = PathBuf::from(pos.first().context("notes INPUT|DIR OUT.json|OUT_DIR")?);

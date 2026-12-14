@@ -4,6 +4,7 @@
 pub mod beats;
 pub mod chords;
 pub mod cqt;
+pub mod drums;
 pub mod gp5;
 pub mod key;
 mod mel;
@@ -16,6 +17,7 @@ use std::path::Path;
 
 pub use beats::{BeatMeta, BeatTracker, Logits};
 pub use chords::{ChordRecognizer, ChordSpan};
+pub use drums::{DrumTranscriber, Hit};
 pub use key::{key_name, rank_keys, Chroma, KeyScore};
 pub use mel::LogMel;
 pub use notes::{Note, NoteParams, NoteTranscriber};
