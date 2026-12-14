@@ -1033,6 +1033,8 @@ const ZH: Record<string, string> = {
   Save: "保存",
   "Change app key": "更换应用密钥",
   "Comes with Prisjam": "Prisjam 内置",
+  "Southern rock, rhythm": "南方摇滚 节奏",
+  "Southern rock, lead": "南方摇滚 Solo",
   "from TONE3000's open-source library (MIT)": "来自 TONE3000 的开源库（MIT 许可）",
   "American Clean": "美式清音",
   "Solid-State Clean": "晶体管清音",

@@ -158,6 +158,8 @@ const MODELS: { id: string; name: string; bass: boolean }[] = [
   { id: "fuzz-lead", name: "Fuzz lead", bass: false },
   { id: "metal", name: "Metal", bass: false },
   { id: "ambient", name: "Ambient", bass: false },
+  { id: "southern-rhythm", name: "Southern rock, rhythm", bass: false },
+  { id: "southern-lead", name: "Southern rock, lead", bass: false },
   { id: "bass-finger", name: "Bass, fingers", bass: true },
   { id: "bass-pick", name: "Bass, pick", bass: true },
   { id: "bass-drive", name: "Bass, driven", bass: true },
@@ -220,6 +222,26 @@ function VoicePicker({
       {dial}
     </span>
   );
+}
+
+/** The sounds chosen for a tab's parts, kept between visits (only once one is chosen: a tab
+ * nobody touched follows the defaults as they improve). */
+const VOICES_KEY = "prisjam.tabVoices";
+function savedVoices(id: string): Voice[] | undefined {
+  try {
+    return (JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, Voice[]>)[id];
+  } catch {
+    return undefined;
+  }
+}
+function saveVoices(id: string, voices: Voice[]) {
+  try {
+    const all = JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, Voice[]>;
+    all[id] = voices;
+    localStorage.setItem(VOICES_KEY, JSON.stringify(all));
+  } catch {
+    /* storage full or off: the choice lasts this visit */
+  }
 }
 
 export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManageSounds }: Props) {
@@ -287,7 +309,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       if (!id) return;
       const at = transport.position;
       const was = transport.status.playing;
-      api.tablibLoad(id).then(
+      // the parts keep their sounds through an edit
+      api.tablibLoad(id, live.current.voices.length ? live.current.voices : savedVoices(id)).then(
         (l) => {
           transport.reset(l.duration);
           transport.setSpeed(speed);
@@ -424,7 +447,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
         setPlayed(null);
         setSpeedValue(1);
         takePlayer()
-          .then(() => api.tablibLoad(lt.id))
+          .then(() => api.tablibLoad(lt.id, savedVoices(lt.id)))
           .then((l) => {
             transport.reset(l.duration);
             transport.setSpeed(1);
@@ -723,7 +746,9 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                 onMore={onManageSounds}
                 onPick={(v) => {
                   const before = voices;
-                  setVoices(voices.map((x, j) => (j === i ? v : x)));
+                  const next = voices.map((x, j) => (j === i ? v : x));
+                  setVoices(next);
+                  saveVoices(played.id, next);
                   api.tablibVoice(played.id, i, v).catch((e) => {
                     setVoices(before);
                     onError(errorText(e));
@@ -742,7 +767,11 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                       }
                       onChange={(rig) => {
                         const v: Voice = { kind: "rig", preset: (voices[i] as { preset: string }).preset, ...(rig ? { rig } : {}) };
-                        setVoices((all) => all.map((x, j) => (j === i ? v : x)));
+                        setVoices((all) => {
+                          const next = all.map((x, j) => (j === i ? v : x));
+                          saveVoices(played.id, next);
+                          return next;
+                        });
                         // every change re-renders the part: send it once the hand rests
                         window.clearTimeout(toneTimers.current[i]);
                         toneTimers.current[i] = window.setTimeout(() => api.tablibVoice(played.id, i, v).catch((e) => onError(errorText(e))), 450);

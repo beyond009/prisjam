@@ -661,7 +661,7 @@ pub struct RigPreset {
 /// capture comes with Prisjam yet).
 pub fn rig_presets() -> Vec<(&'static str, score::rig::Rig)> {
     use score::rig::{Amp, Cab, Effect};
-    score::rig::Rig::presets()
+    let mut out: Vec<_> = score::rig::Rig::presets()
         .into_iter()
         .map(|(id, mut rig)| {
             let (amp, input, cab) = match id {
@@ -684,7 +684,52 @@ pub fn rig_presets() -> Vec<(&'static str, score::rig::Rig)> {
             }
             (id, rig)
         })
-        .collect()
+        .collect();
+    out.extend(styles());
+    out
+}
+
+/// Rigs after a style's records. Southern rock, the early-1970s sound of a single-coil guitar
+/// into a valve amp turned up only part way: bright, clear, a crunch that cleans up as the hand
+/// eases off, a little studio compression and plate reverb; leads pushed harder into a British
+/// amp, with a short echo. The rhythm plays the overdrive capture, the one that cleans up when
+/// played softly (the British one is crunchy however softly it is played: `builtin_drive`).
+fn styles() -> Vec<(&'static str, score::rig::Rig)> {
+    use score::model::{ModelInstrument, Pickup};
+    use score::rig::{Amp, Cab, Double, Effect, Guitar, Pedal, Rig};
+    let p = |effect| Pedal { on: true, effect };
+    let electric = |pickup, attack| Guitar { instrument: ModelInstrument::Electric, pickup, attack };
+    let british = |input| Amp::External { id: "builtin/jcm".into(), input };
+    let cab = || Cab::Ir { id: "builtin/celestion".into() };
+    vec![
+        (
+            "southern-rhythm",
+            Rig {
+                guitar: electric(Pickup::Bridge, 0.6),
+                before: vec![p(Effect::Compressor { sustain: 0.35, level: 0.5 })],
+                amp: Amp::External { id: "builtin/dumble".into(), input: 0.45 },
+                cab: cab(),
+                after: vec![p(Effect::Reverb { size: 0.45, decay: 0.35, mix: 0.14 })],
+                room: 0.4,
+                double: Double::Off,
+            },
+        ),
+        (
+            "southern-lead",
+            Rig {
+                guitar: electric(Pickup::Bridge, 0.7),
+                before: vec![p(Effect::Compressor { sustain: 0.4, level: 0.5 })],
+                amp: british(0.62),
+                cab: cab(),
+                after: vec![
+                    p(Effect::Delay { time_ms: 290.0, sync: None, feedback: 0.18, mix: 0.12 }),
+                    p(Effect::Reverb { size: 0.5, decay: 0.4, mix: 0.16 }),
+                ],
+                room: 0.45,
+                double: Double::Off,
+            },
+        ),
+    ]
 }
 
 pub fn rig_preset(id: &str) -> Option<score::rig::Rig> {
@@ -809,6 +854,15 @@ mod tests {
         let rate = 44_100;
         let frames = (score::synth::length(&score) * rate as f64) as usize;
         let parts: Vec<Part> = (0..score.tracks.len()).map(Part::Track).collect();
+        for (i, t) in score.tracks.iter().enumerate() {
+            eprintln!(
+                "{i}: {:?} {:?} program {} -> {:?}",
+                t.name,
+                t.instrument,
+                t.program,
+                default_voice(&score, Part::Track(i))
+            );
+        }
         for (name, pick) in [("sampled", font_voice as fn(&score::Score, Part) -> Voice), ("default", default_voice)] {
             let t = std::time::Instant::now();
             std::thread::scope(|sc| {
