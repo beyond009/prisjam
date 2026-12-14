@@ -88,7 +88,7 @@ export function useModels(onError: (e: string) => void, onDone: (m: string) => v
 }
 
 export function megabytes(bytes: number): string {
-  return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e6))}\u00a0MB`;
 }
 
 function percent(p: ModelProgress): number {

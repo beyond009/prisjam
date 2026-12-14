@@ -148,7 +148,8 @@ button {
     color 0.12s,
     transform 0.08s;
 }
-button:hover:not(:disabled) {
+/* the rig and its tone picker are painted gear: their buttons keep their own colours */
+button:hover:not(:disabled, .rig-drawer *, .tone-picker *) {
   border-color: color-mix(in srgb, var(--muted) 45%, var(--line));
   background: var(--raised-hi);
 }
@@ -183,9 +184,13 @@ button.primary {
   border-color: var(--primary);
   font-weight: 620;
 }
-button.primary:hover:not(:disabled) {
+button.primary:hover:not(:disabled, .rig-drawer *, .tone-picker *) {
   background: var(--primary-hover);
   border-color: var(--primary-hover);
+}
+.rig-drawer button:hover:not(:disabled),
+.tone-picker button:hover:not(:disabled) {
+  filter: brightness(1.12);
 }
 button.primary.big {
   padding: 10px 18px;
@@ -196,7 +201,7 @@ button.quiet {
   border-color: transparent;
   color: var(--muted);
 }
-button.quiet:hover:not(:disabled) {
+button.quiet:hover:not(:disabled, .rig-drawer *, .tone-picker *) {
   background: var(--raised);
   border-color: transparent;
   color: var(--bone);
@@ -6516,7 +6521,8 @@ button.tablib-by:hover {
   color: #ece6da;
   background: rgba(255, 255, 255, 0.05);
 }
-.borrowed-change:hover {
+.borrowed-change:hover:not(:disabled) {
+  border-color: rgba(236, 230, 218, 0.32);
   background: rgba(255, 255, 255, 0.1);
 }
 
@@ -6575,6 +6581,8 @@ button.tablib-by:hover {
 
 /* the picker: fixed above its button, out of the chain's scrolling */
 .tone-picker {
+  /* on the page, outside the rig drawer: its own copy of the drawer's paint */
+  --silk: #f4ead2;
   position: fixed;
   z-index: 40;
   display: grid;
@@ -6777,12 +6785,6 @@ button.tablib-by:hover {
 .tone-credit {
   font-size: 10.5px;
   color: rgba(236, 230, 218, 0.4);
-}
-/* the app's button hover would paint the picker's rows white in the light theme */
-.tone-picker .tone-choose:hover:not(:disabled),
-.tone-picker button.icon.quiet:hover:not(:disabled) {
-  border-color: transparent;
-  background: transparent;
 }
 .tone-picker button.icon.quiet:hover:not(:disabled) {
   color: #ece6da;

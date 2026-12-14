@@ -480,23 +480,14 @@ fn render_rig(
     let failed: Mutex<Option<anyhow::Error>> = Mutex::default();
     let amp = |x: &mut [f32]| {
         if let Some(m) = &model {
-            let t = std::time::Instant::now();
-            let r = crate::tones::play(m, x, rate, slim);
-            if std::env::var("PRISJAM_TIMING").is_ok() {
-                eprintln!("  capture: {:.2} s", t.elapsed().as_secs_f32());
-            }
-            if let Err(e) = r {
+            if let Err(e) = crate::tones::play(m, x, rate, slim) {
                 failed.lock().unwrap().get_or_insert(e);
             }
         }
     };
     let hooks =
         Hooks { amp: model.is_some().then_some(&amp as &score::rig::AmpHook), ir: ir.as_deref().map(|v| &v[..]) };
-    let t = std::time::Instant::now();
     let out = score::rig::render_rig(score, part, rig, &hooks, rate, frames);
-    if std::env::var("PRISJAM_TIMING").is_ok() {
-        eprintln!("rig {part:?}: {:.2} s", t.elapsed().as_secs_f32());
-    }
     match failed.into_inner().unwrap() {
         Some(e) => Err(e),
         None => Ok(out),

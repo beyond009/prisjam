@@ -288,10 +288,12 @@ export const api = {
   tablibReveal: (id: string) => invoke<void>("tablib_reveal", { id }),
   /** Lays one of the user's tabs onto a song and makes it the song's score. */
   /** Puts a tab into the player, played by the synth; the song there must be loaded again after. */
-  tablibLoad: (id: string, voices?: Voice[]) =>
+  tablibLoad: (id: string, voices?: Voice[], names?: string[]) =>
     invoke<{ tracks: string[]; voices: Voice[]; duration: number; timeline: { bar: number; times: number[] }[] }>("tablib_load", {
       id,
       voices: voices ?? null,
+      // the parts the voices were chosen for: they follow their parts when parts come and go
+      names: names ?? null,
     }),
   /** Plays one part (fretted tracks, then drums) with another voice, without stopping. */
   tablibVoice: (id: string, part: number, voice: Voice) => invoke<void>("tablib_voice", { id, part, voice }),

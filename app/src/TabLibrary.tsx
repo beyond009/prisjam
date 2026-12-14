@@ -206,7 +206,7 @@ function VoicePicker({
       }}
     >
       {!drums && (
-        <optgroup label={t("Modelled (beta)")}>
+        <optgroup label={t("Rig")}>
           {MODELS.filter((m) => m.bass === bass).map((m) => (
             <option key={m.id} value={`rig|${m.id}`}>
               {t(m.name)}
@@ -215,7 +215,7 @@ function VoicePicker({
           <option value="pluck">{t("Plucked strings (synth)")}</option>
         </optgroup>
       )}
-      <optgroup label={t("Built in")}>{builtin.map(opt)}</optgroup>
+      <optgroup label={t("Sampled")}>{builtin.map(opt)}</optgroup>
       {downloaded.length > 0 && <optgroup label={t("Downloaded")}>{downloaded.map(opt)}</optgroup>}
       <option value="more">{drums ? t("More drum kits…") : t("More sounds…")}</option>
     </select>
@@ -224,20 +224,23 @@ function VoicePicker({
   );
 }
 
-/** The sounds chosen for a tab's parts, kept between visits (only once one is chosen: a tab
- * nobody touched follows the defaults as they improve). */
+/** The sounds chosen for a tab's parts, with the names of the parts they were chosen for, kept
+ * between visits (only once one is chosen: a tab nobody touched follows the defaults as they
+ * improve). */
 const VOICES_KEY = "prisjam.tabVoices";
-function savedVoices(id: string): Voice[] | undefined {
+type SavedVoices = { voices: Voice[]; names?: string[] };
+function savedVoices(id: string): SavedVoices {
   try {
-    return (JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, Voice[]>)[id];
+    const v = (JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, Voice[] | SavedVoices>)[id];
+    return Array.isArray(v) ? { voices: v } : (v ?? { voices: [] });
   } catch {
-    return undefined;
+    return { voices: [] };
   }
 }
-function saveVoices(id: string, voices: Voice[]) {
+function saveVoices(id: string, voices: Voice[], names: string[]) {
   try {
-    const all = JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, Voice[]>;
-    all[id] = voices;
+    const all = JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, SavedVoices>;
+    all[id] = { voices, names };
     localStorage.setItem(VOICES_KEY, JSON.stringify(all));
   } catch {
     /* storage full or off: the choice lasts this visit */
@@ -310,12 +313,15 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       const at = transport.position;
       const was = transport.status.playing;
       // the parts keep their sounds through an edit
-      api.tablibLoad(id, live.current.voices.length ? live.current.voices : savedVoices(id)).then(
+      const kept = live.current.voices.length ? { voices: live.current.voices, names: played?.tracks } : savedVoices(id);
+      api.tablibLoad(id, kept.voices, kept.names).then(
         (l) => {
           transport.reset(l.duration);
           transport.setSpeed(speed);
           api.tempoPitch(speed, 0).catch(() => {});
           setVoices(l.voices);
+          // the voices kept for next time follow the parts as they are now
+          if (savedVoices(id).voices.length) saveVoices(id, l.voices, l.tracks);
           setMuted((m) => l.tracks.map((_, i) => m[i] ?? false));
           setPlayed({ id, timeline: l.timeline, tracks: l.tracks });
           transport.seek(Math.min(at, Math.max(0, l.duration - 0.5)));
@@ -447,7 +453,10 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
         setPlayed(null);
         setSpeedValue(1);
         takePlayer()
-          .then(() => api.tablibLoad(lt.id, savedVoices(lt.id)))
+          .then(() => {
+            const kept = savedVoices(lt.id);
+            return api.tablibLoad(lt.id, kept.voices, kept.names);
+          })
           .then((l) => {
             transport.reset(l.duration);
             transport.setSpeed(1);
@@ -698,7 +707,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
             </div>
           )}
         </header>
-        {ed.on && <TabEditBar ed={ed} title={viewing.tab.title} />}
+        {ed.on && <TabEditBar ed={ed} title={viewing.tab.title} track={viewing.track} />}
         {/* while editing, sections are set from the toolbar: the page gets the room */}
         {!ed.on && <Ribbon
           items={ribbon}
@@ -748,7 +757,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                   const before = voices;
                   const next = voices.map((x, j) => (j === i ? v : x));
                   setVoices(next);
-                  saveVoices(played.id, next);
+                  saveVoices(played.id, next, played.tracks);
                   api.tablibVoice(played.id, i, v).catch((e) => {
                     setVoices(before);
                     onError(errorText(e));
@@ -769,7 +778,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                         const v: Voice = { kind: "rig", preset: (voices[i] as { preset: string }).preset, ...(rig ? { rig } : {}) };
                         setVoices((all) => {
                           const next = all.map((x, j) => (j === i ? v : x));
-                          saveVoices(played.id, next);
+                          saveVoices(played.id, next, played.tracks);
                           return next;
                         });
                         // every change re-renders the part: send it once the hand rests

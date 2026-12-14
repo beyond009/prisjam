@@ -587,7 +587,8 @@ export function TabEditStatus({ ed }: { ed: TabEdit }) {
   );
 }
 
-export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
+/** `track`: the part on screen, the one "Manage…" renames or removes. */
+export function TabEditBar({ ed, title, track }: { ed: TabEdit; title: string; track: number }) {
   const { score, sel, view } = ed;
   const beat = score && sel ? beatIndex(score, sel) : -1;
   const b = score && sel && beat >= 0 ? score.tracks[sel.track]?.bars[sel.bar]?.beats[beat] : undefined;
@@ -717,7 +718,7 @@ export function TabEditBar({ ed, title }: { ed: TabEdit; title: string }) {
           </button>
         </Group>
         <Group label={t("Parts")}>
-          <PartsButton key={`pt${sel?.track ?? 0}-${ed.score?.tracks.length}-${ed.score?.tracks[sel?.track ?? 0]?.name}`} tracks={ed.score?.tracks ?? []} track={sel?.track ?? 0} run={ed.run} />
+          <PartsButton key={`pt${track}-${ed.score?.tracks.length}-${ed.score?.tracks[track]?.name}`} tracks={ed.score?.tracks ?? []} track={track} run={ed.run} />
         </Group>
         {ed.offerTune && (
           <span className="tabedit-offer">

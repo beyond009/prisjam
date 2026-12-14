@@ -77,7 +77,7 @@ export function useSounds(onError: (e: string) => void, onDone: (m: string) => v
   return { catalog, progress, rev, load, download, cancel, remove };
 }
 
-const size = (b: number) => (b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
+const size = (b: number) => (b >= 1e6 ? `${(b / 1e6).toFixed(1)}\u00a0MB` : `${Math.max(1, Math.round(b / 1e3))}\u00a0KB`);
 const pct = (p: SoundProgress) => (p.total ? Math.floor((p.done / p.total) * 100) : 0);
 
 const GROUPS: [SoundGroup, string, string][] = [

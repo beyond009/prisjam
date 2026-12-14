@@ -345,6 +345,46 @@ fn parts(score: &score::Score) -> Vec<score::sound::Part> {
         .collect()
 }
 
+/// The voices given for a tab's parts, put on its parts as they are now: by name when the
+/// names the voices were chosen for are known (a part added or taken out since moves the rest),
+/// else by place. Parts no voice is left for get none.
+fn matched<V>(voices: Vec<V>, names: Option<&[String]>, now: &[&str]) -> Vec<Option<V>> {
+    let mut voices: Vec<Option<V>> = voices.into_iter().map(Some).collect();
+    match names.filter(|n| n.len() == voices.len()) {
+        None => (0..now.len()).map(|i| voices.get_mut(i).and_then(Option::take)).collect(),
+        Some(names) => {
+            let mut out: Vec<Option<V>> = now
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    // the same place first, then the first unused one of that name
+                    let j = if names.get(i).is_some_and(|n| n == name) && voices[i].is_some() {
+                        Some(i)
+                    } else {
+                        (0..names.len()).find(|&j| names[j] == *name && voices[j].is_some())
+                    };
+                    j.and_then(|j| voices[j].take())
+                })
+                .collect();
+            // as many parts as before: one renamed keeps the voice of its place
+            if names.len() == now.len() {
+                for (o, v) in out.iter_mut().zip(voices.iter_mut()) {
+                    if o.is_none() {
+                        *o = v.take();
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
+/// Whether a voice can play a part: a drum kit plays only drums.
+fn fits(v: &crate::sounds::Voice, p: score::sound::Part) -> bool {
+    let kit = matches!(v, crate::sounds::Voice::Font { bank: 128, .. });
+    kit == matches!(p, score::sound::Part::Drums(_))
+}
+
 /// Puts one of the user's tabs into the player, every part (drums too) played with its voice:
 /// those given, else each part's default. The song that was in the player has to be loaded
 /// again afterwards.
@@ -353,6 +393,7 @@ pub async fn tablib_load(
     app: tauri::AppHandle,
     id: String,
     voices: Option<Vec<crate::sounds::Voice>>,
+    names: Option<Vec<String>>,
 ) -> CmdResult<TabLoaded> {
     blocking(move || {
         let state = app.state::<AppState>();
@@ -362,30 +403,54 @@ pub async fn tablib_load(
         ensure!(!parts.is_empty(), "this tab has nothing to play");
         let rate = rate(&state);
         let frames = (score::synth::length(&score) * rate as f64) as usize;
+        let names_now: Vec<&str> = score.tracks.iter().chain(&score.drums).map(|t| t.name.as_str()).collect();
+        let given = matched(voices.unwrap_or_default(), names.as_deref(), &names_now);
         let voices: Vec<crate::sounds::Voice> = parts
             .iter()
-            .enumerate()
-            .map(|(i, &p)| {
-                voices
-                    .as_ref()
-                    .and_then(|v| v.get(i).cloned())
-                    .unwrap_or_else(|| crate::sounds::default_voice(&score, p))
-            })
+            .zip(given)
+            .map(|(&p, v)| v.filter(|v| fits(v, p)).unwrap_or_else(|| crate::sounds::default_voice(&score, p)))
             .collect();
-        let rendered: Vec<Result<[Vec<f32>; 2]>> = std::thread::scope(|sc| {
+        // a voice that can't play (its tone or sound was deleted since) leaves its part the default
+        let rendered: Vec<Result<([Vec<f32>; 2], crate::sounds::Voice)>> = std::thread::scope(|sc| {
             let jobs: Vec<_> = parts
                 .iter()
                 .zip(&voices)
                 .map(|(&p, v)| {
                     let (sounds, score) = (&*sounds, &score);
-                    sc.spawn(move || crate::sounds::render(sounds, score, p, v, rate, frames))
+                    sc.spawn(move || match crate::sounds::render(sounds, score, p, v, rate, frames) {
+                        Ok(r) => Ok((r, v.clone())),
+                        Err(e) => {
+                            eprintln!("{p:?} can't play its sound ({e:#}): back to its preset, or the default");
+                            // a rig changed from its preset: the preset as it comes; else the default
+                            let preset = match v {
+                                crate::sounds::Voice::Rig { preset, rig: Some(_) } => {
+                                    Some(crate::sounds::Voice::Rig { preset: preset.clone(), rig: None })
+                                }
+                                _ => None,
+                            };
+                            let mut last = e;
+                            for d in preset.into_iter().chain([crate::sounds::default_voice(score, p)]) {
+                                if &d == v {
+                                    continue;
+                                }
+                                match crate::sounds::render(sounds, score, p, &d, rate, frames) {
+                                    Ok(r) => return Ok((r, d)),
+                                    Err(e) => last = e,
+                                }
+                            }
+                            Err(last)
+                        }
+                    })
                 })
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("rendering failed")))).collect()
         });
         let mut inputs = Vec::new();
+        let mut voices = Vec::new();
         for (i, r) in rendered.into_iter().enumerate() {
-            inputs.push(playback::StemInput { name: format!("tab{i}"), channels: r?, sample_rate: rate });
+            let (channels, v) = r?;
+            inputs.push(playback::StemInput { name: format!("tab{i}"), channels, sample_rate: rate });
+            voices.push(v);
         }
         *state.loaded.lock().unwrap() = None;
         let duration = crate::with_player(&state, |p| {
@@ -481,5 +546,32 @@ mod tests {
         lib.remove(&a.id).unwrap();
         assert_eq!(lib.list().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::matched;
+
+    #[test]
+    fn voices_follow_their_parts_by_name() {
+        let names: Vec<String> = ["Lead", "Rhythm", "Bass", "Drums"].map(String::from).to_vec();
+        // Rhythm taken out
+        assert_eq!(matched(vec![1, 2, 3, 4], Some(&names), &["Lead", "Bass", "Drums"]), [Some(1), Some(3), Some(4)]);
+        // a part added in front
+        assert_eq!(
+            matched(vec![1, 2, 3, 4], Some(&names), &["New", "Lead", "Rhythm", "Bass", "Drums"]),
+            [None, Some(1), Some(2), Some(3), Some(4)]
+        );
+        // two parts of one name keep their order
+        let twin: Vec<String> = ["Gtr", "Gtr"].map(String::from).to_vec();
+        assert_eq!(matched(vec![1, 2], Some(&twin), &["Gtr", "Gtr"]), [Some(1), Some(2)]);
+        // no names: by place
+        assert_eq!(matched(vec![1, 2], None, &["a", "b", "c"]), [Some(1), Some(2), None]);
+        // one renamed
+        assert_eq!(
+            matched(vec![1, 2, 3, 4], Some(&names), &["Solo", "Rhythm", "Bass", "Drums"]),
+            [Some(1), Some(2), Some(3), Some(4)]
+        );
     }
 }

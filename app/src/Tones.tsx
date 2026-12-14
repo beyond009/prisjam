@@ -2,7 +2,7 @@
 // brought in from a file or picked on TONE3000 (tones.rs, tone3000.rs). A picker lists them,
 // TONE3000's grouped under their tone with its creator and licence (as TONE3000 asks), and
 // opens TONE3000's own select page in the browser to find more.
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, errorText, type Tone, type Tone3000Status } from "./api";
@@ -192,6 +192,13 @@ export function TonePicker({ kind, current, opener, onPick, onClose }: PickerPro
   };
 
   const remove = async (x: Tone) => {
+    const sure = await ask(t("{name} is deleted from Prisjam. Parts that play through it go back to their preset.", { name: toneName(x) }), {
+      title: t("Remove this tone?"),
+      kind: "warning",
+      okLabel: t("Remove"),
+      cancelLabel: t("Cancel"),
+    });
+    if (!sure) return;
     await api.tonesRemove(x.id).catch((e) => setError(errorText(e)));
     await refreshTones();
   };
