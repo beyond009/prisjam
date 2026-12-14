@@ -110,9 +110,35 @@ export type Division = "quarter" | "dottedEighth" | "eighth" | "eighthTriplet" |
 export type AmpVoicing = "clean" | "crunch" | "highGain" | "bass";
 export type RigAmp =
   | { type: "builtin"; voicing: AmpVoicing; gain: number; bass: number; mid: number; treble: number; presence: number; master: number }
-  | { type: "external"; id: string }
+  | { type: "external"; id: string; input: number }
   | { type: "none" };
 export type RigCab = { type: "builtin"; cabinet: ToneModel["cabinet"]; mic: number } | { type: "ir"; id: string } | { type: "none" };
+/** Where a tone picked on TONE3000 came from (tones.rs `Origin`). */
+export type ToneOrigin = {
+  toneId: number;
+  modelId: number;
+  title: string;
+  creator: string;
+  creatorUrl: string | null;
+  license: string | null;
+  url: string | null;
+  modelUrl: string;
+  size: string | null;
+  image: string | null;
+};
+/** An amp capture (.nam) or a cabinet impulse response a rig can borrow (tones.rs `Tone`). */
+export type Tone = {
+  id: string;
+  kind: "amp" | "ir";
+  name: string;
+  /** None until a TONE3000 tone is downloaded. */
+  file: string | null;
+  gear: string | null;
+  includesCab: boolean | null;
+  from: ToneOrigin | null;
+  added: number;
+};
+export type Tone3000Status = { hasKey: boolean; ownKey: boolean; signedIn: boolean; picking: boolean };
 /** A guitar's rig (crates/score rig.rs `Rig`). */
 export type Rig = {
   guitar: { instrument: ToneModel["instrument"]; pickup: ToneModel["pickup"]; attack: number };
@@ -291,6 +317,16 @@ export const api = {
   importModel: (id: string, path: string) => invoke<ModelStatus[]>("model_import", { id, path }),
   removeModel: (id: string) => invoke<ModelStatus[]>("model_remove", { id }),
   soundsRigs: () => invoke<{ id: string; rig: Rig }[]>("sounds_rigs"),
+  tonesList: () => invoke<Tone[]>("tones_list"),
+  tonesImport: (paths: string[]) => invoke<Tone[]>("tones_import", { paths }),
+  tonesRemove: (id: string) => invoke<void>("tones_remove", { id }),
+  tonesFetch: (id: string) => invoke<Tone>("tones_fetch", { id }),
+  tone3000Status: () => invoke<Tone3000Status>("tone3000_status"),
+  tone3000SetKey: (key: string) => invoke<void>("tone3000_set_key", { key }),
+  tone3000SignOut: () => invoke<void>("tone3000_sign_out"),
+  tone3000Cancel: () => invoke<void>("tone3000_cancel"),
+  tone3000Open: (url: string) => invoke<void>("tone3000_open", { url }),
+  tone3000Pick: (cab: boolean, locale: string) => invoke<Tone[]>("tone3000_pick", { cab, locale }),
   soundsModels: () => invoke<{ id: string; model: ToneModel }[]>("sounds_models"),
   /** Every drum kit, guitar and bass: built in, downloaded or to download. */
   soundsCatalog: (source: ModelSource) => invoke<SoundCatalog>("sounds_catalog", { source }),

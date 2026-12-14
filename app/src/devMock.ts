@@ -4,6 +4,13 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
+const t3k = (toneId: number, title: string, creator: string, license: string) => ({ toneId, title, creator, creatorUrl: null, license, url: `https://www.tone3000.com/tones/${toneId}`, modelUrl: "", size: "standard", image: null });
+const mockTones: { id: string; kind: string; name: string; file: string | null; gear: string | null; includesCab: boolean | null; from: unknown; added: number }[] = [
+  { id: "t3k/11", kind: "amp", name: "Crunch Ch. Gain 6", file: "a.nam", gear: "amp", includesCab: false, from: { ...t3k(901, "British 800 Head", "tonehunter", "cc-by"), modelId: 11 }, added: 5 },
+  { id: "t3k/12", kind: "amp", name: "Lead Ch. Gain 9", file: null, gear: "amp", includesCab: false, from: { ...t3k(901, "British 800 Head", "tonehunter", "cc-by"), modelId: 12 }, added: 4 },
+  { id: "file/ab12", kind: "amp", name: "My Plexi DI", file: "b.nam", gear: null, includesCab: null, from: null, added: 3 },
+  { id: "t3k/20", kind: "ir", name: "4x12 V30 SM57 Cap Edge", file: "c.wav", gear: "cab", includesCab: true, from: { ...t3k(950, "Oversized 4x12", "irlab", "t3k"), modelId: 20 }, added: 2 },
+];
 export function installDevMock() {
   mockWindows("main");
   const stems = ["drums", "bass", "other", "vocals", "guitar", "piano"];
@@ -306,7 +313,10 @@ export function installDevMock() {
       case "tablib_load": {
         const sc = mockScore("a") as { tracks: { instrument: string }[]; drums?: unknown[] };
         const parts = [...sc.tracks, ...((sc.drums ?? []) as { instrument: string }[])];
-        const voices = parts.map((x) => (x.instrument === "drums" ? { kind: "font", pack: "basic", bank: 128, preset: 0 } : { kind: "font", pack: "basic", bank: 0, preset: 27 }));
+        // the first part plays through a rig, so the rig drawer can be tried
+        const voices = parts.map((x, i) =>
+          x.instrument === "drums" ? { kind: "font", pack: "basic", bank: 128, preset: 0 } : i === 0 ? { kind: "rig", preset: "metal" } : { kind: "font", pack: "basic", bank: 0, preset: 27 },
+        );
         // bars one after another at the score's tempo (repeats not written out)
         const full = sc as unknown as { tempo: number; bars: { num: number; den: number }[] };
         let at = 0;
@@ -319,6 +329,24 @@ export function installDevMock() {
         return { tracks: parts.map(() => "part"), voices, duration: Math.max(1, at), timeline };
       }
       case "tablib_voice":
+        return null;
+      case "tones_list":
+        return mockTones;
+      case "tones_fetch": {
+        const id = (args as { id: string }).id;
+        const x = mockTones.find((t) => t.id === id)!;
+        x.file = "x.nam";
+        return x;
+      }
+      case "tones_remove":
+        mockTones.splice(mockTones.findIndex((t) => t.id === (args as { id: string }).id), 1);
+        return null;
+      case "tone3000_status":
+        return { hasKey: false, ownKey: false, signedIn: false, picking: false };
+      case "tone3000_set_key":
+      case "tone3000_open":
+      case "tone3000_cancel":
+      case "tone3000_sign_out":
         return null;
       case "sounds_rigs": {
         const guitar = (pickup: string, attack: number) => ({ instrument: "electric", pickup, attack });

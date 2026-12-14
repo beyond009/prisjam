@@ -7,8 +7,9 @@
 // taken off. It opens as a drawer over the score with the part still playing.
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { AmpVoicing, Division, EffectType, Pedal, Rig, RigAmp, RigCab, ToneModel } from "./api";
+import type { AmpVoicing, Division, EffectType, Pedal, Rig, RigAmp, RigCab, Tone, ToneModel } from "./api";
 import { t } from "./i18n";
+import { licenseName, openTone3000, toneSource, TonePicker, useTone } from "./Tones";
 import { CloseIcon, PlusIcon } from "./ui";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -143,14 +144,101 @@ function PickupSwitch({ value, onChange }: { value: ToneModel["pickup"]; onChang
 
 
 /** The cabinet: speakers behind the grille, and the microphone, slid between centre and edge. */
-function Cabinet({ cab, bass, onChange }: { cab: RigCab; bass: boolean; onChange: (c: RigCab) => void }) {
+/** The switch under the amp and the cabinet: Prisjam's own, a borrowed one, none. */
+function Source<T extends string>({ value, options, label, onChange }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void }) {
+  return (
+    <div className="rig-source" role="radiogroup" aria-label={label}>
+      {options.map(([v, name]) => (
+        <button key={v} role="radio" aria-checked={value === v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>
+          {name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A borrowed amp or cabinet: its name, where it came from, its licence. */
+function Borrowed({ id, kind, empty }: { id: string; kind: "amp" | "ir"; empty: string }) {
+  const tone = useTone(id);
+  if (!tone) return <span className="borrowed-name missing">{empty}</span>;
+  return (
+    <>
+      <span className="borrowed-name" title={tone.name}>
+        {tone.name}
+      </span>
+      <span className="borrowed-from">
+        {tone.from?.url ? (
+          <button className="link" onClick={() => openTone3000(tone.from!.url!)} title={t("Open on TONE3000")}>
+            {toneSource(tone)}
+          </button>
+        ) : (
+          toneSource(tone)
+        )}
+        {tone.from?.license ? <small>{licenseName(tone.from.license)}</small> : null}
+      </span>
+      {kind === "amp" && tone.includesCab && <span className="borrowed-note">{t("Cabinet included")}</span>}
+    </>
+  );
+}
+
+const BUILTIN_CAB = (bass: boolean): RigCab => ({ type: "builtin", cabinet: bass ? "bass4x10" : "closed4x12", mic: 0.4 });
+
+function Cabinet({ cab, bass, home, onChange }: { cab: RigCab; bass: boolean; home?: RigCab; onChange: (c: RigCab) => void }) {
   const cone = useRef<HTMLDivElement>(null);
   const drag = useRef(false);
+  const last = useRef<RigCab | null>(null);
+  const [picking, setPicking] = useState(false);
+  const pickBtn = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
+  if (cab.type === "builtin") last.current = cab;
+  const source = (
+    <span ref={anchor}>
+    <Source
+      label={t("Cabinet")}
+      value={cab.type}
+      options={[
+        ["builtin", "Prisjam"],
+        ["ir", "IR"],
+        ["none", t("None")],
+      ]}
+      onChange={(v) => {
+        if (v === "builtin") onChange(last.current ?? (home?.type === "builtin" ? home : BUILTIN_CAB(bass)));
+        else if (v === "none") onChange({ type: "none" });
+        else setPicking(true);
+      }}
+    />
+    </span>
+  );
+  const picker = picking && (
+    <TonePicker
+      kind="ir"
+      current={cab.type === "ir" ? cab.id : undefined}
+      opener={pickBtn.current ?? anchor.current}
+      onPick={(tone: Tone) => {
+        setPicking(false);
+        onChange({ type: "ir", id: tone.id });
+      }}
+      onClose={() => setPicking(false)}
+    />
+  );
   if (cab.type !== "builtin")
     return (
       <div className="rig-unit rig-cab">
-        <div className="cab-box empty">{cab.type === "ir" ? t("Impulse response") : t("No cabinet")}</div>
-        <span className="unit-caption">{t("Cabinet")}</span>
+        <div className={`cab-box empty${cab.type === "ir" ? " borrowed" : ""}`}>
+          {cab.type === "ir" ? (
+            <>
+              <span className="borrowed-badge">IR</span>
+              <Borrowed id={cab.id} kind="ir" empty={t("Impulse response")} />
+            </>
+          ) : (
+            <span>{t("No cabinet")}</span>
+          )}
+          <button ref={pickBtn} className="borrowed-change" onClick={() => setPicking((p) => !p)} aria-expanded={picking}>
+            {cab.type === "ir" ? t("Change…") : t("Choose an IR…")}
+          </button>
+        </div>
+        {source}
+        {picker}
       </div>
     );
   const set = (p: Partial<{ cabinet: ToneModel["cabinet"]; mic: number }>) => onChange({ ...cab, ...p });
@@ -218,6 +306,8 @@ function Cabinet({ cab, bass, onChange }: { cab: RigCab; bass: boolean; onChange
       <span className="unit-caption">
         {t("Microphone")}: {where}
       </span>
+      {source}
+      {picker}
     </div>
   );
 }
@@ -435,12 +525,94 @@ const VOICINGS: [AmpVoicing, string][] = [
   ["bass", "Bass amp"],
 ];
 
-function AmpHead({ amp, home, onChange }: { amp: RigAmp; home?: RigAmp; onChange: (a: RigAmp) => void }) {
+const BUILTIN_AMP = (bass: boolean): RigAmp => ({
+  type: "builtin",
+  voicing: bass ? "bass" : "crunch",
+  gain: 0.5,
+  bass: 0.5,
+  mid: 0.5,
+  treble: 0.5,
+  presence: 0.5,
+  master: 0.5,
+});
+
+function AmpHead({
+  amp,
+  home,
+  bass,
+  onChange,
+  onCapture,
+}: {
+  amp: RigAmp;
+  home?: RigAmp;
+  bass: boolean;
+  onChange: (a: RigAmp) => void;
+  /** A capture was chosen (the rig may drop its cabinet: the capture can have one). */
+  onCapture: (tone: Tone) => void;
+}) {
+  const last = useRef<RigAmp | null>(null);
+  const [picking, setPicking] = useState(false);
+  const pickBtn = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
+  if (amp.type === "builtin") last.current = amp;
+  const source = (
+    <span ref={anchor}>
+      <Source
+        label={t("Amp")}
+        value={amp.type}
+        options={[
+          ["builtin", "Prisjam"],
+          ["external", t("NAM capture")],
+          ["none", t("None")],
+        ]}
+        onChange={(v) => {
+          if (v === "builtin") onChange(last.current ?? (home?.type === "builtin" ? home : BUILTIN_AMP(bass)));
+          else if (v === "none") onChange({ type: "none" });
+          else setPicking(true);
+        }}
+      />
+    </span>
+  );
+  const picker = picking && (
+    <TonePicker
+      kind="amp"
+      current={amp.type === "external" ? amp.id : undefined}
+      opener={pickBtn.current ?? anchor.current}
+      onPick={(tone) => {
+        setPicking(false);
+        onCapture(tone);
+      }}
+      onClose={() => setPicking(false)}
+    />
+  );
+  if (amp.type === "external")
+    return (
+      <div className="rig-unit rig-amp">
+        <div className="amp-head capture">
+          <div className="capture-panel">
+            <span className="borrowed-badge">NAM</span>
+            <div className="capture-text">
+              <Borrowed id={amp.id} kind="amp" empty={t("This capture is no longer in your tones")} />
+            </div>
+            <span className="lamp" style={{ ["--glow" as string]: 0.35 + amp.input * 0.65 } as CSSProperties} aria-hidden="true" />
+            <div className="capture-controls">
+              <Knob label={t("Input")} value={amp.input} home={0.5} size={56} onChange={(input) => onChange({ ...amp, input })} />
+              <button ref={pickBtn} className="borrowed-change" onClick={() => setPicking((p) => !p)} aria-expanded={picking}>
+                {t("Change…")}
+              </button>
+            </div>
+          </div>
+        </div>
+        {source}
+        {picker}
+      </div>
+    );
   if (amp.type !== "builtin")
     return (
       <div className="rig-unit rig-amp">
-        <div className="amp-head empty">{amp.type === "external" ? t("Amp model") : t("No amp")}</div>
-        <span className="unit-caption">{t("Amp")}</span>
+        <div className="amp-head empty">{t("No amp")}</div>
+        {source}
+        {picker}
       </div>
     );
   const h = home?.type === "builtin" ? home : undefined;
@@ -471,7 +643,8 @@ function AmpHead({ amp, home, onChange }: { amp: RigAmp; home?: RigAmp; onChange
           </div>
         </div>
       </div>
-      <span className="unit-caption">{t("Amp")}</span>
+      {source}
+      {picker}
     </div>
   );
 }
@@ -590,9 +763,22 @@ export function RigDrawer({ title, rig, preset, moved, onChange, onClose }: Prop
           <span className="unit-caption">{bass ? t("Bass") : t("Guitar")}</span>
         </div>
         {board("before")}
-        <AmpHead amp={rig.amp} home={preset?.amp} onChange={(amp) => set({ amp })} />
+        <AmpHead
+          amp={rig.amp}
+          home={preset?.amp}
+          bass={bass}
+          onChange={(amp) => set({ amp })}
+          onCapture={(tone) => {
+            const input = rig.amp.type === "external" ? rig.amp.input : 0.5;
+            const amp: RigAmp = { type: "external", id: tone.id, input };
+            // a capture with its cabinet in it plays without ours; one without gets one back
+            if (tone.includesCab) set({ amp, cab: { type: "none" } });
+            else if (rig.cab.type === "none" && tone.includesCab === false) set({ amp, cab: preset?.cab.type === "builtin" ? preset.cab : BUILTIN_CAB(bass) });
+            else set({ amp });
+          }}
+        />
         <Cable />
-        <Cabinet cab={rig.cab} bass={bass} onChange={(cab) => set({ cab })} />
+        <Cabinet cab={rig.cab} bass={bass} home={preset?.cab} onChange={(cab) => set({ cab })} />
         {board("after")}
         <div className="rig-unit rig-room">
           <div className="room-box">

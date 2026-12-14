@@ -121,6 +121,8 @@ pub struct Sounds {
     dir: PathBuf,
     fonts: Mutex<HashMap<String, Arc<Font>>>,
     remote: Mutex<Option<RemoteTable>>,
+    /// The amps and cabinets rigs borrow.
+    pub tones: crate::tones::Tones,
 }
 
 fn pack_id(bank: u16, preset: u8) -> String {
@@ -134,7 +136,8 @@ fn parse_pack(id: &str) -> Option<(u16, u8)> {
 
 impl Sounds {
     pub fn new(dir: PathBuf) -> Sounds {
-        Sounds { dir, fonts: Mutex::default(), remote: Mutex::default() }
+        let tones = crate::tones::Tones::new(crate::tones::tones_dir(&dir));
+        Sounds { dir, fonts: Mutex::default(), remote: Mutex::default(), tones }
     }
 
     fn remote_dir(&self) -> PathBuf {
@@ -420,7 +423,7 @@ pub fn render(
                     score::rig::Rig::preset(preset).unwrap_or_else(|| score::rig::Rig::for_track(&score.tracks[ti]))
                 }
             };
-            Ok(louder(score::rig::render_rig(score, part, &rig, &score::rig::Hooks::default(), rate, frames)))
+            Ok(louder(render_rig(sounds, score, part, &rig, rate, frames)?))
         }
         (Voice::Model { .. }, Part::Drums(_)) => render(sounds, score, part, &default_voice(score, part), rate, frames),
         (Voice::Model { preset, tone }, Part::Track(ti)) => {
@@ -436,6 +439,41 @@ pub fn render(
             let p = Preset { bank: *bank, preset: *preset, name: String::new() };
             Ok(louder(sound::render(score, part, &font, &p, rate, frames)?))
         }
+    }
+}
+
+/// A rig, with the capture and the impulse response it borrows from the tones.
+fn render_rig(
+    sounds: &Sounds,
+    score: &score::Score,
+    part: Part,
+    rig: &score::rig::Rig,
+    rate: u32,
+    frames: usize,
+) -> Result<[Vec<f32>; 2]> {
+    use score::rig::{Amp, Cab, Hooks};
+    let model = match &rig.amp {
+        Amp::External { id, .. } => Some(sounds.tones.model(id)?),
+        _ => None,
+    };
+    let ir = match &rig.cab {
+        Cab::Ir { id } => Some(sounds.tones.ir(id, rate)?),
+        _ => None,
+    };
+    let failed: Mutex<Option<anyhow::Error>> = Mutex::default();
+    let amp = |x: &mut [f32]| {
+        if let Some(m) = &model {
+            if let Err(e) = crate::tones::play(m, x, rate) {
+                failed.lock().unwrap().get_or_insert(e);
+            }
+        }
+    };
+    let hooks =
+        Hooks { amp: model.is_some().then_some(&amp as &score::rig::AmpHook), ir: ir.as_deref().map(|v| &v[..]) };
+    let out = score::rig::render_rig(score, part, rig, &hooks, rate, frames);
+    match failed.into_inner().unwrap() {
+        Some(e) => Err(e),
+        None => Ok(out),
     }
 }
 
@@ -667,6 +705,69 @@ pub async fn sounds_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rig through a real capture and an impulse response, beside the built-in amp:
+    /// `PRISJAM_NAM=capture.nam cargo test -p prisjam-app --release --lib -- --ignored rig_through_a_capture --nocapture`
+    /// (writes both to target/nam-test to listen to).
+    #[test]
+    #[ignore]
+    fn rig_through_a_capture() {
+        let Ok(nam) = std::env::var("PRISJAM_NAM") else { return };
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/nam-test");
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = std::env::temp_dir().join(format!("prisjam-rig-nam-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sounds = Sounds::new(dir.clone());
+        let amp = sounds.tones.import(std::path::Path::new(&nam)).unwrap();
+        // a cabinet's rough response as an impulse response: a short, dark decay
+        let ir_path = dir.join("cab.wav");
+        let ir: Vec<f32> = (0..2400).map(|i| (-(i as f32) / 120.0).exp() * (i as f32 * 0.35).cos()).collect();
+        audio_io::write_wav(&ir_path, &[ir], 48_000).unwrap();
+        let cab = sounds.tones.import(&ir_path).unwrap();
+
+        let (score, part) = demo(Group::Guitar);
+        let rate = 44_100;
+        let frames = ((score::synth::length(&score) + 1.0) * rate as f64) as usize;
+        let builtin = score::rig::Rig::preset("metal").unwrap();
+        let mut borrowed = builtin.clone();
+        borrowed.amp = score::rig::Amp::External { id: amp.id.clone(), input: 0.5 };
+        borrowed.cab = score::rig::Cab::Ir { id: cab.id.clone() };
+        let rms = |c: &[Vec<f32>; 2]| (c[0].iter().map(|x| x * x).sum::<f32>() / c[0].len() as f32).sqrt();
+        let peak = |c: &[Vec<f32>; 2]| c[0].iter().chain(&c[1]).fold(0f32, |m, x| m.max(x.abs()));
+        let t = std::time::Instant::now();
+        let a = render(&sounds, &score, part, &Voice::Rig { preset: "metal".into(), rig: Some(builtin) }, rate, frames)
+            .unwrap();
+        let ta = t.elapsed();
+        let t = std::time::Instant::now();
+        let b = render(
+            &sounds,
+            &score,
+            part,
+            &Voice::Rig { preset: "metal".into(), rig: Some(borrowed.clone()) },
+            rate,
+            frames,
+        )
+        .unwrap();
+        let tb = t.elapsed();
+        for input in [0.0, 1.0] {
+            let mut r = borrowed.clone();
+            r.amp = score::rig::Amp::External { id: amp.id.clone(), input };
+            let c = render(&sounds, &score, part, &Voice::Rig { preset: "metal".into(), rig: Some(r) }, rate, frames)
+                .unwrap();
+            eprintln!("input {input}: rms {:.3} peak {:.3}", rms(&c), peak(&c));
+            assert!(c[0].iter().all(|x| x.is_finite()));
+        }
+        eprintln!("built-in: rms {:.3} peak {:.3} in {ta:?}", rms(&a), peak(&a));
+        eprintln!("capture + IR: rms {:.3} peak {:.3} in {tb:?}", rms(&b), peak(&b));
+        assert!(b[0].iter().all(|x| x.is_finite()));
+        audio_io::write_wav(&out.join("builtin-metal.wav"), &a, rate).unwrap();
+        audio_io::write_wav(&out.join("capture-ir.wav"), &b, rate).unwrap();
+        // a missing tone is said, not played silently
+        let mut gone = borrowed;
+        gone.amp = score::rig::Amp::External { id: "file/nothere".into(), input: 0.5 };
+        assert!(render(&sounds, &score, part, &Voice::Rig { preset: "metal".into(), rig: Some(gone) }, rate, frames)
+            .is_err());
+    }
 
     #[test]
     fn the_built_in_set_has_a_kit_guitars_and_basses() {

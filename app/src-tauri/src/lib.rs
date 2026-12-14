@@ -10,6 +10,8 @@ mod tabedit;
 mod tablib;
 mod tabs;
 mod tabsite;
+mod tone3000;
+mod tones;
 
 use anyhow::{Context, Result};
 use library::{Library, Prefs, Track};
@@ -1097,6 +1099,7 @@ pub fn run() {
             app.manage(tablib::TabLib::open(data.join("tabs")));
             app.manage(tabedit::TabEditState::default());
             app.manage(sounds::Sounds::new(data.join("sounds")));
+            app.manage(tone3000::Tone3000::default());
             tabsite::set_cache_dir(data.join("cache").join("tabsite"));
             tabsite::warm();
             preload_separator(app.handle().clone());
@@ -1170,6 +1173,16 @@ pub fn run() {
             sounds::sounds_cancel,
             sounds::sounds_remove,
             sounds::sounds_preview,
+            tones::tones_list,
+            tones::tones_import,
+            tones::tones_remove,
+            tone3000::tones_fetch,
+            tone3000::tone3000_status,
+            tone3000::tone3000_set_key,
+            tone3000::tone3000_sign_out,
+            tone3000::tone3000_cancel,
+            tone3000::tone3000_open,
+            tone3000::tone3000_pick,
             print_page,
             find_sections,
             player_load,

@@ -19,6 +19,11 @@ anyhow.workspace = true
 audio-io.workspace = true
 infer.workspace = true
 midir.workspace = true
+# neural amp captures (.nam) in the rig
+nam-rs = "0.5"
+# TONE3000 sign-in (PKCE) and its answer
+getrandom = "0.3"
+url = "2"
 playback.workspace = true
 score.workspace = true
 separate.workspace = true

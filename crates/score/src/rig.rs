@@ -180,10 +180,20 @@ pub enum Amp {
     /// `gain` the preamp; `bass`, `mid`, `treble` its tone stack; `presence` the power amp's top
     /// end; `master` how hard the power amp is pushed. All 0 .. 1.
     Builtin { voicing: Voicing, gain: f32, bass: f32, mid: f32, treble: f32, presence: f32, master: f32 },
-    /// Played by the caller (`Hooks::amp`); `id` names what plays it, for the caller.
-    External { id: String },
+    /// Played by the caller (`Hooks::amp`); `id` names what plays it, for the caller. `input`
+    /// how hard the guitar drives it: 0 .. 1, 0.5 the level of a guitar into an audio interface,
+    /// 12 dB less or more at the ends (a capture's drive depends on what goes in).
+    External {
+        id: String,
+        #[serde(default = "half")]
+        input: f32,
+    },
     /// No amplifier: the guitar straight into the cabinet (or the desk, with no cabinet).
     None,
+}
+
+fn half() -> f32 {
+    0.5
 }
 
 /// What kind of amplifier.
@@ -423,10 +433,10 @@ pub fn amp_and_cab(x: &mut [f32], rig: &Rig, hooks: &Hooks, rate: u32) {
             Amp::Builtin { voicing, gain, bass, mid, treble, presence, master } => {
                 builtin(x, *voicing, *gain, [*bass, *mid, *treble], *presence, *master, rate)
             }
-            Amp::External { .. } => {
+            Amp::External { input, .. } => {
                 if let Some(f) = hooks.amp {
-                    // back to the interface's level for the hook
-                    let k = DI / (LEVEL * push * bass);
+                    // back to the interface's level for the hook, then the input knob
+                    let k = DI / (LEVEL * push * bass) * 10f32.powf((input.clamp(0.0, 1.0) - 0.5) * 24.0 / 20.0);
                     x.iter_mut().for_each(|v| *v *= k);
                     f(x);
                 }
@@ -1052,7 +1062,7 @@ mod tests {
     #[test]
     fn an_external_amp_gets_the_guitar_and_keeps_the_level() {
         let mut rig = Rig::preset("electric-crunch").unwrap();
-        rig.amp = Amp::External { id: "test".into() };
+        rig.amp = Amp::External { id: "test".into(), input: 0.5 };
         let peak = std::sync::Mutex::new(0f32);
         let hook = |x: &mut [f32]| {
             *peak.lock().unwrap() = x.iter().fold(0f32, |p, v| p.max(v.abs()));
