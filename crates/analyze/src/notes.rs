@@ -709,6 +709,15 @@ impl Ord for OrdF64 {
 /// Writes notes as a standard MIDI file (format 0, one channel, 480 ticks per quarter at `bpm`).
 /// Velocity is amplitude * 127, as Basic Pitch writes it. Pitch bends are left out.
 pub fn write_midi(path: &Path, notes: &[Note], bpm: f64, program: u8) -> Result<()> {
+    write_midi_on(path, notes, bpm, Some(program), 0)
+}
+
+/// Drum hits (`pitch` = General MIDI drum key) on the percussion channel.
+pub fn write_drum_midi(path: &Path, notes: &[Note], bpm: f64) -> Result<()> {
+    write_midi_on(path, notes, bpm, None, 9)
+}
+
+fn write_midi_on(path: &Path, notes: &[Note], bpm: f64, program: Option<u8>, channel: u8) -> Result<()> {
     const PPQ: u16 = 480;
     let ticks_per_s = PPQ as f64 * bpm / 60.0;
     let tick = |s: f64| (s.max(0.0) * ticks_per_s).round() as u64;
@@ -717,8 +726,8 @@ pub fn write_midi(path: &Path, notes: &[Note], bpm: f64, program: u8) -> Result<
     for n in notes {
         let vel = ((n.amplitude as f64 * 127.0).round() as u8).clamp(1, 127);
         let (on, off) = (tick(n.start), tick(n.end).max(tick(n.start) + 1));
-        ev.push((on, 1, [0x90, n.pitch, vel]));
-        ev.push((off, 0, [0x80, n.pitch, 0]));
+        ev.push((on, 1, [0x90 | channel, n.pitch, vel]));
+        ev.push((off, 0, [0x80 | channel, n.pitch, 0]));
     }
     ev.sort_by_key(|e| (e.0, e.1));
 
@@ -726,7 +735,9 @@ pub fn write_midi(path: &Path, notes: &[Note], bpm: f64, program: u8) -> Result<
     let tempo = (60_000_000.0 / bpm).round() as u32;
     track.extend_from_slice(&[0x00, 0xFF, 0x51, 0x03]);
     track.extend_from_slice(&tempo.to_be_bytes()[1..]);
-    track.extend_from_slice(&[0x00, 0xC0, program & 0x7F]);
+    if let Some(program) = program {
+        track.extend_from_slice(&[0x00, 0xC0 | channel, program & 0x7F]);
+    }
     let mut last = 0;
     for (t, _, bytes) in ev {
         vlq(&mut track, t - last);

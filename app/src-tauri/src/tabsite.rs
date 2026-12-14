@@ -637,6 +637,10 @@ fn lay_onto(state: &AppState, id: &str, score: score::Score) -> Result<(score::S
         .iter()
         .filter_map(|(s, n)| {
             let (inst, _, _) = tab_settings(s)?;
+            // drum keys aren't pitches: they would only confuse the alignment
+            if inst == score::Instrument::Drums {
+                return None;
+            }
             Some((
                 s.clone(),
                 inst,

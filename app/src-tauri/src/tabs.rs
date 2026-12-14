@@ -74,8 +74,9 @@ fn generate(state: &AppState, id: &str, sections: Vec<Mark>, chords: Vec<Mark>) 
     let notes = state.library.notes(id)?.context("no notes yet")?;
     let grid = song_grid(state, id, &notes)?;
     let mut stems: Vec<&String> = notes.stems.keys().filter(|s| tab_settings(s).is_some()).collect();
-    anyhow::ensure!(!stems.is_empty(), "no guitar or bass notes yet");
-    stems.sort_by_key(|s| (*s == "bass", (*s).clone()));
+    anyhow::ensure!(!stems.is_empty(), "no guitar, bass or drum notes yet");
+    // guitars, the bass, then the drums (which to_score keeps apart, in `drums`)
+    stems.sort_by_key(|s| (*s == "drums", *s == "bass", (*s).clone()));
     let tuned = song_tuning(state, id, &notes)?;
     let tabs: Vec<(&String, analyze::Tab)> =
         stems.into_iter().map(|s| Ok((s, stem_tab(s, &notes, &grid, tuned)?))).collect::<Result<_>>()?;
@@ -95,7 +96,7 @@ fn generate(state: &AppState, id: &str, sections: Vec<Mark>, chords: Vec<Mark>) 
         chords: chords.into_iter().map(|m| (m.t, m.name)).collect(),
     };
     let mut score = analyze::gp5::to_score(&song);
-    for (t, (stem, _)) in score.tracks.iter_mut().zip(&tabs) {
+    for (t, (stem, _)) in score.tracks.iter_mut().chain(score.drums.iter_mut()).zip(&tabs) {
         t.stem = Some((*stem).clone());
     }
     Ok(score)

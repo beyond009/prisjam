@@ -15,7 +15,7 @@
 //!                                      outputs; a folder in gives <name>.json + <name>.mid per file, as
 //!                                      eval_notes.py reads)
 //!   prisjam tab INPUT OUT.gp5 [--as guitar|bass] [--beats MIX | --beats-json F] [--notes NOTES.json] [--json OUT]
-//!                             [--also PATH:guitar|bass,...] [--chords CHORDS.lab]
+//!                             [--also PATH:guitar|bass,...] [--chords CHORDS.lab] [--drums HITS.json]
 //!                                      (tablature as a Guitar Pro 5 file: beats from MIX or INPUT, notes
 //!                                      from NOTES.json as `notes` writes it, else transcribed; a track
 //!                                      per input; chord names from a .lab as `chords` writes it)
@@ -427,7 +427,13 @@ fn main() -> Result<()> {
                 };
                 all.push((path, instrument, notes));
             }
+            // --drums HITS.json (as `prisjam drums` writes it): a drum track too
+            let hits: Option<Vec<analyze::Hit>> = match opts.get("drums") {
+                Some(p) => Some(serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {p}"))?)?),
+                None => None,
+            };
             let until = all.iter().flat_map(|p| p.2.iter().map(|n| n.end)).fold(0.0, f64::max);
+            let until = until.max(hits.iter().flatten().map(|h| h.time + 0.1).fold(0.0, f64::max));
             let grid = analyze::Grid::new(&beats, &downbeats, per_bar, until);
             let rhythm = rhythm_cost(&opts)?;
             // one tuning for the band, from the guitars' and the bass's notes together
@@ -436,13 +442,16 @@ fn main() -> Result<()> {
             };
             let tuned = analyze::Tuned::detect(&of(analyze::Instrument::Guitar), &of(analyze::Instrument::Bass));
             eprintln!("tuning: {}", tuned.name());
-            let tabs: Vec<analyze::Tab> = all
+            let mut tabs: Vec<analyze::Tab> = all
                 .iter()
                 .map(|(_, instrument, notes)| {
                     let tuning = analyze::Tuning::for_stem(notes, *instrument, tuned);
                     analyze::Tab::with_costs(notes, &grid, *instrument, tuning, &Default::default(), &rhythm)
                 })
                 .collect();
+            if let Some(hits) = &hits {
+                tabs.push(analyze::Tab::drums(hits, &grid, &rhythm));
+            }
             // chords from a .lab as `prisjam chords` writes it (start end Harte), named plainly
             let mut chords = Vec::new();
             if let Some(lab) = opts.get("chords") {
@@ -470,9 +479,8 @@ fn main() -> Result<()> {
                 tracks: tabs
                     .iter()
                     .map(|tab| match tab.instrument {
-                        analyze::Instrument::Guitar | analyze::Instrument::Drums => {
-                            analyze::gp5::Track { name: "Guitar", tab, program: 27 }
-                        }
+                        analyze::Instrument::Guitar => analyze::gp5::Track { name: "Guitar", tab, program: 27 },
+                        analyze::Instrument::Drums => analyze::gp5::Track { name: "Drums", tab, program: 0 },
                         analyze::Instrument::Bass => analyze::gp5::Track { name: "Bass", tab, program: 33 },
                     })
                     .collect(),
@@ -492,7 +500,8 @@ fn main() -> Result<()> {
                                 let pitches: Vec<u8> = e
                                     .notes
                                     .iter()
-                                    .map(|n| tab.tuning.strings[n.string as usize - 1] + n.fret)
+                                    // a drum note's fret is its key
+                                    .map(|n| tab.tuning.strings.get(n.string as usize - 1).map_or(n.fret, |s| s + n.fret))
                                     .collect();
                                 serde_json::json!({
                                     "tick": e.tick, "len": e.len, "time": grid.time(e.tick),

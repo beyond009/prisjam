@@ -99,6 +99,8 @@ struct AppState {
     chords: Mutex<Option<analyze::ChordRecognizer>>,
     /// Note transcriber (Basic Pitch), loaded on first use (CPU, tiny).
     notes: Mutex<Option<analyze::NoteTranscriber>>,
+    /// Drum transcriber (ADTOF), loaded on first use (CPU, tiny).
+    drums: Mutex<Option<analyze::DrumTranscriber>>,
     /// Beat tracker, loaded on first analysis (CPU: ~0.1 s to load, ~2 s per 3-minute song).
     analyzer: Mutex<Option<analyze::Analyzer>>,
     /// True while the startup preload holds `separator`.
@@ -182,6 +184,11 @@ fn release_idle_models(app: tauri::AppHandle) {
         if let Some(mut g) = try_locked(&state.notes) {
             if g.take().is_some() {
                 freed.push(NOTE_MODEL.to_string());
+            }
+        }
+        if let Some(mut g) = try_locked(&state.drums) {
+            if g.take().is_some() {
+                freed.push(DRUM_MODEL.to_string());
             }
         }
         if !freed.is_empty() {
@@ -470,6 +477,8 @@ fn chords_set(state: State<'_, AppState>, id: String, spans: Vec<analyze::ChordS
 }
 
 const NOTE_MODEL: &str = "basic_pitch";
+/// Writes out the drums stem; its hits are kept as notes, each `pitch` a General MIDI drum key.
+const DRUM_MODEL: &str = "adtof";
 /// Saved notes made with other settings are redone: bump when `note_settings` changes.
 const NOTES_VERSION: &str = "basic_pitch/4";
 
@@ -506,7 +515,9 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
         let mut saved = state.library.notes(&id)?.filter(|n| n.model == NOTES_VERSION).unwrap_or_default();
         let mut out = library::SongNotes { model: NOTES_VERSION.into(), stems: Default::default() };
         let mut todo = Vec::new();
-        for stem in track.stems.iter().filter(|s| note_settings(s).is_some()) {
+        // the drums only once their model is installed: it is a download of its own
+        let drums_too = models::installed(&state.models_dir, DRUM_MODEL);
+        for stem in track.stems.iter().filter(|s| note_settings(s).is_some() || (drums_too && *s == "drums")) {
             let Some(stamp) = state.library.stem_stamp(&id, stem)? else { continue };
             match saved.stems.remove(stem) {
                 Some(n) if n.stamp == stamp => {
@@ -522,8 +533,25 @@ async fn analyze_notes(app: tauri::AppHandle, id: String) -> CmdResult<library::
             }
             return Ok(out);
         }
-        let model = model_file(&state, NOTE_MODEL)?;
         let t = std::time::Instant::now();
+        let (drums, todo): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(stem, _)| stem == "drums");
+        for (stem, stamp) in drums {
+            let model = model_file(&state, DRUM_MODEL)?;
+            let mut guard = locked(&state.drums);
+            if guard.is_none() {
+                *guard = Some(analyze::DrumTranscriber::open(&model, infer::Device::Cpu, None)?);
+            }
+            let tr = guard.as_mut().unwrap();
+            let audio = state.library.read_stem(&id, &stem)?;
+            let mono = analyze::mono_at(&audio, separate::SAMPLE_RATE, tr.meta().sample_rate)?;
+            let notes = tr.transcribe(&mono)?.iter().map(analyze::drums::Hit::to_note).collect();
+            out.stems.insert(stem, library::StemNotes { stamp, notes });
+        }
+        if todo.is_empty() {
+            state.library.save_notes(&id, &out)?;
+            return Ok(out);
+        }
+        let model = model_file(&state, NOTE_MODEL)?;
         let mut guard = locked(&state.notes);
         if guard.is_none() {
             *guard = Some(analyze::NoteTranscriber::open(&model, infer::Device::Cpu, None)?);
@@ -580,6 +608,9 @@ fn notes_export_midi(state: State<'_, AppState>, id: String, stem: String, path:
     let notes = notes.ok_or_else(|| format!("no notes for the {stem} stem yet"))?.notes;
     let bpm = state.library.analysis(&id).ok().flatten().and_then(|a| a.bpm).unwrap_or(120.0);
     // General MIDI programs, counted from 0
+    if stem == "drums" {
+        return analyze::notes::write_drum_midi(Path::new(&path), &notes, bpm).map_err(err);
+    }
     let program = match stem.as_str() {
         "bass" => 33,                       // Electric Bass (finger)
         s if s.starts_with("guitar") => 27, // Electric Guitar (clean)
@@ -595,6 +626,7 @@ fn tab_settings(stem: &str) -> Option<(analyze::Instrument, &'static str, u8)> {
         "guitar-lead" => Some((analyze::Instrument::Guitar, "Lead guitar", 27)),
         "guitar-rhythm" => Some((analyze::Instrument::Guitar, "Rhythm guitar", 27)),
         "bass" => Some((analyze::Instrument::Bass, "Bass", 33)),
+        "drums" => Some((analyze::Instrument::Drums, "Drums", 0)),
         _ => None,
     }
 }
@@ -615,6 +647,10 @@ fn stem_tab(
 ) -> Result<analyze::Tab> {
     let (instrument, _, _) = tab_settings(stem).with_context(|| format!("no tablature for the {stem} stem"))?;
     let notes = &notes.stems.get(stem).with_context(|| format!("no notes for the {stem} stem yet"))?.notes;
+    if instrument == analyze::Instrument::Drums {
+        let hits: Vec<analyze::Hit> = notes.iter().map(analyze::Hit::from_note).collect();
+        return Ok(analyze::Tab::drums(&hits, grid, &analyze::RhythmCost::default()));
+    }
     let tuning = analyze::Tuning::for_stem(notes, instrument, tuned);
     Ok(analyze::Tab::new(notes, grid, instrument, tuning))
 }
@@ -666,8 +702,9 @@ fn notes_export_gp5(
     let run = || -> Result<()> {
         let mut score = tabs::for_export(&state, &scores, &id, sections, chords)?;
         score.tracks.retain(|t| t.stem.as_ref().is_some_and(|s| stems.contains(s)));
-        // a tab's drum parts go along with the chosen tracks
-        anyhow::ensure!(!score.tracks.is_empty() || !score.drums.is_empty(), "no guitar or bass notes to write");
+        // a tab's drum parts go along with the chosen tracks; transcribed drums when chosen
+        score.drums.retain(|t| t.stem.as_ref().is_none_or(|s| stems.contains(s)));
+        anyhow::ensure!(!score.tracks.is_empty() || !score.drums.is_empty(), "no guitar, bass or drum notes to write");
         std::fs::write(&path, score::gp::write(&score))?;
         Ok(())
     };
@@ -886,6 +923,8 @@ fn unload(state: &AppState, id: &str) -> Result<()> {
         *try_locked(&state.chords).ok_or_else(busy)? = None;
     } else if id == NOTE_MODEL {
         *try_locked(&state.notes).ok_or_else(busy)? = None;
+    } else if id == DRUM_MODEL {
+        *try_locked(&state.drums).ok_or_else(busy)? = None;
     } else {
         try_locked(&state.specialists).ok_or_else(busy)?.remove(id);
     }
@@ -1090,6 +1129,7 @@ pub fn run() {
                 specialists: Mutex::new(HashMap::new()),
                 chords: Mutex::new(None),
                 notes: Mutex::new(None),
+                drums: Mutex::new(None),
                 analyzer: Mutex::new(None),
                 model_jobs: AtomicUsize::new(0),
                 model_last_use: AtomicU64::new(0),

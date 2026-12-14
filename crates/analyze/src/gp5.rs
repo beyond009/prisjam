@@ -123,7 +123,7 @@ pub fn to_score(song: &Song) -> score::Score {
     }
     let cuts: Vec<u64> = chords.iter().map(|c| c.0).collect();
 
-    let tracks = song
+    let tracks: Vec<score::Track> = song
         .tracks
         .iter()
         .enumerate()
@@ -141,11 +141,15 @@ pub fn to_score(song: &Song) -> score::Score {
                         .into_iter()
                         .map(|b| score::Beat {
                             dur: b.dur.to_score(),
-                            notes: b
-                                .notes
-                                .iter()
-                                .map(|f| score::Note { tie: b.tie, ..score::Note::new(f.string, f.fret) })
-                                .collect(),
+                            // a drum hit isn't held: what's left of one carried over a beat or bar is a rest
+                            notes: if b.tie && t.tab.instrument == crate::tab::Instrument::Drums {
+                                Vec::new()
+                            } else {
+                                b.notes
+                                    .iter()
+                                    .map(|f| score::Note { tie: b.tie, ..score::Note::new(f.string, f.fret) })
+                                    .collect()
+                            },
                             text: if ti == 0 {
                                 chords.binary_search_by_key(&b.tick, |c| c.0).ok().map(|i| chords[i].1.to_string())
                             } else {
@@ -162,8 +166,9 @@ pub fn to_score(song: &Song) -> score::Score {
         artist: song.artist.to_string(),
         tempo: tempo as f32,
         bars,
-        tracks,
-        drums: Vec::new(),
+        // drum parts go apart, without strings
+        tracks: tracks.iter().filter(|t| t.instrument != crate::tab::Instrument::Drums).cloned().collect(),
+        drums: tracks.into_iter().filter(|t| t.instrument == crate::tab::Instrument::Drums).collect(),
         source: None,
     }
 }

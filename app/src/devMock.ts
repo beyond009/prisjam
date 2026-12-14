@@ -100,6 +100,7 @@ export function installDevMock() {
     model("guitar_lead", "Lead and rhythm guitar", 337, { shareable: false, upstream: true, purpose: "Splits the guitar into lead and rhythm parts.", author: "listra92 (Mel-Band RoFormer)", license: "OpenRAIL++ (as the author's Hugging Face repository states)" }),
     model("chords_lvc", "Chords", 9, { installed: true, purpose: "Works out the chords, including sevenths, suspended chords and inversions.", author: "Jiang, Chen, Li, Xia / Music X Lab (Large-Vocabulary Chord Recognition)", license: "MIT (code and the weights published in the repository)" }),
     model("basic_pitch", "Note finder", 0.23, { installed: true, purpose: "Writes out the notes of the guitar, bass and piano stems: shown as a piano roll or tablature, saved as MIDI or Guitar Pro.", author: "Bittner et al. / Spotify (Basic Pitch)", license: "Apache-2.0 (code and model)" }),
+    model("adtof", "Drum finder", 1.8, { installed: true, purpose: "Writes out the drums stem: kick, snare, toms, hi-hat and cymbals, shown as hits in the drums lane, saved as MIDI or Guitar Pro.", author: "Zehren, Alunno, Bientinesi (ADTOF)", license: "CC BY-NC-SA 4.0 (non-commercial; adaptations under the same licence)" }),
     model("beat_this", "Beats and key", 88, { installed: true, purpose: "Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.", author: "Foscarin, Schlüter, Widmer / JKU Linz (Beat This!)", license: "MIT (code and published weights)" }),
   ];
   const cancelled = new Set<string>();
@@ -121,6 +122,17 @@ export function installDevMock() {
     if (tr.stems.includes("bass")) stems.bass = make((_, b, r) => [r - 12 + (b === 3 ? 7 : 0)], 0.85);
     if (tr.stems.includes("guitar")) stems.guitar = make((_, b, r) => (b % 2 ? [r + 12, r + 19, r + 24] : [r + 7 + 12 * (b % 3)]), 0.45);
     if (tr.stems.includes("piano")) stems.piano = make((_, b, r) => (b === 0 ? [r + 24, r + 28, r + 31] : []), 3.6);
+    // drums: eighth hi-hats, kick on 1 and 3, snare on 2 and 4, a crash every fourth bar
+    if (tr.stems.includes("drums")) {
+      const notes: { start: number; end: number; pitch: number; amplitude: number }[] = [];
+      for (let t = 0.42, i = 0; t < tr.duration - 1; t += beat / 2, i++) {
+        const hit = (pitch: number, amplitude: number) => notes.push({ start: t, end: t + 0.05, pitch, amplitude });
+        hit(i % 32 === 0 ? 49 : 42, i % 2 ? 0.35 : 0.6);
+        if (i % 8 === 0 || i % 8 === 4 || i % 16 === 13) hit(36, 0.8);
+        if (i % 4 === 2) hit(38, 0.75);
+      }
+      stems.drums = { stamp: "mock", notes };
+    }
     return { model: "basic_pitch/1", stems };
   };
   // the mock notes as a score: bars on the mock beats, notes on the nearest sixteenth (lowest

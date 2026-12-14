@@ -493,6 +493,61 @@ impl Tab {
         Tab { instrument, tuning, subs, events, dropped }
     }
 
+    /// A drum part on the grid: hits placed as onsets are (same `RhythmCost`), those that land
+    /// on one slot struck together, each note's `fret` its General MIDI key. Drums aren't held:
+    /// a hit lasts until the next unless a pause longer than `legato` follows.
+    pub fn drums(hits: &[crate::drums::Hit], grid: &Grid, rhythm: &RhythmCost) -> Tab {
+        let notes: Vec<Note> = hits
+            .iter()
+            .map(|h| Note { start: h.time, end: h.time + 0.05, pitch: h.key, amplitude: h.strength, bends: None })
+            .collect();
+        let mut sorted: Vec<&Note> = notes.iter().collect();
+        sorted.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        let subs = subdivisions(&sorted, grid, rhythm);
+        let grid_end = grid.n_beats() as u64 * TICKS_PER_BEAT;
+        let mut slots: Vec<(u64, Vec<u8>)> = Vec::new();
+        for n in sorted {
+            let (k, f) = grid.locate(n.start);
+            let tick = k as u64 * TICKS_PER_BEAT + place(f, grid.beat_len(k), subs[k] == 3, rhythm).0;
+            if tick >= grid_end {
+                continue;
+            }
+            match slots.last_mut() {
+                // a flam or a double hit on one slot is written once
+                Some((t, keys)) if *t == tick => {
+                    if !keys.contains(&n.pitch) {
+                        keys.push(n.pitch);
+                    }
+                }
+                _ => slots.push((tick, vec![n.pitch])),
+            }
+        }
+        let events = slots
+            .iter()
+            .enumerate()
+            .map(|(i, (tick, keys))| {
+                let k = ((tick / TICKS_PER_BEAT) as usize).min(subs.len() - 1);
+                let own = TICKS_PER_BEAT / subs[k] as u64;
+                let stop =
+                    slots
+                        .get(i + 1)
+                        .map_or(tick + own, |(n, _)| if *n <= tick + own + rhythm.legato { *n } else { tick + own });
+                let mut keys = keys.clone();
+                keys.sort_unstable();
+                let notes =
+                    keys.iter().enumerate().map(|(s, &key)| Fretted { string: s as u8 + 1, fret: key }).collect();
+                Event { tick: *tick, len: stop.min(grid_end) - tick, notes }
+            })
+            .collect();
+        Tab {
+            instrument: Instrument::Drums,
+            tuning: Tuning { name: "Drums", strings: Vec::new(), frets: 0 },
+            subs,
+            events,
+            dropped: 0,
+        }
+    }
+
     pub fn notes(&self, grid: &Grid) -> Vec<TabNote> {
         let mut out = Vec::new();
         for e in &self.events {
@@ -807,6 +862,51 @@ mod tests {
         let b: Vec<f64> = (0..beats).map(|i| i as f64 * 0.5).collect();
         let d: Vec<f64> = b.iter().step_by(4).copied().collect();
         Grid::new(&b, &d, Some(4), 0.0)
+    }
+
+    #[test]
+    fn drum_groove_on_the_grid() {
+        use crate::drums::Hit;
+        let g = grid(8);
+        let hit = |time: f64, key: u8| Hit { time, class: 0, key, strength: 0.8 };
+        // eighth-note hi-hats a little off the grid, kick on 1 and 3, snare on 2 and 4, a flam
+        let mut hits = Vec::new();
+        for i in 0..8 {
+            hits.push(hit(i as f64 * 0.25 + 0.012, 42));
+        }
+        hits.extend([hit(0.0, 36), hit(0.5, 38), hit(0.515, 38), hit(1.0, 36), hit(1.49, 38)]);
+        hits.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let tab = Tab::drums(&hits, &g, &RhythmCost::default());
+        let at: Vec<(u64, Vec<u8>)> =
+            tab.events.iter().map(|e| (e.tick, e.notes.iter().map(|n| n.fret).collect())).collect();
+        let half = TICKS_PER_BEAT / 2;
+        assert_eq!(
+            at,
+            vec![
+                (0, vec![36, 42]),
+                (half, vec![42]),
+                (2 * half, vec![38, 42]),
+                (3 * half, vec![42]),
+                (4 * half, vec![36, 42]),
+                (5 * half, vec![42]),
+                (6 * half, vec![38, 42]),
+                (7 * half, vec![42]),
+            ]
+        );
+        // each hit lasts to the next; the last only its own slot
+        assert!(tab.events.windows(2).all(|w| w[0].tick + w[0].len == w[1].tick));
+        assert_eq!(tab.events.last().unwrap().len, TICKS_PER_BEAT / 4);
+        let score = crate::gp5::to_score(&crate::gp5::Song {
+            title: "",
+            artist: "",
+            grid: &g,
+            tracks: vec![crate::gp5::Track { name: "Drums", tab: &tab, program: 0 }],
+            sections: Vec::new(),
+            chords: Vec::new(),
+        });
+        assert!(score.tracks.is_empty());
+        assert_eq!(score.drums.len(), 1);
+        assert!(score.drums[0].bars[0].beats.iter().all(|b| b.notes.iter().all(|n| !n.tie)));
     }
 
     #[test]

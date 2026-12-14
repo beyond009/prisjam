@@ -45,6 +45,25 @@ pub struct Hit {
     pub strength: f32,
 }
 
+impl Hit {
+    /// As a note (how the app keeps hits with the stems' notes): `pitch` is the drum's key.
+    pub fn to_note(&self) -> crate::Note {
+        crate::Note { start: self.time, end: self.time + 0.05, pitch: self.key, amplitude: self.strength, bends: None }
+    }
+
+    /// Back from `to_note`; a key the model doesn't write counts as the cymbals.
+    pub fn from_note(n: &crate::Note) -> Hit {
+        let class = match n.pitch {
+            35 | 36 => KICK,
+            37..=40 => SNARE,
+            41 | 43 | 45 | 47 | 48 | 50 => TOMS,
+            42 | 44 | 46 => HIHAT,
+            _ => CYMBAL,
+        };
+        Hit { time: n.start, class, key: n.pitch, strength: n.amplitude }
+    }
+}
+
 pub const KICK: u8 = 0;
 pub const SNARE: u8 = 1;
 pub const TOMS: u8 = 2;
@@ -83,7 +102,17 @@ fn filterbank(m: &DrumMeta) -> Vec<(usize, Vec<f32>)> {
             let mut v: Vec<f32> = if r - l < 2 {
                 vec![1.0]
             } else {
-                (l..r).map(|b| if b < c { (b - l) as f32 / (c - l) as f32 } else if b == c { 1.0 } else { (r - b) as f32 / (r - c) as f32 }).collect()
+                (l..r)
+                    .map(|b| {
+                        if b < c {
+                            (b - l) as f32 / (c - l) as f32
+                        } else if b == c {
+                            1.0
+                        } else {
+                            (r - b) as f32 / (r - c) as f32
+                        }
+                    })
+                    .collect()
             };
             let sum: f32 = v.iter().sum();
             v.iter_mut().for_each(|x| *x /= sum);
@@ -100,7 +129,11 @@ impl DrumTranscriber {
         )?;
         let bands = filterbank(&meta);
         ensure!(bands.len() == meta.n_bins, "filterbank has {} bands, the model wants {}", bands.len(), meta.n_bins);
-        ensure!(meta.classes.len() == meta.gm_keys.len() && meta.classes.len() == meta.thresholds.len(), "bad {}", meta_path.display());
+        ensure!(
+            meta.classes.len() == meta.gm_keys.len() && meta.classes.len() == meta.thresholds.len(),
+            "bad {}",
+            meta_path.display()
+        );
         let session = infer::session(model, device, cache_dir)?;
         Ok(Self { meta, session, bands })
     }
@@ -114,8 +147,9 @@ impl DrumTranscriber {
     pub fn spectrogram(&self, mono: &[f32]) -> Vec<f32> {
         let (n_fft, hop) = (self.meta.n_fft, self.meta.hop);
         // np.hanning: symmetric
-        let win: Vec<f32> =
-            (0..n_fft).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (n_fft - 1) as f64).cos()) as f32).collect();
+        let win: Vec<f32> = (0..n_fft)
+            .map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (n_fft - 1) as f64).cos()) as f32)
+            .collect();
         let frames = 1 + mono.len() / hop;
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(n_fft);
         let mut buf = fft.make_input_vec();
@@ -147,7 +181,9 @@ impl DrumTranscriber {
         let nb = self.meta.n_bins;
         let t = spect.len() / nb;
         ensure!(t > 0, "empty input");
-        let out = self.session.run(infer::ort::inputs!["spect" => Tensor::from_array(([1usize, t, nb, 1], spect.to_vec()))?])?;
+        let out = self
+            .session
+            .run(infer::ort::inputs!["spect" => Tensor::from_array(([1usize, t, nb, 1], spect.to_vec()))?])?;
         let (_, act) = out["act"].try_extract_tensor::<f32>()?;
         ensure!(act.len() == t * self.meta.classes.len(), "unexpected output size");
         ensure!(act.iter().all(|v| v.is_finite()), "model produced non-finite output");
@@ -204,10 +240,10 @@ pub fn peaks(act: &[f32], threshold: f32) -> Vec<usize> {
         }
         group.clear();
     };
-    for i in 0..n {
+    for (i, &v) in p.iter().enumerate() {
         let ii = i as isize;
         let mx = (ii - 2..=ii + 1).map(pa).fold(f32::MIN, f32::max);
-        if p[i] >= mx && p[i] >= threshold {
+        if v >= mx && v >= threshold {
             if group.last().is_some_and(|&g| i - g > 2) {
                 flush(&mut group, &mut out);
             }

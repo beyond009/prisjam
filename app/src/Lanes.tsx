@@ -253,6 +253,8 @@ export function Lanes(props: Props & { score: ScoreUi }) {
           const nt = props.notes;
           const stemNotes = nt.byStem[name];
           const showNotes = !!stemNotes && nt.shown.includes(name);
+          // the notes are in but not the drums': the drum finder is a download of its own
+          const drumsMissing = name === "drums" && !stemNotes && nt.status === "ready";
           const asTab = showNotes && hasTab(name) && nt.tabShown.includes(name);
           const sc = props.score;
           const ti = sc.trackOf[name];
@@ -312,11 +314,13 @@ export function Lanes(props: Props & { score: ScoreUi }) {
                               : t("Show the waveform")
                           : nt.status === "no-model"
                             ? t("The note finder isn't installed. Click to add it in Settings.")
+                            : drumsMissing
+                              ? t("The drum finder isn't installed. Click to add it in Settings.")
                             : nt.status === "failed"
                               ? t("Could not find the notes")
                               : t("Finding the notes…")
                       }
-                      disabled={!stemNotes && nt.status !== "no-model"}
+                      disabled={!stemNotes && nt.status !== "no-model" && !drumsMissing}
                       onClick={() => (stemNotes ? nt.onToggle(name) : nt.onOpenModels())}
                     >
                       ♪
@@ -369,7 +373,7 @@ export function Lanes(props: Props & { score: ScoreUi }) {
                     {(sc.sel?.track === ti || sc.view?.edited) && <TabTools score={sc} editing={sc.sel?.track === ti} />}
                   </>
                 ) : showNotes ? (
-                  <NoteRoll notes={stemNotes} view={view} position={position} color={color} dim={!audible} />
+                  <NoteRoll notes={stemNotes} view={view} position={position} color={color} dim={!audible} drums={name === "drums"} />
                 ) : (
                   <Wave
                     peaks={loaded.peaks[i]}

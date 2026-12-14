@@ -4,9 +4,11 @@ import { memo, useEffect, useRef } from "react";
 import type { Note } from "./api";
 import type { View } from "./view";
 import { cssVar } from "./view";
+import { t } from "./i18n";
 
-/** Stems that get notes (as note_settings in src-tauri/src/lib.rs). */
-export const NOTE_STEMS = ["guitar", "guitar-lead", "guitar-rhythm", "bass", "piano"];
+/** Stems that get notes (as note_settings in src-tauri/src/lib.rs, and the drums: hits whose
+ * pitch is the General MIDI drum key). */
+export const NOTE_STEMS = ["guitar", "guitar-lead", "guitar-rhythm", "bass", "piano", "drums"];
 export const hasNotes = (stem: string) => NOTE_STEMS.includes(stem);
 
 const NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
@@ -25,7 +27,20 @@ export function loadShown(): string[] {
 }
 export const saveShown = (stems: string[]) => localStorage.setItem(SHOWN_KEY, JSON.stringify(stems));
 
-type Props = { notes: Note[]; view: View; position: number; color: string; dim: boolean };
+type Props = { notes: Note[]; view: View; position: number; color: string; dim: boolean; drums?: boolean };
+
+/** Rows of the drum roll, top to bottom, with the General MIDI keys each holds. */
+const DRUM_ROWS: { name: string; keys: number[] }[] = [
+  { name: "Cymbals", keys: [49, 51, 52, 53, 55, 57, 59] },
+  { name: "Hi-hat", keys: [42, 44, 46] },
+  { name: "Toms", keys: [41, 43, 45, 47, 48, 50] },
+  { name: "Snare", keys: [37, 38, 39, 40] },
+  { name: "Kick", keys: [35, 36] },
+];
+const drumRow = (key: number) => {
+  const r = DRUM_ROWS.findIndex((row) => row.keys.includes(key));
+  return r < 0 ? 0 : r;
+};
 
 /** Pitch range to draw: the stem's notes with a little air, at least an octave. */
 function pitchRange(notes: Note[]): [number, number] {
@@ -46,7 +61,62 @@ function pitchRange(notes: Note[]): [number, number] {
   return [lo, hi];
 }
 
-export const NoteRoll = memo(function NoteRoll({ notes, view, position, color, dim }: Props) {
+/** Drum hits as marks on one row per part of the kit, brighter for harder hits. */
+function drawDrums(
+  ctx: CanvasRenderingContext2D,
+  notes: Note[],
+  view: View,
+  position: number,
+  color: string,
+  dim: boolean,
+  w: number,
+  h: number,
+  dpr: number,
+) {
+  const rowH = h / DRUM_ROWS.length;
+  const x = (t: number) => ((t - view.start) / view.span) * w;
+  ctx.font = `${Math.round(9 * dpr)}px system-ui, sans-serif`;
+  ctx.textBaseline = "middle";
+  const line = cssVar("--line");
+  const muted = cssVar("--muted");
+  DRUM_ROWS.forEach((_, r) => {
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = line;
+    if (r > 0) ctx.fillRect(0, r * rowH, w, Math.max(1, dpr * 0.5));
+  });
+  const end = view.start + view.span;
+  // a mark a little wider than a hairline, wider when zoomed in, never wider than 30 ms
+  const mw = Math.max(2 * dpr, Math.min(x(view.start + 0.03) - x(view.start), 6 * dpr));
+  const mh = Math.max(2 * dpr, rowH * 0.6);
+  for (const n of notes) {
+    if (n.start < view.start - 0.05 || n.start > end) continue;
+    const r = drumRow(n.pitch);
+    const x0 = x(n.start) - mw / 2;
+    const near = Math.abs(position - n.start) < 0.06;
+    ctx.globalAlpha = dim ? 0.22 : near ? 1 : 0.35 + 0.65 * Math.min(1, n.amplitude * 1.3);
+    ctx.fillStyle = near && !dim ? cssVar("--bone") : color;
+    ctx.fillRect(x0, (r + 0.5) * rowH - mh / 2, mw, mh);
+  }
+  // the row names on top, on a patch of the background so the hits don't hide them
+  if (rowH > 12 * dpr) {
+    const ground = cssVar("--ground");
+    const pad = 3 * dpr;
+    DRUM_ROWS.forEach((row, r) => {
+      const label = t(row.name);
+      const tw = ctx.measureText(label).width;
+      const lh = Math.min(rowH - dpr, 14 * dpr);
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = ground;
+      ctx.fillRect(2 * dpr, (r + 0.5) * rowH - lh / 2, tw + 2 * pad, lh);
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = muted;
+      ctx.fillText(label, 2 * dpr + pad, (r + 0.5) * rowH);
+    });
+  }
+  ctx.globalAlpha = 1;
+}
+
+export const NoteRoll = memo(function NoteRoll({ notes, view, position, color, dim, drums }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -60,6 +130,10 @@ export const NoteRoll = memo(function NoteRoll({ notes, view, position, color, d
       if (canvas.height !== h) canvas.height = h;
       const ctx = canvas.getContext("2d")!;
       ctx.clearRect(0, 0, w, h);
+      if (drums) {
+        drawDrums(ctx, notes, view, position, color, dim, w, h, dpr);
+        return;
+      }
       const [lo, hi] = pitchRange(notes);
       const rows = hi - lo + 1;
       const rowH = h / rows;
@@ -120,7 +194,7 @@ export const NoteRoll = memo(function NoteRoll({ notes, view, position, color, d
     const ro = new ResizeObserver(draw);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [notes, view.start, view.span, position, color, dim]);
+  }, [notes, view.start, view.span, position, color, dim, drums]);
 
   return <canvas className="wave note-roll" ref={ref} />;
 });

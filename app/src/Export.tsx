@@ -6,6 +6,9 @@ import { join } from "@tauri-apps/api/path";
 import { api, errorText, type Mark, type SongTuning, type Tuned } from "./api";
 import { stemInfo, type StemControl } from "./Lanes";
 import { hasTab } from "./Tab";
+
+/** Stems that go into a Guitar Pro file: the tablature ones and the drums. */
+const inScore = (s: string) => hasTab(s) || s === "drums";
 import { t, useLang } from "./i18n";
 import { CloseIcon, Segmented, Sheet } from "./ui";
 
@@ -88,7 +91,7 @@ export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenMo
   const [chosen, setChosen] = useState<Record<What, string[]>>(() => ({
     stems,
     mix: [],
-    gp5: stems.filter(hasTab),
+    gp5: stems.filter(inScore),
     midi: stems.filter((s) => notes.stems.includes(s)),
   }));
   const [busy, setBusy] = useState(false);
@@ -98,7 +101,7 @@ export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenMo
   };
 
   // the stems each choice lists, and which of them can be ticked
-  const listed = what === "stems" ? stems : what === "gp5" ? stems.filter((s) => hasTab(s) && notes.stems.includes(s)) : what === "midi" ? stems.filter((s) => notes.stems.includes(s)) : [];
+  const listed = what === "stems" ? stems : what === "gp5" ? stems.filter((s) => inScore(s) && notes.stems.includes(s)) : what === "midi" ? stems.filter((s) => notes.stems.includes(s)) : [];
   const picked = listed.filter((s) => chosen[what].includes(s));
   const heard = heardGains(stems, controls);
   const ext = what === "gp5" ? "gp5" : what === "midi" ? "mid" : format;
@@ -184,8 +187,8 @@ export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenMo
         : notes.status === "failed"
           ? t("Could not find the notes of this song.")
           : what === "gp5"
-            ? t("This song has no guitar or bass stem.")
-            : t("This song has no stem with notes (guitar, bass or piano).");
+            ? t("This song has no guitar, bass or drums stem.")
+            : t("This song has no stem with notes (guitar, bass, piano or drums).");
 
   return (
     <Sheet label={t("Export")} onClose={busy ? () => {} : onClose} className="export-sheet">
