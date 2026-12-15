@@ -48,42 +48,88 @@ const slot = (tk: number) => 18 + 24 * Math.sqrt(tk / 960);
 
 type BeatBox = { i: number; tick: number; ticks: number; x: number; w: number; b: Beat };
 type BarBox = { m: number; x: number; w: number; lead: number; timeSig: boolean; beats: BeatBox[] };
-/** A line of bars. `top` is the room above the strings, made of the rows this system needs:
- * sections and chord names, ending brackets, P.M. and let ring, then bends and bar numbers. */
-type System = { y: number; top: number; h: number; bars: BarBox[]; names: boolean; chords: boolean; alt: boolean; pm: boolean; ring: boolean };
-/** `staff` is the height of the strings (or the drum lines), `below` the room under them. */
-type Layout = { systems: System[]; height: number; where: Map<number, [number, number]>; staff: number; below: number };
+/** One part's staff in a system. `y` is where its block starts and `top` the room above the
+ * strings, made of the rows it needs: sections and chord names, ending brackets, P.M. and let
+ * ring, then bends and bar numbers. `head` for the first staff of the system, which carries the
+ * sections, endings, tempo and bar numbers. */
+type Staff = {
+  ti: number;
+  tr: ScoreTrack;
+  y: number;
+  top: number;
+  h: number;
+  /** The height of the strings (or the drum lines), and the room under them. */
+  staff: number;
+  below: number;
+  bars: BarBox[];
+  head: boolean;
+  /** The part's name, beside the first bar, when several parts share the page. */
+  label?: string;
+  names: boolean;
+  chords: boolean;
+  alt: boolean;
+  pm: boolean;
+  ring: boolean;
+};
+/** A line of bars: the staves of the parts shown, one under another, their bars and beats lined up. */
+type System = { y: number; h: number; staves: Staff[] };
+type Layout = { systems: System[]; height: number; where: Map<number, [number, number]> };
+type Part = { ti: number; tr: ScoreTrack; label?: string };
 
-function layout(score: Score, tr: ScoreTrack, width: number): Layout {
-  const drums = isDrums(tr);
-  const staff = drums ? 4 * LINE : (tr.strings.length - 1) * S;
-  const below = drums ? DRUM_BELOW : BELOW;
+function layout(score: Score, shown: Part[], width: number): Layout {
   let y = 0;
   const W = Math.max(200, width - 2 * MARGIN);
-  // natural sizes
+  // natural sizes: the beats of every part shown, on the ticks where any of them starts a beat
   const nat = score.bars.map((mb, m) => {
     const prev = score.bars[m - 1];
     const timeSig = !prev || prev.num !== mb.num || prev.den !== mb.den;
-    const beats: BeatBox[] = [];
-    let tick = 0;
-    (tr.bars[m]?.beats ?? []).forEach((b, i) => {
-      const tk = ticks(b.dur);
-      beats.push({ i, tick, ticks: tk, x: 0, w: slot(tk), b });
-      tick += tk;
+    const len = barTicks(mb);
+    const per = shown.map(({ tr }) => {
+      const beats: BeatBox[] = [];
+      let tick = 0;
+      (tr.bars[m]?.beats ?? []).forEach((b, i) => {
+        const tk = ticks(b.dur);
+        beats.push({ i, tick, ticks: tk, x: 0, w: 0, b });
+        tick += tk;
+      });
+      if (!beats.length) beats.push({ i: -1, tick: 0, ticks: len, x: 0, w: 0, b: { dur: { value: 1 }, notes: [] } as Beat });
+      return beats;
     });
-    if (!beats.length) beats.push({ i: -1, tick: 0, ticks: barTicks(mb), x: 0, w: slot(barTicks(mb)), b: { dur: { value: 1 }, notes: [] } as Beat });
-    // room for grace notes: from the beat before, or before the first beat
+    const starts = [...new Set(per.flat().map((b) => b.tick))].sort((a, b) => a - b);
+    const end = Math.max(len, ...per.map((bs) => bs[bs.length - 1].tick + bs[bs.length - 1].ticks));
+    // a stretch between two starts gets the room the beats over it ask for, each its share
+    const seg = starts.map((t0, j) => {
+      const t1 = starts[j + 1] ?? end;
+      let w = 0;
+      for (const bs of per) {
+        for (const b of bs) {
+          if (b.tick <= t0 && t0 < b.tick + b.ticks) w = Math.max(w, (slot(b.ticks) * Math.min(t1, b.tick + b.ticks) - slot(b.ticks) * t0) / b.ticks);
+        }
+      }
+      return w || slot(t1 - t0);
+    });
+    // room for grace notes and strums: from the stretch before, or before the first beat
     let graceLead = 0;
-    beats.forEach((b, i) => {
-      const room = (b.b.notes?.some((n) => n.grace) ? GRACE : 0) + (b.b.stroke && b.b.notes?.length ? STRUM : 0);
+    starts.forEach((t0, j) => {
+      let room = 0;
+      for (const bs of per) {
+        const b = bs.find((x) => x.tick === t0);
+        if (b) room = Math.max(room, (b.b.notes?.some((n) => n.grace) ? GRACE : 0) + (b.b.stroke && b.b.notes?.length ? STRUM : 0));
+      }
       if (!room) return;
-      if (i > 0) beats[i - 1].w += room;
+      if (j > 0) seg[j - 1] += room;
       else graceLead = room;
     });
+    const segX: number[] = [];
+    let acc = 0;
+    for (const w of seg) {
+      segX.push(acc);
+      acc += w;
+    }
     const lead = (timeSig ? TIMESIG : 0) + (mb.repeatOpen ? REPEAT : 0) + graceLead;
-    const content = beats.reduce((s, b) => s + b.w, 0);
+    const content = acc;
     const fixed = lead + PAD_L + PAD_R + (mb.repeatClose ? REPEAT : 0);
-    return { m, timeSig, beats, lead, content, fixed };
+    return { m, timeSig, per, starts, segX, lead, content, fixed };
   });
   // systems: fill greedily, then stretch the beats to the width
   const systems: System[] = [];
@@ -95,30 +141,45 @@ function layout(score: Score, tr: ScoreTrack, width: number): Layout {
     const fixed = CLEF + row.reduce((s, b) => s + b.fixed, 0);
     const fill = (fixed + content) / W;
     const k = last && fill < 0.7 ? 1 : Math.max(0.5, (W - fixed) / content);
+    // each part's bars, at the same places
+    const barsOf = shown.map(() => [] as BarBox[]);
     let x = MARGIN + CLEF;
-    const bars: BarBox[] = row.map((r) => {
-      let bx = r.lead + PAD_L;
-      const beats = r.beats.map((b) => {
-        const w = b.w * k;
-        const out = { ...b, x: bx, w };
-        bx += w;
-        return out;
+    for (const r of row) {
+      const base = r.lead + PAD_L;
+      const at = (tick: number) => {
+        const j = r.starts.findIndex((t0) => t0 >= tick);
+        return j < 0 ? r.content : r.segX[j];
+      };
+      const w = base + r.content * k + PAD_R + (score.bars[r.m].repeatClose ? REPEAT : 0);
+      r.per.forEach((bs, p) => {
+        const beats = bs.map((b) => {
+          const x0 = at(b.tick);
+          return { ...b, x: base + x0 * k, w: (at(b.tick + b.ticks) - x0) * k };
+        });
+        barsOf[p].push({ m: r.m, x, w, lead: r.lead, timeSig: r.timeSig, beats });
       });
-      const w = bx + PAD_R + (score.bars[r.m].repeatClose ? REPEAT : 0);
-      const box = { m: r.m, x, w, lead: r.lead, timeSig: r.timeSig, beats };
       x += w;
-      return box;
+    }
+    const sy = y;
+    const staves: Staff[] = shown.map((part, p) => {
+      const bars = barsOf[p];
+      const drums = isDrums(part.tr);
+      const head = p === 0;
+      const notes = bars.flatMap((b) => b.beats.flatMap((x) => x.b.notes ?? []));
+      const names = head && (systems.length === 0 || bars.some((b) => !!score.bars[b.m].section));
+      const chords = bars.some((b) => b.beats.some((x) => !!x.b.text));
+      const alt = head && bars.some((b) => !!score.bars[b.m].alternate);
+      const pm = notes.some((x) => x.palmMute);
+      const ring = notes.some((x) => x.letRing);
+      const top = 22 + (names ? 24 : 0) + (chords ? 15 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0) + (drums ? DRUM_STEMS - 10 : 0);
+      const staff = drums ? 4 * LINE : (part.tr.strings.length - 1) * S;
+      const below = drums ? DRUM_BELOW : BELOW;
+      const st: Staff = { ti: part.ti, tr: part.tr, y, top, h: top + staff + below, staff, below, bars, head, label: part.label, names, chords, alt, pm, ring };
+      y += st.h;
+      return st;
     });
-    const notes = bars.flatMap((b) => b.beats.flatMap((x) => x.b.notes ?? []));
-    const names = systems.length === 0 || bars.some((b) => !!score.bars[b.m].section);
-    const chords = bars.some((b) => b.beats.some((x) => !!x.b.text));
-    const alt = bars.some((b) => !!score.bars[b.m].alternate);
-    const pm = notes.some((x) => x.palmMute);
-    const ring = notes.some((x) => x.letRing);
-    const top = 22 + (names ? 24 : 0) + (chords ? 15 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0) + (drums ? DRUM_STEMS - 10 : 0);
-    const h = top + staff + below + GAP;
-    systems.push({ y, top, h, bars, names, chords, alt, pm, ring });
-    y += h;
+    y += GAP;
+    systems.push({ y: sy, h: y - sy, staves });
     row = [];
     used = CLEF;
   };
@@ -131,9 +192,12 @@ function layout(score: Score, tr: ScoreTrack, width: number): Layout {
   }
   flush(true);
   const where = new Map<number, [number, number]>();
-  systems.forEach((s, si) => s.bars.forEach((b, bi) => where.set(b.m, [si, bi])));
-  return { systems, height: y, where, staff, below };
+  systems.forEach((s, si) => s.staves[0]?.bars.forEach((b, bi) => where.set(b.m, [si, bi])));
+  return { systems, height: y, where };
 }
+
+/** The staff of a part in a system, if it is shown. */
+const staffOf = (s: System, ti: number) => s.staves.find((x) => x.ti === ti);
 
 /** x of a tick inside a laid-out bar (absolute). */
 function xAt(bar: BarBox, tick: number): number {
@@ -205,9 +269,12 @@ type Props = {
   /** When the score plays on its own (not over a recording): its bars as played, repeats
    * written out, with their beat times. */
   timeline?: { bar: number; times: number[] }[];
+  /** Other parts shown on the page with the one picked, one staff under another. */
+  shown?: number[];
+  onShown?: (parts: number[]) => void;
 };
 
-export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, range, loopBars, onPrint, timeline, partControls, colorOf, partNote }: Props) {
+export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, range, loopBars, onPrint, timeline, partControls, colorOf, partNote, shown, onShown }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -229,7 +296,23 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
   const tr = parts[ti];
   const drums = !!tr && isDrums(tr);
   const names = useMemo(() => partNames(parts), [parts]);
-  const lay = useMemo(() => (tr && width ? layout(score, tr, width) : null), [score, tr, width]);
+  // the parts on the page, in order: the one picked and those shown with it
+  const onPage = useMemo(() => [...new Set([ti, ...(shown ?? [])])].filter((i) => i >= 0 && i < parts.length).sort((a, b) => a - b), [ti, shown, parts.length]);
+  const several = onPage.length > 1;
+  const lay = useMemo(
+    () => (tr && width ? layout(score, onPage.map((i) => ({ ti: i, tr: parts[i], label: several ? names[i] : undefined })), width) : null),
+    [score, tr, width, onPage, parts, names, several],
+  );
+  const showWith = (i: number) => {
+    if (!onShown) return;
+    const others = onPage.filter((j) => j !== ti);
+    if (i !== ti) onShown(others.includes(i) ? others.filter((j) => j !== i) : [...others, i]);
+    else if (others.length) {
+      // taking the picked part off the page: the next one shown is picked
+      onShown(others.slice(1));
+      onTrack(others[0]);
+    }
+  };
 
   // where the playhead is: bar, tick, and its system
   const anchored = score.bars.length > 0 && score.bars.every((b) => (b.times?.length ?? 0) === b.num + 1);
@@ -260,15 +343,22 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
 
   const pick = (e: React.PointerEvent<SVGSVGElement>, si: number) => {
     if (!lay || !tr) return;
-    const s = lay.systems[si];
+    const sys_ = lay.systems[si];
     const r = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - r.left;
-    const y = e.clientY - r.top + s.y;
+    const y = e.clientY - r.top + sys_.y;
+    // the staff clicked: the one whose block holds the place
+    const s = sys_.staves.find((st) => y < st.y + st.h) ?? sys_.staves[sys_.staves.length - 1];
     const bar = s.bars.find((b) => x >= b.x && x < b.x + b.w) ?? (x < s.bars[0].x ? s.bars[0] : undefined);
     if (!bar) return;
     const sy = y - s.y - s.top;
-    const string = drums ? 1 : Math.max(1, Math.min(tr.strings.length, Math.round(sy / S) + 1));
-    onSelect({ track: ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string }, e.shiftKey);
+    const string = isDrums(s.tr) ? 1 : Math.max(1, Math.min(s.tr.strings.length, Math.round(sy / S) + 1));
+    if (s.ti !== ti) {
+      // the part picked moves to the staff clicked; the one picked before stays on the page
+      onShown?.(onPage.filter((j) => j !== s.ti));
+      onTrack(s.ti);
+    }
+    onSelect({ track: s.ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string }, e.shiftKey);
   };
 
   // for the fretboard: the notes sounding now and the rest of their bar, or, stopped with a
@@ -300,7 +390,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
           <div className="score-page-print-title">
             <h1>{score.title}</h1>
             {score.artist && <p>{score.artist}</p>}
-            {tr && <p>{names[ti]}</p>}
+            {tr && <p>{onPage.map((i) => names[i]).join(", ")}</p>}
             {score.source && <p className="source">{t("Tab from {site}: {artist} – {title}", { site: score.source.site, artist: score.source.artist, title: score.source.title })}</p>}
           </div>
           {lay && tr && (
@@ -315,11 +405,23 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                     viewBox={`0 ${s.y} ${width} ${s.h}`}
                     onPointerDown={(e) => pick(e, si)}
                   >
-                    <SystemView s={s} score={score} tr={tr} staff={lay.staff} width={width} first={si === 0} />
+                    {several && (
+                      // the staves of a line, held together on the left
+                      <line
+                        className="sp-brace"
+                        x1={MARGIN - 4}
+                        x2={MARGIN - 4}
+                        y1={s.staves[0].y + s.staves[0].top}
+                        y2={s.staves[s.staves.length - 1].y + s.staves[s.staves.length - 1].top + s.staves[s.staves.length - 1].staff}
+                      />
+                    )}
+                    {s.staves.map((st) => (
+                      <SystemView key={st.ti} s={st} score={score} tr={st.tr} staff={st.staff} width={width} first={si === 0} focus={several && st.ti === ti} />
+                    ))}
                   </svg>
                 );
               })}
-              <Overlay lay={lay} playBar={playBar} ti={ti} position={position} m={m} sel={sel} range={range ?? null} loopBars={loopBars ?? null} width={width} />
+              <Overlay lay={lay} playBar={playBar} position={position} m={m} sel={sel} range={range ?? null} loopBars={loopBars ?? null} width={width} />
             </div>
           )}
         </div>
@@ -334,17 +436,38 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                 aria-selected={i === ti}
                 className={`score-part${i === ti ? " on" : ""}`}
                 style={{ "--c": colorOf?.(i) ?? "var(--s-guitar)" } as React.CSSProperties}
-                onClick={() => onTrack(i)}
-                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onTrack(i)}
+                onClick={() => {
+                  // a part picked from the list is shown alone
+                  onShown?.([]);
+                  onTrack(i);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" && e.key !== " ") return;
+                  onShown?.([]);
+                  onTrack(i);
+                }}
               >
                 <i className="dot" />
                 <div className="score-part-name">
                   <b title={x.name && x.name !== names[i] ? t("Called “{name}” in the file", { name: x.name }) : undefined}>{names[i]}</b>
                   <small onClick={(e) => e.stopPropagation()}>{partNote?.(i) ?? (isDrums(x) ? t("Drum kit") : x.strings.slice().reverse().map(stringName).join(" "))}</small>
                 </div>
-                {partControls && (
+                {(partControls || onShown) && (
                   <div className="score-part-ctl" onClick={(e) => e.stopPropagation()}>
-                    {partControls(i)}
+                    {onShown && parts.length > 1 && (
+                      <button
+                        className={`ms stack${onPage.includes(i) && several ? " on" : ""}`}
+                        aria-pressed={onPage.includes(i) && several}
+                        disabled={i === ti && !several}
+                        title={onPage.includes(i) && several ? t("Take it off the page") : t("Show it on the page with the others")}
+                        onClick={() => showWith(i)}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="M1 1.5h10M1 4h10M1 8h10M1 10.5h10" />
+                        </svg>
+                      </button>
+                    )}
+                    {partControls?.(i)}
                   </div>
                 )}
               </div>
@@ -469,7 +592,6 @@ function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNo
 function Overlay({
   lay,
   playBar,
-  ti,
   position,
   m,
   sel,
@@ -479,7 +601,6 @@ function Overlay({
 }: {
   lay: Layout;
   playBar?: MasterBar;
-  ti: number;
   position: number;
   m: number;
   sel: Sel | null;
@@ -488,47 +609,54 @@ function Overlay({
   width: number;
 }) {
   const parts: React.ReactNode[] = [];
+  /** A bar of a system: its staves and where it is. */
+  const place = (mb: number) => {
+    const at = lay.where.get(mb);
+    return at ? { s: lay.systems[at[0]], bi: at[1] } : null;
+  };
   if (loopBars) {
     for (let mb = loopBars[0]; mb <= loopBars[1]; mb++) {
-      const at = lay.where.get(mb);
-      if (!at) continue;
-      const s = lay.systems[at[0]];
-      const bar = s.bars[at[1]];
-      parts.push(<rect key={`l${mb}`} className="sp-loop" x={bar.x} y={s.y + s.top - 9} width={bar.w} height={lay.staff + 18} />);
+      const p = place(mb);
+      if (!p) continue;
+      for (const st of p.s.staves) {
+        const bar = st.bars[p.bi];
+        parts.push(<rect key={`l${mb}.${st.ti}`} className="sp-loop" x={bar.x} y={st.y + st.top - 9} width={bar.w} height={st.staff + 18} />);
+      }
     }
   }
-  if (range && range.from.track === ti) {
+  if (range) {
     for (let mb = range.from.bar; mb <= range.to.bar; mb++) {
-      const at = lay.where.get(mb);
-      if (!at) continue;
-      const s = lay.systems[at[0]];
-      const bar = s.bars[at[1]];
+      const p = place(mb);
+      const st = p && staffOf(p.s, range.from.track);
+      if (!p || !st) continue;
+      const bar = st.bars[p.bi];
       const x0 = mb === range.from.bar ? xAt(bar, range.from.tick) - 10 : bar.x;
       const x1 = mb === range.to.bar ? xAt(bar, range.to.tick) + 10 : bar.x + bar.w;
-      parts.push(<rect key={`r${mb}`} className="sp-range" x={x0} y={s.y + s.top - 9} width={Math.max(4, x1 - x0)} height={lay.staff + 18} rx={3} />);
+      parts.push(<rect key={`r${mb}`} className="sp-range" x={x0} y={st.y + st.top - 9} width={Math.max(4, x1 - x0)} height={st.staff + 18} rx={3} />);
     }
   }
   if (m >= 0 && playBar) {
-    const at = lay.where.get(m);
-    if (at) {
-      const s = lay.systems[at[0]];
-      const bar = s.bars[at[1]];
-      const x = xAt(bar, tickAt(playBar, position));
-      parts.push(<rect key="bar" className="sp-now-bar" x={bar.x} y={s.y + s.top - 6} width={bar.w} height={lay.staff + 12} />);
-      parts.push(<line key="head" className="sp-playhead" x1={x} x2={x} y1={s.y + s.top - 10} y2={s.y + s.top + lay.staff + lay.below - 4} />);
+    const p = place(m);
+    if (p) {
+      const first = p.s.staves[0];
+      const last = p.s.staves[p.s.staves.length - 1];
+      const x = xAt(first.bars[p.bi], tickAt(playBar, position));
+      for (const st of p.s.staves) {
+        const bar = st.bars[p.bi];
+        parts.push(<rect key={`bar${st.ti}`} className="sp-now-bar" x={bar.x} y={st.y + st.top - 6} width={bar.w} height={st.staff + 12} />);
+      }
+      parts.push(<line key="head" className="sp-playhead" x1={x} x2={x} y1={first.y + first.top - 10} y2={last.y + last.top + last.staff + last.below - 4} />);
     }
   }
-  if (sel && sel.track === ti) {
-    const at = lay.where.get(sel.bar);
-    if (at) {
-      const s = lay.systems[at[0]];
-      const bar = s.bars[at[1]];
+  if (sel) {
+    const p = place(sel.bar);
+    const st = p && staffOf(p.s, sel.track);
+    if (p && st) {
+      const bar = st.bars[p.bi];
       const x = xAt(bar, sel.tick);
       const onBeat = bar.beats.some((b) => b.i >= 0 && Math.abs(b.tick - sel.tick) < 1);
-      const y = s.y + s.top + (sel.string - 1) * S;
-      parts.push(
-        <rect key="sel" className={`sp-sel${onBeat ? "" : " off"}`} x={x - 9} y={y - 7.5} width={18} height={15} rx={3} />,
-      );
+      const y = st.y + st.top + (sel.string - 1) * S;
+      parts.push(<rect key="sel" className={`sp-sel${onBeat ? "" : " off"}`} x={x - 9} y={y - 7.5} width={18} height={15} rx={3} />);
     }
   }
   return (
@@ -538,13 +666,15 @@ function Overlay({
   );
 }
 
-type SysProps = { s: System; score: Score; tr: ScoreTrack; staff: number; width: number; first: boolean };
+/** `focus` marks the part picked when several are shown. */
+type SysProps = { s: Staff; score: Score; tr: ScoreTrack; staff: number; width: number; first: boolean; focus: boolean };
 
 const SystemView = memo(function SystemView(props: SysProps) {
   return isDrums(props.tr) ? <DrumSystem {...props} /> : <TabSystem {...props} />;
 });
 
-const TabSystem = function TabSystem({ s, score, tr, staff, width, first }: SysProps) {
+const TabSystem = function TabSystem(props: SysProps) {
+  const { s, score, tr, staff, width } = props;
   const n = tr.strings.length;
   const top = s.y + s.top;
   // rows over the strings, from the strings up
@@ -569,20 +699,7 @@ const TabSystem = function TabSystem({ s, score, tr, staff, width, first }: SysP
       </text>,
     )
   ));
-  if (first) {
-    out.push(
-      <text key="tempo" className="sp-tempo" x={x0} y={s.y + 15}>
-        {`♩ = ${Math.round(score.tempo)}`}
-      </text>,
-    );
-  }
-  if (s.bars.length) {
-    out.push(
-      <text key="num" className="sp-barnum" x={x0 + 1} y={top - 6}>
-        {s.bars[0].m + 1}
-      </text>,
-    );
-  }
+  out.push(...heading(props, x0, top));
 
   // every note of the system, for hammer-on and slide lines to the next note on the string
   type At = { x: number; bar: number; beat: number; n: ScoreNote };
@@ -591,7 +708,7 @@ const TabSystem = function TabSystem({ s, score, tr, staff, width, first }: SysP
   s.bars.forEach((bar) => {
     const mb = score.bars[bar.m];
     const bx = bar.x;
-    out.push(...barFrame(s, score, bar, first, x0, top, staff, altY));
+    out.push(...barFrame(s, score, bar, props.first, x0, top, staff, altY));
 
     // beats
     const pm: [number, number][] = [];
@@ -744,7 +861,8 @@ const TabSystem = function TabSystem({ s, score, tr, staff, width, first }: SysP
 
 /** A drum part's system: five lines, each note at its drum's place with its notehead, stems up
  * to beams over the staff. */
-function DrumSystem({ s, score, staff, width, first }: SysProps) {
+function DrumSystem(props: SysProps) {
+  const { s, score, staff, width } = props;
   const top = s.y + s.top;
   const bottom = top + staff;
   const altY = top - DRUM_STEMS - 14;
@@ -757,23 +875,10 @@ function DrumSystem({ s, score, staff, width, first }: SysProps) {
   out.push(<line key="open" className="sp-barline" x1={x0} x2={x0} y1={top} y2={bottom} />);
   // the percussion clef: two thick bars
   out.push(<rect key="c1" className="sp-perc" x={x0 + 7} y={top + LINE} width={3} height={2 * LINE} />, <rect key="c2" className="sp-perc" x={x0 + 13} y={top + LINE} width={3} height={2 * LINE} />);
-  if (first) {
-    out.push(
-      <text key="tempo" className="sp-tempo" x={x0} y={s.y + 15}>
-        {`♩ = ${Math.round(score.tempo)}`}
-      </text>,
-    );
-  }
-  if (s.bars.length) {
-    out.push(
-      <text key="num" className="sp-barnum" x={x0 + 1} y={top - 6}>
-        {s.bars[0].m + 1}
-      </text>,
-    );
-  }
+  out.push(...heading(props, x0, top));
   s.bars.forEach((bar) => {
     const mb = score.bars[bar.m];
-    out.push(...barFrame(s, score, bar, first, x0, top, staff, altY));
+    out.push(...barFrame(s, score, bar, props.first, x0, top, staff, altY));
     const lowest = new Map<BeatBox, number>();
     bar.beats.forEach((b) => {
       const x = bar.x + b.x + ANCHOR;
@@ -855,9 +960,38 @@ function drumHead(key: string, head: Head, x: number, y: number, ghost: boolean,
   );
 }
 
+/** The tempo over the first system, the first bar's number, and the part's name when several
+ * share the page. */
+function heading({ s, score, first, focus }: SysProps, x0: number, top: number): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  if (first && s.head) {
+    out.push(
+      <text key="tempo" className="sp-tempo" x={x0} y={s.y + 15}>
+        {`♩ = ${Math.round(score.tempo)}`}
+      </text>,
+    );
+  }
+  const num = s.head && s.bars.length ? String(s.bars[0].m + 1) : "";
+  if (num) {
+    out.push(
+      <text key="num" className="sp-barnum" x={x0 + 1} y={top - 6}>
+        {num}
+      </text>,
+    );
+  }
+  if (s.label) {
+    out.push(
+      <text key="label" className={`sp-partname${focus ? " on" : ""}`} x={x0 + 1 + (num ? 6 * num.length + 6 : 0)} y={top - 6}>
+        {s.label}
+      </text>,
+    );
+  }
+  return out;
+}
+
 /** A bar's lines, repeats, time signature, ending bracket and section label, for any staff
  * from `top`, `staff` high. */
-function barFrame(s: System, score: Score, bar: BarBox, first: boolean, x0: number, top: number, staff: number, altY: number): React.ReactNode[] {
+function barFrame(s: Staff, score: Score, bar: BarBox, first: boolean, x0: number, top: number, staff: number, altY: number): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const mb = score.bars[bar.m];
   const bx = bar.x;
@@ -894,8 +1028,8 @@ function barFrame(s: System, score: Score, bar: BarBox, first: boolean, x0: numb
       </text>,
     );
   }
-  // alternate ending
-  if (mb.alternate) {
+  // alternate ending (over the first staff)
+  if (mb.alternate && s.alt) {
     const passes = [1, 2, 3, 4, 5, 6, 7, 8].filter((p) => (mb.alternate ?? 0) & (1 << (p - 1)));
     const prev = score.bars[bar.m - 1];
     const startsHere = !prev || prev.alternate !== mb.alternate;
@@ -910,7 +1044,7 @@ function barFrame(s: System, score: Score, bar: BarBox, first: boolean, x0: numb
     }
   }
   // section
-  if (mb.section) {
+  if (mb.section && s.names) {
     const sx = first && bar.m === s.bars[0].m ? Math.max(bx, x0 + 60) : bx;
     const w = 14 + 7 * [...mb.section].length;
     out.push(

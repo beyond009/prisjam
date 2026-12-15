@@ -3904,6 +3904,26 @@ button.icon.small svg {
 .ms.on.mute {
   background: var(--danger-text);
 }
+.ms.stack svg {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  fill: none;
+}
+.ms.stack:disabled {
+  opacity: 0.35;
+}
+.sp-brace {
+  stroke: var(--muted);
+  stroke-width: 2.5;
+}
+.sp-partname {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: var(--muted);
+}
+.sp-partname.on {
+  fill: var(--text);
+}
 .score-parts-foot {
   margin-top: auto;
   display: grid;

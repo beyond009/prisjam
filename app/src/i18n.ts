@@ -164,6 +164,8 @@ const ZH: Record<string, string> = {
   "{n} stems": "{n} 个分轨",
   "Mute {label}": "静音{label}",
   "Solo {label}": "独奏{label}",
+  "Show it on the page with the others": "和其他声部一起显示在谱面上",
+  "Take it off the page": "不在谱面上显示",
   "{label} volume": "{label}音量",
   Mute: "静音",
   Solo: "独奏",

@@ -310,6 +310,22 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     // heard with a soloed part too
     api.setStem(played.tracks.length, 0.8, !metronome, metronome && soloed !== null).catch(() => {});
   }, [played, metronome, soloed]);
+  /** Other parts shown on the page with the one picked, kept per tab. */
+  const viewingId = viewing?.tab.id;
+  const [shown, setShownState] = useState<number[]>([]);
+  useEffect(() => {
+    if (!viewingId) return;
+    try {
+      const v = JSON.parse(localStorage.getItem(`prisjam.tabShown.${viewingId}`) ?? "[]");
+      setShownState(Array.isArray(v) ? v.filter((x) => Number.isInteger(x)) : []);
+    } catch {
+      setShownState([]);
+    }
+  }, [viewingId]);
+  const setShown = (parts: number[]) => {
+    if (viewingId) localStorage.setItem(`prisjam.tabShown.${viewingId}`, JSON.stringify(parts));
+    setShownState(parts);
+  };
   /** Faster every few passes round a loop, as on the song page. */
   const [trainer, setTrainerState] = useState<Trainer>(() => {
     try {
@@ -766,6 +782,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           score={viewing.score}
           track={viewing.track}
           onTrack={(i) => setViewing((v) => (v ? { ...v, track: i } : v))}
+          shown={shown}
+          onShown={setShown}
           position={played ? transport.position : -1}
           playing={transport.status.playing}
           sel={ed.sel}
