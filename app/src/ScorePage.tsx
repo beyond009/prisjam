@@ -23,6 +23,7 @@ const HALF = LINE / 2; // a step on the drum staff
 const DRUM_BELOW = 22; // under the drum staff: the pedal hi-hat and room
 const DRUM_STEMS = 30; // over the drum staff: stems and beams
 const GRACE = 11; // room before a note for its grace note
+const STRUM = 7; // room before a chord for its strum arrow
 
 /** A drum note on the staff: steps down from the top line (F) and its notehead, by General MIDI
  * key. Positions as in common drum notation (and alphaTab's). */
@@ -74,9 +75,10 @@ function layout(score: Score, tr: ScoreTrack, width: number): Layout {
     // room for grace notes: from the beat before, or before the first beat
     let graceLead = 0;
     beats.forEach((b, i) => {
-      if (!b.b.notes?.some((n) => n.grace)) return;
-      if (i > 0) beats[i - 1].w += GRACE;
-      else graceLead = GRACE;
+      const room = (b.b.notes?.some((n) => n.grace) ? GRACE : 0) + (b.b.stroke && b.b.notes?.length ? STRUM : 0);
+      if (!room) return;
+      if (i > 0) beats[i - 1].w += room;
+      else graceLead = room;
     });
     const lead = (timeSig ? TIMESIG : 0) + (mb.repeatOpen ? REPEAT : 0) + graceLead;
     const content = beats.reduce((s, b) => s + b.w, 0);
@@ -601,6 +603,23 @@ const TabSystem = function TabSystem({ s, score, tr, staff, width, first }: SysP
           <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
             {b.b.text}
           </text>,
+        );
+      }
+      const struck = (b.b.notes ?? []).filter((q) => !q.tie && q.string >= 1 && q.string <= n);
+      if (b.b.stroke && struck.length) {
+        // a strum: an arrow left of the chord the way the hand goes, up the staff for a down strum
+        const ys = struck.map((q) => yOf(q.string));
+        const top = Math.min(...ys) - 6;
+        const bot = Math.max(...ys) + 6;
+        const half = Math.max(...struck.map((q) => (5.4 * fretText(q).length + 3) / 2));
+        const ax = x - half - 3 - (struck.some((q) => q.grace) ? GRACE : 0);
+        const up = b.b.stroke.up;
+        const tip = up ? bot : top;
+        const d = up ? -1 : 1;
+        out.push(
+          <path key={`sk${bar.m}.${b.i}`} className="sp-strum" d={`M${ax} ${top} L${ax} ${bot} M${ax - 2.5} ${tip + d * 4} L${ax} ${tip} L${ax + 2.5} ${tip + d * 4}`}>
+            <title>{up ? t("Up strum") : t("Down strum")}</title>
+          </path>,
         );
       }
       for (const note of b.b.notes ?? []) {

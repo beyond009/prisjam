@@ -176,6 +176,11 @@ pub enum Edit {
         at: Cursor,
         grace: Option<Grace>,
     },
+    /// The beat strummed down or up across its strings (`None`: struck all at once).
+    SetStroke {
+        at: Cursor,
+        stroke: Option<Stroke>,
+    },
     /// Makes a beat `n` notes in its time (3: a triplet, 5, 6 ...): the first keeps the beat's
     /// notes, the others are rests to fill in. Setting a beat's duration plainly undoes it.
     Tuplet {
@@ -335,7 +340,7 @@ fn refit(beats: &mut Vec<Beat>, ticks: u32) {
     beats.truncate(keep);
     if let Some(b) = cut {
         // the beat that crosses the new end keeps what fits of it
-        beats.extend(beats_of(ticks - at, &b.notes, b.text));
+        beats.extend(beats_like(ticks - at, &b));
         at = ticks;
     }
     if at < ticks {
@@ -358,6 +363,7 @@ impl Edit {
             Edit::Paste { at, .. }
             | Edit::SetBend { at, .. }
             | Edit::SetGrace { at, .. }
+            | Edit::SetStroke { at, .. }
             | Edit::Tuplet { at, .. }
             | Edit::Untuplet { at } => Some(*at),
             Edit::SetTuning { .. }
@@ -431,8 +437,18 @@ fn beats_of(ticks: u32, notes: &[Note], text: Option<String>) -> Vec<Beat> {
                 notes.iter().map(|n| Note { tie: true, ..Note::new(n.string, n.fret) }).collect()
             },
             text: if i == 0 { text.clone() } else { None },
+            stroke: None,
         })
         .collect()
+}
+
+/// As `beats_of`, the first beat struck as `b` is (its notes, text and strum).
+fn beats_like(ticks: u32, b: &Beat) -> Vec<Beat> {
+    let mut out = beats_of(ticks, &b.notes, b.text.clone());
+    if let Some(first) = out.first_mut() {
+        first.stroke = b.stroke;
+    }
+    out
 }
 
 fn track_mut<'a>(score: &'a mut Score, at: &Cursor) -> Result<&'a mut Track> {
@@ -774,6 +790,18 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                 .ok_or_else(|| said("There's no note on this string here.", &[]))?;
             n.grace = *grace;
         }
+        Edit::SetStroke { at, stroke } => {
+            if let Some(st) = stroke {
+                check(
+                    st.value.is_power_of_two() && (4..=128).contains(&st.value),
+                    "A strum takes a quarter to a 128th.",
+                    &[],
+                )?;
+            }
+            let beat = beat_mut(score, at)?;
+            check(!beat.notes.is_empty() || stroke.is_none(), "There's nothing to strum on a rest.", &[])?;
+            beat.stroke = *stroke;
+        }
         Edit::Tuplet { at, n } => {
             let beat = beat_mut(score, at)?.clone();
             let d = beat.dur;
@@ -817,12 +845,14 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             let notes =
                 beats[start..=end].iter().find(|b| !b.notes.is_empty()).map(|b| b.notes.clone()).unwrap_or_default();
             let text = beats[start..=end].iter().find_map(|b| b.text.clone());
+            let stroke = beats[start..=end].iter().find(|b| !b.notes.is_empty()).and_then(|b| b.stroke);
             let plain = Duration::plain((d.value as u32 / m as u32).max(1) as u8);
-            let merged = if plain.ticks() == ticks {
-                vec![Beat { dur: plain, notes, text }]
+            let mut merged = if plain.ticks() == ticks {
+                vec![Beat { dur: plain, notes, text, stroke: None }]
             } else {
                 beats_of(ticks, &notes, text)
             };
+            merged[0].stroke = stroke;
             beats.splice(start..=end, merged);
             at = Some(Cursor { beat: start, ..*c });
         }
@@ -896,7 +926,7 @@ fn write_over(score: &mut Score, track: usize, mut bar: usize, mut tick: u32, be
                 }
             } else {
                 let fits = bar_ticks - at;
-                here.extend(beats_of(fits, &b.notes, b.text.clone()));
+                here.extend(beats_like(fits, &b));
                 // the rest of the cut beat goes on in the next bar, held over (tied)
                 let tied: Vec<Note> =
                     b.notes.iter().map(|n| Note { tie: true, ..Note::new(n.string, n.fret) }).collect();
@@ -941,7 +971,7 @@ fn split(bar: &mut Bar, tick: u32, bar_ticks: u32, ringing: bool) -> usize {
         }
         if tick < start + len {
             let old = bar.beats.remove(i);
-            let mut head = beats_of(tick - start, &old.notes, old.text.clone());
+            let mut head = beats_like(tick - start, &old);
             // the rest of the old beat: its notes keep ringing, the new note goes on top
             let ringing: Vec<Note> = if ringing {
                 old.notes.iter().map(|n| Note { tie: true, ..Note::new(n.string, n.fret) }).collect()
@@ -996,14 +1026,19 @@ fn set_duration(bar: &mut Bar, i: usize, dur: Duration, bar_ticks: u32) {
             need -= t;
         } else {
             let next = bar.beats.remove(i + 1);
-            let rest = beats_of(t - need, &next.notes, next.text);
+            let rest = beats_like(t - need, &next);
             bar.beats.splice(i + 1..i + 1, rest);
             need = 0;
         }
     }
     let text = bar.beats[i].text.take();
-    let replaced =
-        if written.len() == 1 { vec![Beat { dur: written[0], notes, text }] } else { beats_of(new, &notes, text) };
+    let stroke = bar.beats[i].stroke;
+    let mut replaced = if written.len() == 1 {
+        vec![Beat { dur: written[0], notes, text, stroke: None }]
+    } else {
+        beats_of(new, &notes, text)
+    };
+    replaced[0].stroke = stroke;
     bar.beats.splice(i..i + 1, replaced);
 }
 
@@ -1091,7 +1126,7 @@ mod tests {
         Cursor { track: 0, bar: 0, beat, string }
     }
     fn q(fret: u8) -> Beat {
-        Beat { dur: Duration::plain(4), notes: vec![Note::new(1, fret)], text: None }
+        Beat { dur: Duration::plain(4), notes: vec![Note::new(1, fret)], text: None, stroke: None }
     }
     type Shape = Vec<(u32, Vec<(u8, u8, bool)>)>;
     fn shape(s: &Score) -> Shape {
@@ -1137,7 +1172,7 @@ mod tests {
     #[test]
     fn put_between_beats() {
         let mut s = score(vec![
-            Beat { dur: Duration::plain(2), notes: vec![Note::new(2, 3)], text: Some("C".into()) },
+            Beat { dur: Duration::plain(2), notes: vec![Note::new(2, 3)], text: Some("C".into()), stroke: None },
             Beat::rest(Duration::plain(2)),
         ]);
         let c = apply(&mut s, &Edit::Put { at: at(0, 1), tick: 480, fret: 5 }).unwrap().unwrap();
@@ -1239,9 +1274,9 @@ mod tests {
     #[test]
     fn transposing_moves_strings_where_it_must() {
         let mut s = score(vec![
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(1, 3), Note::new(2, 3)], text: None },
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 21)], text: None },
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(6, 0)], text: None },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(1, 3), Note::new(2, 3)], text: None, stroke: None },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 21)], text: None, stroke: None },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(6, 0)], text: None, stroke: None },
             q(0),
         ]);
         apply(&mut s, &Edit::Transpose { range: range((0, 0), (0, 1)), semitones: 2 }).unwrap();
@@ -1258,8 +1293,12 @@ mod tests {
 
     #[test]
     fn grace_notes_move_with_their_notes() {
-        let mut s =
-            score(vec![Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 5)], text: None }, q(0), q(0), q(0)]);
+        let mut s = score(vec![
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 5)], text: None, stroke: None },
+            q(0),
+            q(0),
+            q(0),
+        ]);
         let c = Cursor { track: 0, bar: 0, beat: 0, string: 2 };
         apply(&mut s, &Edit::SetGrace { at: c, grace: Some(Grace::new(3)) }).unwrap();
         assert!(apply(&mut s, &Edit::SetGrace { at: c, grace: Some(Grace { value: 8, ..Grace::new(3) }) }).is_err());
@@ -1274,6 +1313,22 @@ mod tests {
         assert_eq!(note(&s).tremolo, Some(16));
         apply(&mut s, &Edit::SetGrace { at: c, grace: None }).unwrap();
         assert_eq!(note(&s).grace, None);
+    }
+
+    #[test]
+    fn strums_stay_with_their_beats() {
+        let mut s = score(vec![q(5), q(7), q(0), q(0)]);
+        let c = Cursor { track: 0, bar: 0, beat: 0, string: 1 };
+        apply(&mut s, &Edit::SetStroke { at: c, stroke: Some(Stroke::up()) }).unwrap();
+        assert!(apply(&mut s, &Edit::SetStroke { at: c, stroke: Some(Stroke { up: true, value: 12 }) }).is_err());
+        // longer, then cut in three: the first part is still strummed
+        apply(&mut s, &Edit::SetDuration { at: c, dur: Duration::plain(2) }).unwrap();
+        assert_eq!(s.tracks[0].bars[0].beats[0].stroke, Some(Stroke::up()));
+        apply(&mut s, &Edit::Tuplet { at: c, n: 3 }).unwrap();
+        let beats = &s.tracks[0].bars[0].beats;
+        assert_eq!((beats[0].stroke, beats[1].stroke), (Some(Stroke::up()), None));
+        apply(&mut s, &Edit::Untuplet { at: c }).unwrap();
+        assert_eq!(s.tracks[0].bars[0].beats[0].stroke, Some(Stroke::up()));
     }
 
     #[test]
@@ -1292,7 +1347,9 @@ mod tests {
         lengths_hold(&s);
         // a whole note pasted on the second beat of the last bar: held over the bar line, tied,
         // into a bar added for it
-        let long = Clip { beats: vec![Beat { dur: Duration::plain(1), notes: vec![Note::new(3, 7)], text: None }] };
+        let long = Clip {
+            beats: vec![Beat { dur: Duration::plain(1), notes: vec![Note::new(3, 7)], text: None, stroke: None }],
+        };
         apply(&mut s, &Edit::Paste { at: Cursor { track: 0, bar: 1, beat: 1, string: 1 }, clip: long }).unwrap();
         assert_eq!(frets(&s, 1)[1], (2880, vec![(3, 7, false)]));
         lengths_hold(&s);
@@ -1307,7 +1364,8 @@ mod tests {
 
     #[test]
     fn bends_and_tuplets() {
-        let mut s = score(vec![q(5), q(7), q(0), Beat { dur: Duration::dotted(4), notes: vec![], text: None }]);
+        let mut s =
+            score(vec![q(5), q(7), q(0), Beat { dur: Duration::dotted(4), notes: vec![], text: None, stroke: None }]);
         s.tracks[0].bars[0].beats.truncate(3);
         s.tracks[0].bars[0].beats.push(q(0));
         let p = |at: f32, semitones: f32| BendPoint { at, semitones };

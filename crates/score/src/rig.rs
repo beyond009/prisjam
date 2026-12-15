@@ -950,7 +950,7 @@ mod tests {
                 program: 29,
                 bars: vec![Bar {
                     beats: (0..beats)
-                        .map(|_| Beat { dur: Duration::plain(beats as u8), notes: chord(), text: None })
+                        .map(|_| Beat { dur: Duration::plain(beats as u8), notes: chord(), text: None, stroke: None })
                         .collect(),
                 }],
             }],

@@ -180,11 +180,33 @@ pub struct Beat {
     /// Text over the beat, usually a chord name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Strummed: the notes struck one after another across the strings, not all at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<Stroke>,
+}
+
+/// A strum across the strings of a beat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stroke {
+    /// Down: from the lowest string to the highest; up: back.
+    pub up: bool,
+    /// How long the strum takes, as a note value (4 = a quarter … 128); 16 unless the file says.
+    pub value: u8,
+}
+
+impl Stroke {
+    pub fn down() -> Stroke {
+        Stroke { up: false, value: 16 }
+    }
+    pub fn up() -> Stroke {
+        Stroke { up: true, value: 16 }
+    }
 }
 
 impl Beat {
     pub fn rest(dur: Duration) -> Beat {
-        Beat { dur, notes: Vec::new(), text: None }
+        Beat { dur, notes: Vec::new(), text: None, stroke: None }
     }
     pub fn is_rest(&self) -> bool {
         self.notes.is_empty()

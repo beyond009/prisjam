@@ -81,6 +81,22 @@ pub(crate) fn usual_velocity(track: &Track) -> f32 {
     *v.select_nth_unstable(mid).1 as f32
 }
 
+/// How long after the beat each string of it is struck (by string number): all at once, or one
+/// after another when strummed, from the lowest string down or the highest up, the whole strum
+/// taking the stroke's note value (a little of the beat at most).
+fn strum(beat: &Beat, t0: f64, t1: f64) -> impl Fn(u8) -> f64 {
+    let mut order: Vec<u8> = beat.notes.iter().filter(|n| !n.tie).map(|n| n.string).collect();
+    let mut step = 0.0;
+    if let Some(st) = beat.stroke.filter(|_| order.len() > 1) {
+        // the lowest string first going down, the highest first going up
+        order.sort_unstable_by(|a, b| if st.up { a.cmp(b) } else { b.cmp(a) });
+        let tick_secs = (t1 - t0) / beat.dur.ticks().max(1) as f64;
+        let whole = (tick_secs * (WHOLE / st.value.max(1) as u32) as f64).min(0.5 * (t1 - t0)).min(0.25);
+        step = whole / (order.len() - 1) as f64;
+    }
+    move |s| order.iter().position(|&o| o == s).map_or(0.0, |i| i as f64 * step)
+}
+
 /// The events of each string of a track, in seconds.
 pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
     let track = &score.tracks[ti];
@@ -97,6 +113,7 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
             let t0 = played.time(bar, tick.min(bar.ticks()));
             tick += beat.dur.ticks();
             let t1 = played.time(bar, tick.min(bar.ticks()));
+            let strum = strum(beat, t0, t1);
             for n in &beat.notes {
                 let s = n.string as usize;
                 if s == 0 || s > track.strings.len() {
@@ -184,6 +201,8 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                     Some(Slide::OutUp) => e.out = 5.0,
                     _ => {}
                 }
+                // strummed: each string a little after the one before
+                e.start += strum(n.string);
                 // seconds per tick of this beat
                 let tick_secs = (t1 - t0) / beat.dur.ticks().max(1) as f64;
                 if let Some(g) = n.grace {
@@ -511,7 +530,9 @@ mod tests {
                 frets: 22,
                 capo: 0,
                 program,
-                bars: vec![Bar { beats: vec![Beat { dur: Duration::plain(1), notes: vec![n], text: None }] }],
+                bars: vec![Bar {
+                    beats: vec![Beat { dur: Duration::plain(1), notes: vec![n], text: None, stroke: None }],
+                }],
             }],
         }
     }
@@ -563,11 +584,12 @@ mod tests {
         // before the beat, struck again: the grace takes the end of the note before
         let mut score = one_note(Note::new(1, 0), 27);
         score.tracks[0].bars[0].beats = vec![
-            Beat { dur: Duration::plain(2), notes: vec![Note::new(1, 0)], text: None },
+            Beat { dur: Duration::plain(2), notes: vec![Note::new(1, 0)], text: None, stroke: None },
             Beat {
                 dur: Duration::plain(2),
                 notes: vec![Note { grace: Some(Grace::new(7)), ..Note::new(1, 5) }],
                 text: None,
+                stroke: None,
             },
         ];
         let ev = &string_events(&score, 0)[0];
@@ -584,6 +606,21 @@ mod tests {
         assert_eq!(ev.len(), 16);
         assert!(ev.iter().all(|e| e.pluck > 0.0 && e.pitch == 69.0));
         assert!((ev[15].start - 1.875).abs() < 1e-9 && (ev[15].end - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn strums_strike_the_strings_one_after_another() {
+        let mut score = one_note(Note::new(1, 0), 27);
+        let beat = &mut score.tracks[0].bars[0].beats[0];
+        beat.notes = vec![Note::new(1, 0), Note::new(2, 1), Note::new(3, 0)];
+        // a sixteenth for the whole strum: 0.125 s of the 2 s bar, from the lowest string
+        beat.stroke = Some(Stroke::down());
+        let starts = |s: &Score| string_events(s, 0)[..3].iter().map(|e| e[0].start).collect::<Vec<_>>();
+        assert_eq!(starts(&score), vec![0.125, 0.0625, 0.0]);
+        score.tracks[0].bars[0].beats[0].stroke = Some(Stroke::up());
+        assert_eq!(starts(&score), vec![0.0, 0.0625, 0.125]);
+        score.tracks[0].bars[0].beats[0].stroke = None;
+        assert_eq!(starts(&score), vec![0.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //!
 //! Drum tracks are kept apart (`Score::drums`), their frets being percussion keys.
 //! What the model has no place for is read past and left out: the second voice,
-//! trills, strokes, mix-table changes other than tempo, chord
+//! trills, pick strokes, mix-table changes other than tempo, chord
 //! diagrams (their names are kept as beat text) and page layout.
 
 use crate::*;
@@ -400,6 +400,7 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
     // effects of the beat that belong to its notes in our model
     let mut vibrato = false;
     let mut harmonic = None;
+    let mut stroke = None;
     if flags & 0x08 != 0 {
         if v == Version::Gp3 {
             let f1 = r.u8()?;
@@ -409,7 +410,7 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
                 r.i32()?;
             }
             if f1 & 0x40 != 0 {
-                r.skip(2)?; // stroke
+                stroke = read_stroke(r)?;
             }
             if f1 & 0x04 != 0 {
                 harmonic = Some(Harmonic::Natural);
@@ -428,7 +429,7 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
                 read_bend(r)?; // tremolo bar
             }
             if f1 & 0x40 != 0 {
-                r.skip(2)?; // stroke
+                stroke = read_stroke(r)?;
             }
             if f2 & 0x02 != 0 {
                 r.i8()?; // pick stroke
@@ -463,7 +464,22 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
     if empty {
         return Ok(None);
     }
-    Ok(Some(Beat { dur, notes, text }))
+    Ok(Some(Beat { dur, notes, text, stroke }))
+}
+
+/// A strum: two speeds, one per direction, the one set saying which way (GP3-4 down first, GP5 up
+/// first, as PyGuitarPro has it). 1 = a 128th … 6 = a quarter.
+fn read_stroke(r: &mut R) -> Result<Option<Stroke>> {
+    let (a, b) = (r.i8()?, r.i8()?);
+    let (down, up) = if r.v >= Version::Gp500 { (b, a) } else { (a, b) };
+    let value = |v: i8| 1u8 << (8 - v.clamp(1, 6));
+    Ok(if up > 0 {
+        Some(Stroke { up: true, value: value(up) })
+    } else if down > 0 {
+        Some(Stroke { up: false, value: value(down) })
+    } else {
+        None
+    })
 }
 
 /// A chord diagram; only its name is kept.
@@ -1009,6 +1025,10 @@ fn write_beat(w: &mut W, b: &Beat, tempo: Option<f32>) {
     if text.is_some() {
         flags |= 0x04;
     }
+    let stroke = b.stroke.filter(|_| !b.notes.is_empty());
+    if stroke.is_some() {
+        flags |= 0x08;
+    }
     if tempo.is_some() {
         flags |= 0x10;
     }
@@ -1028,6 +1048,15 @@ fn write_beat(w: &mut W, b: &Beat, tempo: Option<f32>) {
     }
     if let Some(text) = text {
         w.int_byte_size_string(text);
+    }
+    if let Some(st) = stroke {
+        // beat effects: only the strum, its speed in the byte of its direction (up first in GP5)
+        w.u8(0x40);
+        w.u8(0);
+        let speed = 8 - st.value.clamp(4, 128).ilog2() as i8;
+        let (up, down) = if st.up { (speed, 0) } else { (0, speed) };
+        w.i8(up);
+        w.i8(down);
     }
     if let Some(bpm) = tempo {
         // mix table: only the tempo changes (instrument, RSE instrument, volume ... tremolo unset)
@@ -1225,13 +1254,13 @@ mod tests {
             program: 29,
             bars: vec![
                 g(vec![
-                    Beat { dur: q, notes: vec![n.clone(), pm], text: Some("Em".into()) },
-                    Beat { dur: q, notes: vec![tie], text: None },
+                    Beat { dur: q, notes: vec![n.clone(), pm], text: Some("Em".into()), stroke: None },
+                    Beat { dur: q, notes: vec![tie], text: None, stroke: None },
                     Beat::rest(Duration::dotted(4)),
-                    Beat { dur: Duration::plain(8), notes: vec![sl, dead], text: None },
+                    Beat { dur: Duration::plain(8), notes: vec![sl, dead], text: None, stroke: None },
                 ]),
                 g(vec![
-                    Beat { dur: Duration::triplet(8), notes: vec![h.clone()], text: None },
+                    Beat { dur: Duration::triplet(8), notes: vec![h.clone()], text: None, stroke: None },
                     Beat {
                         dur: Duration::triplet(8),
                         notes: vec![Note {
@@ -1239,6 +1268,7 @@ mod tests {
                             ..Note::new(1, 3)
                         }],
                         text: None,
+                        stroke: Some(Stroke { up: true, value: 32 }),
                     },
                     Beat {
                         dur: Duration::triplet(8),
@@ -1248,6 +1278,7 @@ mod tests {
                             ..Note::new(1, 5)
                         }],
                         text: None,
+                        stroke: Some(Stroke::down()),
                     },
                     Beat::rest(Duration::dotted(2)),
                 ]),
@@ -1268,6 +1299,7 @@ mod tests {
                     dur: Duration::plain(1),
                     notes: vec![Note { velocity: Some(127), ..Note::new(4, 0) }],
                     text: None,
+                    stroke: None,
                 }]),
                 g(vec![Beat::rest(Duration::plain(1))]),
                 g(vec![Beat::rest(Duration::dotted(2))]),
@@ -1310,6 +1342,7 @@ mod tests {
             // the reader's strings say nothing for drums; the writer renumbers them
             notes: keys.iter().map(|&k| Note::new(7, k)).collect(),
             text: None,
+            stroke: None,
         };
         let groove = Bar { beats: vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])] };
         s.drums.push(Track {

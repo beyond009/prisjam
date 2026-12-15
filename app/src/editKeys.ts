@@ -156,6 +156,13 @@ export function useEditKeys(o: EditKeys) {
         done();
         return run({ op: "split", at });
       }
+      if ((key === "d" || key === "u") && !mod && !e.altKey) {
+        // strummed down or up; the same key again: struck all at once
+        done();
+        const up = key === "u";
+        if (b.notes?.length) run({ op: "setStroke", at, stroke: b.stroke?.up === up ? null : { up, value: b.stroke?.value ?? 16 } });
+        return;
+      }
       const effect = EFFECT_KEYS[key];
       if (effect && !e.altKey) {
         done();

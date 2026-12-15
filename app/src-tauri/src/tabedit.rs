@@ -231,8 +231,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prisjam-tabedit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let lib = TabLib::open(dir.clone());
-        let bar =
-            || score::Bar { beats: vec![score::Beat { dur: score::Duration::plain(1), notes: vec![], text: None }] };
+        let bar = || score::Bar {
+            beats: vec![score::Beat { dur: score::Duration::plain(1), notes: vec![], text: None, stroke: None }],
+        };
         let song = score::Score {
             title: "Test".into(),
             artist: String::new(),

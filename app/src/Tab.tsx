@@ -141,6 +141,13 @@ export const TabRoll = memo(function TabRoll({ score, track, placed, view, posit
         ctx.fillStyle = muted;
         ctx.strokeStyle = muted;
         drawValue(ctx, p, x0, rhythmY, dpr, notes.length > 0, small);
+        // a strum: an arrow beside the chord, the way the hand goes (down = from the low string)
+        const struck = notes.filter((q) => !q.tie);
+        if (p.b.stroke && struck.length) {
+          const ys = struck.map((q) => y(q.string));
+          ctx.globalAlpha = dim ? 0.3 : 0.8;
+          drawStrum(ctx, x0 - 3 * dpr, Math.min(...ys) - size / 2, Math.max(...ys) + size / 2, p.b.stroke.up, dpr);
+        }
 
         for (const note of notes) {
           if (note.tie) continue;
@@ -237,6 +244,20 @@ export const TabRoll = memo(function TabRoll({ score, track, placed, view, posit
 
   return <canvas className="wave note-roll tab-roll" ref={ref} onPointerDown={pick} />;
 });
+
+/** A strum's arrow from `top` to `bottom` at `x`: pointing up for a down strum (low string first). */
+function drawStrum(ctx: CanvasRenderingContext2D, x: number, top: number, bottom: number, up: boolean, dpr: number) {
+  const tip = up ? bottom : top;
+  const dir = up ? -1 : 1;
+  ctx.lineWidth = dpr;
+  ctx.beginPath();
+  ctx.moveTo(x, top);
+  ctx.lineTo(x, bottom);
+  ctx.moveTo(x - 2.5 * dpr, tip + dir * 3.5 * dpr);
+  ctx.lineTo(x, tip);
+  ctx.lineTo(x + 2.5 * dpr, tip + dir * 3.5 * dpr);
+  ctx.stroke();
+}
 
 function drawPm(ctx: CanvasRenderingContext2D, x0: number, x1: number, y: number, size: number, color: string, dpr: number) {
   ctx.globalAlpha = 0.8;

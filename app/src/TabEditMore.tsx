@@ -4,7 +4,7 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useRef, useState, type ReactNode } from "react";
 import { t } from "./i18n";
-import type { Beat, Cursor, Edit, Grace, GraceInto, ScoreNote, ScoreTrack } from "./score";
+import type { Beat, Cursor, Edit, Grace, GraceInto, ScoreNote, ScoreTrack, Stroke } from "./score";
 import { Popover } from "./ui";
 
 /** A toolbar button with a panel under it. */
@@ -283,6 +283,54 @@ export function GraceButton({ note, frets, at, run }: { note: ScoreNote | undefi
 }
 
 // ---------------------------------------------------------------- tuplets
+
+/** How quickly a strum crosses the strings: the note value it takes. */
+const STRUM_SPEEDS: [number, string][] = [
+  [8, "Slow"],
+  [16, "Medium"],
+  [32, "Fast"],
+];
+
+/** The beat strummed down or up, and how quickly. */
+export function StrumButton({ beat, at, run }: { beat: Beat | undefined; at: Cursor | null; run: (e: Edit) => void }) {
+  const st = beat?.stroke;
+  const can = !!beat?.notes?.length;
+  const set = (stroke: Stroke | null) => at && run({ op: "setStroke", at, stroke });
+  return (
+    <Panel anchor="strum-anchor" label={st ? (st.up ? "↑ " : "↓ ") + t("Strum") : t("Strum")} title={`${t("Strum the chord down or up")}  (D U)`} disabled={!can} on={!!st}>
+      {() => (
+        <div className="tabedit-form">
+          <span className="tabedit-form-title">{t("Strum")}</span>
+          <div className="ts-common">
+            <button type="button" className={st && !st.up ? "on" : ""} onClick={() => set({ up: false, value: st?.value ?? 16 })} title={t("From the lowest string up")}>
+              ↓ {t("Down strum")}
+            </button>
+            <button type="button" className={st?.up ? "on" : ""} onClick={() => set({ up: true, value: st?.value ?? 16 })} title={t("From the highest string back")}>
+              ↑ {t("Up strum")}
+            </button>
+          </div>
+          <div className="tabedit-check">
+            <span>{t("Speed")}</span>
+            <div className="ts-common">
+              {STRUM_SPEEDS.map(([v, name]) => (
+                <button type="button" key={v} disabled={!st} className={st?.value === v ? "on" : ""} onClick={() => st && set({ ...st, value: v })}>
+                  {t(name)}
+                </button>
+              ))}
+            </div>
+          </div>
+          {st ? (
+            <button type="button" className="quiet" onClick={() => set(null)}>
+              {t("Strike all at once")}
+            </button>
+          ) : (
+            <span className="tabedit-note">{t("Strummed notes are struck one string after another, not all at once.")}</span>
+          )}
+        </div>
+      )}
+    </Panel>
+  );
+}
 
 export function TupletButton({ beat, at, run }: { beat: Beat | undefined; at: Cursor | null; run: (e: Edit) => void }) {
   const tup = beat?.dur.tuplet;

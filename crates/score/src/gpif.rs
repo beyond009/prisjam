@@ -10,7 +10,7 @@
 use crate::gp::Skipped;
 use crate::{
     dynamic_velocity, Bar, Beat, Bend, BendPoint, Duration, Grace, GraceInto, Harmonic, Instrument, MasterBar, Note,
-    Score, Slide, Track,
+    Score, Slide, Stroke, Track,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
@@ -573,6 +573,12 @@ fn beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, Node>, 
     for n in &mut b.notes {
         n.tremolo = tremolo;
     }
+    // a strum (a "brush", its speed left to the player), or a slower rolled chord (an arpeggio)
+    let brush = prop_text(child(bx, "Properties"), "Brush", "Direction").map(|d| (d, 16));
+    b.stroke = brush.or(text(bx, "Arpeggio").map(|d| (d, 8))).map(|(d, value)| Stroke { up: d == "Up", value });
+    if b.notes.is_empty() {
+        b.stroke = None;
+    }
     b.notes.sort_by_key(|n| n.string);
     b
 }
@@ -707,7 +713,7 @@ mod tests {
   <Voice id="2"><Beats>4</Beats></Voice>
  </Voices>
  <Beats>
-  <Beat id="0"><Rhythm ref="0"/><Notes>0 1</Notes><FreeText>riff</FreeText></Beat>
+  <Beat id="0"><Rhythm ref="0"/><Notes>0 1</Notes><FreeText>riff</FreeText><Properties><Property name="Brush"><Direction>Up</Direction></Property></Properties></Beat>
   <Beat id="1"><Rhythm ref="1"/><Notes>2</Notes></Beat>
   <Beat id="2"><Rhythm ref="2"/><Notes>3</Notes><Tremolo>1/4</Tremolo></Beat>
   <Beat id="3"><Rhythm ref="3"/></Beat>
@@ -752,6 +758,7 @@ mod tests {
         let b0 = &t.bars[0].beats;
         assert_eq!(b0.len(), 3);
         assert_eq!(b0[0].text.as_deref(), Some("riff"));
+        assert_eq!((b0[0].stroke, b0[1].stroke), (Some(Stroke::up()), None));
         // GPIF string 0 is the low E: our string 6
         let low = b0[0].notes.iter().find(|n| n.string == 6).unwrap();
         assert!(low.palm_mute && low.hammer && low.fret == 3);

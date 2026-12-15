@@ -27,7 +27,9 @@ export type ScoreNote = {
 };
 export type GraceInto = "none" | "slide" | "bend" | "hammer";
 export type Grace = { fret: number; dead?: boolean; onBeat?: boolean; /** 16, 32 or 64 */ value: number; into?: GraceInto };
-export type Beat = { dur: Duration; notes?: ScoreNote[]; text?: string };
+/** A strum: down from the lowest string, or up; `value` the note value it takes (4 … 128). */
+export type Stroke = { up: boolean; value: number };
+export type Beat = { dur: Duration; notes?: ScoreNote[]; text?: string; stroke?: Stroke };
 export type MasterBar = {
   num: number;
   den: number;
@@ -95,6 +97,7 @@ export type Edit =
   | { op: "setTuning"; track: number; strings: number[]; capo: number }
   | { op: "setBend"; at: Cursor; bend: { points: { at: number; semitones: number }[] } | null }
   | { op: "setGrace"; at: Cursor; grace: Grace | null }
+  | { op: "setStroke"; at: Cursor; stroke: Stroke | null }
   | { op: "tuplet"; at: Cursor; n: number }
   | { op: "untuplet"; at: Cursor }
   | { op: "setRepeat"; bar: number; open: boolean; close: number; alternate: number }

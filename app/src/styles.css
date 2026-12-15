@@ -3180,6 +3180,11 @@ button.icon.small svg {
   stroke: var(--bone);
   stroke-width: 1.6;
 }
+.sp-strum {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1;
+}
 .sp-bend,
 .sp-slur,
 .sp-vibrato,

@@ -610,7 +610,8 @@ mod tests {
     fn guitar(notes: Vec<Vec<Note>>) -> Score {
         let mut bar = MasterBar::new(4, 4);
         bar.times = vec![0.0, 0.5, 1.0, 1.5, 2.0];
-        let beats = notes.into_iter().map(|notes| Beat { dur: Duration::plain(4), notes, text: None }).collect();
+        let beats =
+            notes.into_iter().map(|notes| Beat { dur: Duration::plain(4), notes, text: None, stroke: None }).collect();
         Score {
             title: String::new(),
             artist: String::new(),
@@ -742,7 +743,8 @@ mod tests {
         let mut bar = MasterBar::new(4, 4);
         bar.times = vec![0.0, 0.5, 1.0, 1.5, 2.0];
         s.bars = vec![bar];
-        let beats = beats.into_iter().map(|notes| Beat { dur: Duration::plain(8), notes, text: None }).collect();
+        let beats =
+            beats.into_iter().map(|notes| Beat { dur: Duration::plain(8), notes, text: None, stroke: None }).collect();
         s.drums = vec![Track {
             name: "Drums".into(),
             instrument: Instrument::Drums,
@@ -812,7 +814,7 @@ mod tests {
 
         let mut bar = MasterBar::new(4, 4);
         bar.times = vec![0.0, 0.5, 1.0, 1.5, 2.0];
-        let beat = |notes: Vec<Note>| Beat { dur: Duration::plain(4), notes, text: None };
+        let beat = |notes: Vec<Note>| Beat { dur: Duration::plain(4), notes, text: None, stroke: None };
         let kick = Note::new(1, 36);
         let snare = Note::new(1, 38);
         let mut s = Score {

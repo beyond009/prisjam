@@ -511,7 +511,7 @@ pub fn demo_for_tests() -> (score::Score, Part) {
 /// guitar, a line for a bass.
 fn demo(group: Group) -> (score::Score, Part) {
     use score::{Bar, Beat, Duration, Instrument, MasterBar, Note, Score, Track};
-    let beat = |value: u8, notes: Vec<Note>| Beat { dur: Duration::plain(value), notes, text: None };
+    let beat = |value: u8, notes: Vec<Note>| Beat { dur: Duration::plain(value), notes, text: None, stroke: None };
     let notes = |v: &[(u8, u8)]| v.iter().map(|&(s, f)| Note::new(s, f)).collect::<Vec<_>>();
     let track = |instrument, strings: Vec<u8>, bars| Track {
         name: String::new(),

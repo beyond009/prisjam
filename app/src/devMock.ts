@@ -139,7 +139,7 @@ export function installDevMock() {
   // the mock notes as a score: bars on the mock beats, notes on the nearest sixteenth (lowest
   // frets that fit), each held to the next (the real one is in Rust)
   type MockNote = { string: number; fret: number; [k: string]: unknown };
-  type MockBeat = { dur: { value: number; dots?: number }; notes?: MockNote[] };
+  type MockBeat = { dur: { value: number; dots?: number }; notes?: MockNote[]; stroke?: { up: boolean; value: number } };
   const scores = new Map<string, ReturnType<typeof makeScore>>();
   const makeScore = (id: string) => {
     const an = analysis(tracks.find((t) => t.id === id)!.duration, 96);
@@ -280,6 +280,7 @@ export function installDevMock() {
           else if (e.op === "setGrace" && old) notes.push({ ...old, grace: (a.edit as { grace?: ScoreNote["grace"] }).grace ?? undefined });
           else if (e.op !== "setFret" && e.op !== "remove" && old) notes.push(old);
           beat.notes = notes.sort((x, y) => x.string - y.string);
+          if (e.op === "setStroke") beat.stroke = (a.edit as { stroke?: { up: boolean; value: number } | null }).stroke ?? undefined;
         }
         return { score: sc, edited: true, canUndo: true, canRedo: false, cursor: e.at };
       }
