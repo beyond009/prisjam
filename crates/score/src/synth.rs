@@ -508,6 +508,26 @@ pub fn length(score: &Score) -> f64 {
     score.timeline().last().map_or(0.0, |p| p.end()) + 2.0
 }
 
+/// A metronome for the score as it plays (repeats, tempo changes and all): a click on every
+/// counted beat, a higher one on the first of the bar, as the count-in sounds. `frames` long.
+pub fn metronome(score: &Score, rate: u32, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; frames];
+    let r = rate as f32;
+    let len = (0.06 * r) as usize;
+    for played in score.timeline() {
+        let beats = played.times.len().saturating_sub(1);
+        for (k, &at) in played.times[..beats].iter().enumerate() {
+            let start = (at * rate as f64).round() as usize;
+            let freq = if k == 0 { 1568.0 } else { 1046.5 };
+            for (i, o) in out.iter_mut().skip(start).take(len).enumerate() {
+                let t = i as f32 / r;
+                *o += (std::f32::consts::TAU * freq * t).sin() * (-t / 0.012).exp() * 0.5;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +641,15 @@ mod tests {
         assert_eq!(starts(&score), vec![0.0, 0.0625, 0.125]);
         score.tracks[0].bars[0].beats[0].stroke = None;
         assert_eq!(starts(&score), vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_metronome_clicks_on_every_beat() {
+        // the bar of `one_note` lasts 2 s: four beats half a second apart
+        let out = metronome(&one_note(Note::new(1, 0), 27), 8000, 24000);
+        let loud = |ms: usize| out[ms * 8..ms * 8 + 160].iter().any(|x| x.abs() > 0.1);
+        assert!([0, 500, 1000, 1500].into_iter().all(loud));
+        assert!(![250, 750, 2100, 2500].into_iter().any(loud));
     }
 
     #[test]

@@ -12,7 +12,8 @@ import { TabEditBar, TabEditStatus, useTabEdit } from "./TabEdit";
 import { NewTabForm, type NewTab } from "./TabEditMore";
 import type { Score } from "./score";
 import { ScorePage } from "./ScorePage";
-import { clampSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS } from "./practice";
+import { clampSpeed, DEFAULT_PRACTICE, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, type Trainer } from "./practice";
+import { SpeedTrainer } from "./PracticeBar";
 import { LoopIcon, MetronomeIcon, MinusIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, Popover, RestartIcon, SearchIcon, SpeedIcon } from "./ui";
 import { Ribbon, type RibbonItem } from "./Ribbon";
 import { isGeneric } from "./partNames";
@@ -97,13 +98,15 @@ function Skeleton() {
 }
 
 /** Speed, as on the song page: a chip that opens a stepper, a slider and the usual steps. */
-function SpeedChip({ speed, disabled, onChange }: { speed: number; disabled: boolean; onChange: (v: number) => void }) {
+type TrainerProps = { trainer: Trainer; passes: number; looping: boolean; onTrainer: (t: Trainer, speed?: number) => void };
+
+function SpeedChip({ speed, disabled, onChange, trainer, passes, looping, onTrainer }: { speed: number; disabled: boolean; onChange: (v: number) => void } & TrainerProps) {
   const [open, setOpen] = useState(false);
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   return (
     <div className="chip-anchor">
       <button
-        className={`chip tab-speed-anchor${speed !== 1 ? " on" : ""}`}
+        className={`chip tab-speed-anchor${speed !== 1 || trainer.on ? " on" : ""}`}
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
@@ -111,6 +114,7 @@ function SpeedChip({ speed, disabled, onChange }: { speed: number; disabled: boo
       >
         <SpeedIcon />
         <span className="chip-label">{t("Speed")}</span> {pct(speed)}
+        {trainer.on && <span className="chip-badge" title={t("Speeding up as you loop")}>↗</span>}
       </button>
       {open && (
         <Popover onClose={() => setOpen(false)} anchor=".tab-speed-anchor" className="practice-panel" label={t("Speed")}>
@@ -142,6 +146,7 @@ function SpeedChip({ speed, disabled, onChange }: { speed: number; disabled: boo
             ))}
           </div>
           <p className="hint">{t("The pitch stays the same at any speed.")}</p>
+          <SpeedTrainer trainer={trainer} speed={speed} passes={passes} looping={looping} onChange={onTrainer} />
         </Popover>
       )}
     </div>
@@ -293,6 +298,29 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   const setCountIn = (c: { on: boolean; bars: number }) => {
     localStorage.setItem("prisjam.tabCountIn", JSON.stringify(c));
     setCountInState(c);
+  };
+  /** A click on every beat while the tab plays: the player's last stem, after the parts. */
+  const [metronome, setMetronomeState] = useState(() => localStorage.getItem("prisjam.tabMetronome") === "1");
+  const setMetronome = (on: boolean) => {
+    localStorage.setItem("prisjam.tabMetronome", on ? "1" : "0");
+    setMetronomeState(on);
+  };
+  useEffect(() => {
+    if (!played) return;
+    // heard with a soloed part too
+    api.setStem(played.tracks.length, 0.8, !metronome, metronome && soloed !== null).catch(() => {});
+  }, [played, metronome, soloed]);
+  /** Faster every few passes round a loop, as on the song page. */
+  const [trainer, setTrainerState] = useState<Trainer>(() => {
+    try {
+      return { ...DEFAULT_PRACTICE.trainer, ...JSON.parse(localStorage.getItem("prisjam.tabTrainer") ?? "{}") };
+    } catch {
+      return DEFAULT_PRACTICE.trainer;
+    }
+  });
+  const setTrainer = (tr: Trainer) => {
+    localStorage.setItem("prisjam.tabTrainer", JSON.stringify(tr));
+    setTrainerState(tr);
   };
   const countTempo = viewing?.score.tempo ?? 0;
   const countBeats = viewing?.score.bars[0]?.num ?? 4;
@@ -547,6 +575,16 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     transport.setSpeed(s);
     api.tempoPitch(s, 0).catch(() => {});
   };
+  // the speed trainer: a step faster every few passes round the loop
+  const passes = transport.status.passes;
+  const lastPasses = useRef(0);
+  useEffect(() => {
+    const prev = lastPasses.current;
+    lastPasses.current = passes;
+    if (!trainer.on || !loop?.on || passes <= prev || passes % trainer.every !== 0 || speed >= trainer.to) return;
+    changeSpeed(Math.min(trainer.to, speed + trainer.step));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [passes]);
   /** Where each bar starts, in seconds, as played. */
   const barStarts = (played?.timeline ?? []).map((x) => x.times[0]).sort((a, b) => a - b);
   const seekBar = (step: number) => {
@@ -559,10 +597,11 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     const t0 = barStarts[Math.max(0, Math.min(barStarts.length - 1, target))];
     if (t0 !== undefined) transport.seek(t0);
   };
-  const keys = useRef({ changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel });
-  keys.current = { changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel };
+  const clicking = () => setMetronome(!metronome);
+  const keys = useRef({ changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel, clicking });
+  keys.current = { changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel, clicking };
 
-  // while a tab is open: space plays, arrows step bars, Home goes back, , and . change speed
+  // while a tab is open: space plays, arrows step bars, Home goes back, , and . change speed, K clicks
   useEffect(() => {
     if (!viewing || !played) return;
     const onKey = (e: KeyboardEvent) => {
@@ -577,6 +616,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
       else if (e.key === "Home") k.seek(0);
       else if (e.key === ",") k.changeSpeed(k.speed - 0.05);
       else if (e.key === ".") k.changeSpeed(k.speed + 0.05);
+      else if (e.key === "k" || e.key === "K") k.clicking();
       else return;
       e.preventDefault();
     };
@@ -839,7 +879,18 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
             </div>
           </div>
           <div className="practice tab-practice">
-            <SpeedChip speed={speed} disabled={!played} onChange={changeSpeed} />
+            <SpeedChip
+              speed={speed}
+              disabled={!played}
+              onChange={changeSpeed}
+              trainer={trainer}
+              passes={passes}
+              looping={!!loop?.on}
+              onTrainer={(tr, s) => {
+                setTrainer(tr);
+                if (s !== undefined) changeSpeed(s);
+              }}
+            />
             {!loop?.on && (
               <button
                 className="chip"
@@ -864,6 +915,16 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
             >
               <MetronomeIcon />
               <span className="chip-label">{t("Count-in")}</span> {countIn.on ? t(countIn.bars > 1 ? "{n} bars" : "{n} bar", { n: countIn.bars }) : t("off")}
+            </button>
+            <button
+              className={`chip${metronome ? " on" : ""}`}
+              disabled={!played}
+              onClick={() => setMetronome(!metronome)}
+              aria-pressed={metronome}
+              title={t("A click on every beat while the tab plays (K)")}
+            >
+              <MetronomeIcon />
+              <span className="chip-label">{t("Metronome")}</span> {metronome ? t("on") : t("off")}
             </button>
             {loop?.on && (
               <button

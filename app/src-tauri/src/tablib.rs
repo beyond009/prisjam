@@ -324,7 +324,8 @@ pub struct PlayedBar {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabLoaded {
-    /// One player stem per part: the fretted tracks, then the drum tracks.
+    /// One player stem per part: the fretted tracks, then the drum tracks. After them, one more
+    /// stem: the metronome, muted until it is turned on.
     tracks: Vec<String>,
     /// The voice each part is played with.
     voices: Vec<crate::sounds::Voice>,
@@ -452,6 +453,13 @@ pub async fn tablib_load(
             inputs.push(playback::StemInput { name: format!("tab{i}"), channels, sample_rate: rate });
             voices.push(v);
         }
+        let click = score::synth::metronome(&score, rate, frames);
+        let metronome = inputs.len();
+        inputs.push(playback::StemInput {
+            name: "metronome".into(),
+            channels: [click.clone(), click],
+            sample_rate: rate,
+        });
         *state.loaded.lock().unwrap() = None;
         let duration = crate::with_player(&state, |p| {
             p.pause();
@@ -460,6 +468,7 @@ pub async fn tablib_load(
             p.set_speed(1.0);
             p.set_pitch(0.0);
             p.load(inputs)?;
+            p.set_stem(metronome, 1.0, true, false)?;
             Ok(p.duration_secs())
         })
         .map_err(anyhow::Error::msg)?;

@@ -424,6 +424,9 @@ const ZH: Record<string, string> = {
   "{n} bar": "{n} 小节",
   "{n} bars": "{n} 小节",
   off: "关",
+  on: "开",
+  Metronome: "节拍器",
+  "A click on every beat while the tab plays (K)": "播放时每拍响一下（K 开关）",
   "Clicks at the song's tempo, {bpm} BPM at this speed. With a loop on, it counts in before every pass, so you have time to get ready.":
     "按歌曲速度打拍，当前速度下为 {bpm} BPM。开着循环时，每遍开始前都会数拍，让你有时间准备。",
   "The count-in needs the song's tempo. It becomes available once the beats have been found.": "预备拍需要歌曲速度，识别出节拍后即可使用。",

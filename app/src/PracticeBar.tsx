@@ -11,6 +11,7 @@ import {
   percent,
   semitoneText,
   type Practice,
+  type Trainer,
 } from "./practice";
 import { t, t as tr, tn, useLang } from "./i18n";
 import { LoopIcon, MetronomeIcon, MinusIcon, PitchIcon, PlusIcon, Popover, SpeedIcon } from "./ui";
@@ -176,77 +177,13 @@ export function PracticeBar({ practice, onChange, analysis, passes, onToggleLoop
             </div>
             <p className="hint">{t("The pitch stays the same at any speed.")}</p>
 
-            <div className="panel-section">
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={trainer.on}
-                  onChange={(e) =>
-                    set(e.target.checked ? { trainer: { ...trainer, on: true }, speed: trainer.from } : { trainer: { ...trainer, on: false } })
-                  }
-                />
-                <span>
-                  <b>{t("Speed up as I loop")}</b>
-                  <br />
-                  {t("Start slow and get a little faster every few passes.")}
-                </span>
-              </label>
-              {trainer.on && (
-                <div className="trainer">
-                  <label>
-                    {t("From")}
-                    <select value={trainer.from} onChange={(e) => set({ trainer: { ...trainer, from: Number(e.target.value) }, speed: Number(e.target.value) })}>
-                      {[0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map((v) => (
-                        <option key={v} value={v}>
-                          {percent(v)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    {t("up to")}
-                    <select value={trainer.to} onChange={(e) => set({ trainer: { ...trainer, to: Number(e.target.value) } })}>
-                      {[0.8, 0.9, 1, 1.1, 1.2].map((v) => (
-                        <option key={v} value={v}>
-                          {percent(v)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    {t("adding")}
-                    <select value={trainer.step} onChange={(e) => set({ trainer: { ...trainer, step: Number(e.target.value) } })}>
-                      {[0.02, 0.05, 0.1].map((v) => (
-                        <option key={v} value={v}>
-                          {percent(v)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    {t("every")}
-                    <select value={trainer.every} onChange={(e) => set({ trainer: { ...trainer, every: Number(e.target.value) } })}>
-                      {[1, 2, 3, 4, 5].map((v) => (
-                        <option key={v} value={v}>
-                          {t(v === 1 ? "{n} pass" : "{n} passes", { n: v })}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <p className="hint">
-                    {!loop?.on
-                      ? t("Set a loop to start. Each time round counts as a pass.")
-                      : speed >= trainer.to
-                        ? t("Reached {speed}.", { speed: percent(trainer.to) })
-                        : t("Pass {n} at {speed}. Next step after {left} more.", {
-                            n: passes + 1,
-                            speed: percent(speed),
-                            left: trainer.every - (passes % trainer.every),
-                          })}
-                  </p>
-                </div>
-              )}
-            </div>
+            <SpeedTrainer
+              trainer={trainer}
+              speed={speed}
+              passes={passes}
+              looping={!!loop?.on}
+              onChange={(trainer, speed) => set(speed === undefined ? { trainer } : { trainer, speed })}
+            />
             {speed !== 1 && (
               <div className="panel-actions">
                 <button className="quiet" onClick={() => set({ speed: 1, trainer: { ...trainer, on: false } })}>
@@ -349,5 +286,95 @@ export function PracticeBar({ practice, onChange, analysis, passes, onToggleLoop
         )}
       </div>
     </div>
+  );
+}
+
+/** The speed trainer's settings, in a speed panel: from what speed, up to what, by how much, how
+ * often. `onChange` gets the speed to jump to as well when the trainer starts or its start moves. */
+export function SpeedTrainer({
+  trainer,
+  speed,
+  passes,
+  looping,
+  onChange,
+}: {
+  trainer: Trainer;
+  speed: number;
+  passes: number;
+  looping: boolean;
+  onChange: (trainer: Trainer, speed?: number) => void;
+}) {
+  return (
+      <div className="panel-section">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={trainer.on}
+            onChange={(e) =>
+              e.target.checked ? onChange({ ...trainer, on: true }, trainer.from) : onChange({ ...trainer, on: false })
+            }
+          />
+          <span>
+            <b>{t("Speed up as I loop")}</b>
+            <br />
+            {t("Start slow and get a little faster every few passes.")}
+          </span>
+        </label>
+        {trainer.on && (
+          <div className="trainer">
+            <label>
+              {t("From")}
+              <select value={trainer.from} onChange={(e) => onChange({ ...trainer, from: Number(e.target.value) }, Number(e.target.value))}>
+                {[0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map((v) => (
+                  <option key={v} value={v}>
+                    {percent(v)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t("up to")}
+              <select value={trainer.to} onChange={(e) => onChange({ ...trainer, to: Number(e.target.value) })}>
+                {[0.8, 0.9, 1, 1.1, 1.2].map((v) => (
+                  <option key={v} value={v}>
+                    {percent(v)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t("adding")}
+              <select value={trainer.step} onChange={(e) => onChange({ ...trainer, step: Number(e.target.value) })}>
+                {[0.02, 0.05, 0.1].map((v) => (
+                  <option key={v} value={v}>
+                    {percent(v)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t("every")}
+              <select value={trainer.every} onChange={(e) => onChange({ ...trainer, every: Number(e.target.value) })}>
+                {[1, 2, 3, 4, 5].map((v) => (
+                  <option key={v} value={v}>
+                    {t(v === 1 ? "{n} pass" : "{n} passes", { n: v })}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="hint">
+              {!looping
+                ? t("Set a loop to start. Each time round counts as a pass.")
+                : speed >= trainer.to
+                  ? t("Reached {speed}.", { speed: percent(trainer.to) })
+                  : t("Pass {n} at {speed}. Next step after {left} more.", {
+                      n: passes + 1,
+                      speed: percent(speed),
+                      left: trainer.every - (passes % trainer.every),
+                    })}
+            </p>
+          </div>
+        )}
+      </div>
   );
 }
