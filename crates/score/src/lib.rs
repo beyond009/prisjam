@@ -187,6 +187,30 @@ pub struct Beat {
     /// zero) over the beat's length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whammy: Option<Bend>,
+    /// The chord diagram for the chord named in `text`: the shape the hand makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chord: Option<Chord>,
+}
+
+/// A chord diagram: the fret held on each string, from string 1 (the highest); -1 for a string
+/// not played, 0 for an open one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chord {
+    pub frets: Vec<i8>,
+}
+
+impl Chord {
+    /// The lowest fret held, where a diagram starts (1 when the shape is near the nut).
+    pub fn first_fret(&self) -> u8 {
+        let held = self.frets.iter().filter(|&&f| f > 0).map(|&f| f as u8);
+        let (lo, hi) = held.fold((u8::MAX, 0), |(lo, hi), f| (lo.min(f), hi.max(f)));
+        if lo == u8::MAX || hi <= 5 {
+            1
+        } else {
+            lo
+        }
+    }
 }
 
 /// A strum across the strings of a beat.
@@ -210,7 +234,7 @@ impl Stroke {
 
 impl Beat {
     pub fn rest(dur: Duration) -> Beat {
-        Beat { dur, notes: Vec::new(), text: None, stroke: None, whammy: None }
+        Beat { dur, notes: Vec::new(), text: None, stroke: None, whammy: None, chord: None }
     }
     pub fn is_rest(&self) -> bool {
         self.notes.is_empty()

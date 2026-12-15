@@ -569,6 +569,7 @@ mod tests {
                         text: None,
                         stroke: None,
                         whammy: None,
+                        chord: None,
                     }],
                 }],
             }],
@@ -627,6 +628,7 @@ mod tests {
                 text: None,
                 stroke: None,
                 whammy: Some(dive),
+                chord: None,
             },
             Beat {
                 dur: Duration::plain(2),
@@ -634,6 +636,7 @@ mod tests {
                 text: None,
                 stroke: None,
                 whammy: Some(dip),
+                chord: None,
             },
         ];
         let ev = &string_events(&score, 0)[0];
@@ -660,13 +663,21 @@ mod tests {
         // before the beat, struck again: the grace takes the end of the note before
         let mut score = one_note(Note::new(1, 0), 27);
         score.tracks[0].bars[0].beats = vec![
-            Beat { dur: Duration::plain(2), notes: vec![Note::new(1, 0)], text: None, stroke: None, whammy: None },
+            Beat {
+                dur: Duration::plain(2),
+                notes: vec![Note::new(1, 0)],
+                text: None,
+                stroke: None,
+                whammy: None,
+                chord: None,
+            },
             Beat {
                 dur: Duration::plain(2),
                 notes: vec![Note { grace: Some(Grace::new(7)), ..Note::new(1, 5) }],
                 text: None,
                 stroke: None,
                 whammy: None,
+                chord: None,
             },
         ];
         let ev = &string_events(&score, 0)[0];

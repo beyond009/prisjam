@@ -385,16 +385,20 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
         dur.tuplet = tuplet(r.i32()?);
     }
     let mut text: Option<String> = None;
+    let mut chord = None;
     if flags & 0x02 != 0 {
-        let name = read_chord(r)?;
+        let (name, diagram) = read_chord(r, track.strings.len())?;
         if !name.trim().is_empty() {
             text = Some(name.trim().to_string());
+            chord = diagram;
         }
     }
     if flags & 0x04 != 0 {
         let t = r.int_byte_size_string()?;
         if !t.trim().is_empty() {
+            // the text takes the chord's place over the beat: the diagram no longer goes with it
             text = Some(t.trim().to_string());
+            chord = None;
         }
     }
     // effects of the beat that belong to its notes in our model
@@ -478,7 +482,7 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
     if notes.is_empty() {
         whammy = None;
     }
-    Ok(Some(Beat { dur, notes, text, stroke, whammy }))
+    Ok(Some(Beat { dur, notes, text, stroke, whammy, chord }))
 }
 
 /// A strum: two speeds, one per direction, the one set saying which way (GP3-4 down first, GP5 up
@@ -497,33 +501,49 @@ fn read_stroke(r: &mut R) -> Result<Option<Stroke>> {
 }
 
 /// A chord diagram; only its name is kept.
-fn read_chord(r: &mut R) -> Result<String> {
+/// A chord: its name and, when the file has one, its diagram (frets by string from string 1, -1
+/// where not played; `strings` of them).
+fn read_chord(r: &mut R, strings: usize) -> Result<(String, Option<Chord>)> {
+    let mut frets = Vec::new();
     let new_format = r.bool()?;
-    if !new_format {
+    let name = if !new_format {
         let name = r.int_byte_size_string()?;
         let first = r.i32()?;
         if first != 0 {
-            r.skip(6 * 4)?;
+            for _ in 0..6 {
+                frets.push(r.i32()?);
+            }
         }
-        return Ok(name);
-    }
-    if r.v == Version::Gp3 {
+        name
+    } else if r.v == Version::Gp3 {
         // sharp, 3 spare, root, type, extension, bass, tonality (ints), add
         r.skip(1 + 3 + 5 * 4 + 1)?;
         let name = r.byte_size_string(22)?;
-        // fifth, ninth, eleventh, first fret, 6 frets, barre count, 2 frets, 2 starts, 2 ends,
-        // 7 omissions, 1 spare
-        r.skip(3 * 4 + 4 + 6 * 4 + 4 + 6 * 4 + 7 + 1)?;
-        Ok(name)
+        // fifth, ninth, eleventh, first fret, then 6 frets
+        r.skip(3 * 4 + 4)?;
+        for _ in 0..6 {
+            frets.push(r.i32()?);
+        }
+        // barre count, 2 frets, 2 starts, 2 ends, 7 omissions, 1 spare
+        r.skip(4 + 6 * 4 + 7 + 1)?;
+        name
     } else {
         // sharp, 3 spare, root, type, extension (bytes), bass, tonality (ints), add
         r.skip(1 + 3 + 3 + 2 * 4 + 1)?;
         let name = r.byte_size_string(22)?;
-        // fifth, ninth, eleventh (bytes), first fret, 7 frets, barre count, 5 frets, 5 starts,
-        // 5 ends, 7 omissions, 1 spare, 7 fingerings, shown
-        r.skip(3 + 4 + 7 * 4 + 1 + 15 + 7 + 1 + 7 + 1)?;
-        Ok(name)
-    }
+        // fifth, ninth, eleventh (bytes), first fret, then 7 frets
+        r.skip(3 + 4)?;
+        for _ in 0..7 {
+            frets.push(r.i32()?);
+        }
+        // barre count, 5 frets, 5 starts, 5 ends, 7 omissions, 1 spare, 7 fingerings, shown
+        r.skip(1 + 15 + 7 + 1 + 7 + 1)?;
+        name
+    };
+    frets.resize(strings.max(frets.len()), -1);
+    frets.truncate(strings);
+    let frets: Vec<i8> = frets.iter().map(|&f| if (0..=36).contains(&f) { f as i8 } else { -1 }).collect();
+    Ok((name, frets.iter().any(|&f| f >= 0).then_some(Chord { frets })))
 }
 
 /// A mix table change; returns its tempo, if it sets one.
@@ -570,6 +590,34 @@ fn read_mix_table(r: &mut R) -> Result<Option<i32>> {
         }
     }
     Ok((tempo > 0).then_some(tempo))
+}
+
+/// A chord diagram in the GP4-5 layout: only its name, first fret and frets; no root, type,
+/// barres or fingering (Guitar Pro works the name out again when edited).
+fn write_chord(w: &mut W, c: &Chord, name: &str) {
+    w.i8(1); // the newer layout
+    w.u8(1); // sharps
+    w.zeros(3);
+    w.zeros(3); // root, type, extension
+    w.i32(0); // bass
+    w.i32(0); // tonality
+    w.u8(0); // add
+    w.byte_size_string(name, 22);
+    w.zeros(3); // fifth, ninth, eleventh
+    w.i32(c.first_fret() as i32);
+    for k in 0..7 {
+        w.i32(c.frets.get(k).map_or(-1, |&f| f as i32));
+    }
+    w.u8(0); // barres
+    w.zeros(15);
+    for _ in 0..7 {
+        w.u8(1); // nothing left out
+    }
+    w.zeros(1);
+    for _ in 0..7 {
+        w.i8(-2); // fingering unknown
+    }
+    w.u8(1); // shown
 }
 
 /// A bend or whammy bar curve: its type, its deepest value and its points.
@@ -1045,9 +1093,15 @@ pub fn write(score: &Score) -> Vec<u8> {
 
 fn write_beat(w: &mut W, b: &Beat, tempo: Option<f32>) {
     let text = b.text.as_deref().filter(|t| !latin1(t, 255).is_empty());
+    // a named chord with its diagram goes as a chord, the name in it; other text as text
+    let chord = b.chord.as_ref().zip(text);
+    let text = text.filter(|_| chord.is_none());
     let mut flags = 0u8;
     if b.dur.dots > 0 {
         flags |= 0x01;
+    }
+    if chord.is_some() {
+        flags |= 0x02;
     }
     if text.is_some() {
         flags |= 0x04;
@@ -1073,6 +1127,9 @@ fn write_beat(w: &mut W, b: &Beat, tempo: Option<f32>) {
     w.i8(value_byte(b.dur.value));
     if let Some([n, _]) = b.dur.tuplet {
         w.i32(n as i32);
+    }
+    if let Some((c, name)) = chord {
+        write_chord(w, c, name);
     }
     if let Some(text) = text {
         w.int_byte_size_string(text);
@@ -1283,7 +1340,14 @@ mod tests {
             program: 29,
             bars: vec![
                 g(vec![
-                    Beat { dur: q, notes: vec![n.clone(), pm], text: Some("Em".into()), stroke: None, whammy: None },
+                    Beat {
+                        dur: q,
+                        notes: vec![n.clone(), pm],
+                        text: Some("Em".into()),
+                        stroke: None,
+                        whammy: None,
+                        chord: Some(Chord { frets: vec![0, 0, 0, 2, 2, 0] }),
+                    },
                     Beat {
                         dur: q,
                         notes: vec![tie],
@@ -1292,12 +1356,27 @@ mod tests {
                         whammy: Some(Bend {
                             points: vec![BendPoint { at: 0.0, semitones: 0.0 }, BendPoint { at: 1.0, semitones: -2.5 }],
                         }),
+                        chord: None,
                     },
                     Beat::rest(Duration::dotted(4)),
-                    Beat { dur: Duration::plain(8), notes: vec![sl, dead], text: None, stroke: None, whammy: None },
+                    Beat {
+                        dur: Duration::plain(8),
+                        notes: vec![sl, dead],
+                        text: None,
+                        stroke: None,
+                        whammy: None,
+                        chord: None,
+                    },
                 ]),
                 g(vec![
-                    Beat { dur: Duration::triplet(8), notes: vec![h.clone()], text: None, stroke: None, whammy: None },
+                    Beat {
+                        dur: Duration::triplet(8),
+                        notes: vec![h.clone()],
+                        text: None,
+                        stroke: None,
+                        whammy: None,
+                        chord: None,
+                    },
                     Beat {
                         dur: Duration::triplet(8),
                         notes: vec![Note {
@@ -1313,6 +1392,7 @@ mod tests {
                                 BendPoint { at: 1.0, semitones: 0.0 },
                             ],
                         }),
+                        chord: None,
                     },
                     Beat {
                         dur: Duration::triplet(8),
@@ -1324,6 +1404,7 @@ mod tests {
                         text: None,
                         stroke: Some(Stroke::down()),
                         whammy: None,
+                        chord: None,
                     },
                     Beat::rest(Duration::dotted(2)),
                 ]),
@@ -1346,6 +1427,7 @@ mod tests {
                     text: None,
                     stroke: None,
                     whammy: None,
+                    chord: None,
                 }]),
                 g(vec![Beat::rest(Duration::plain(1))]),
                 g(vec![Beat::rest(Duration::dotted(2))]),
@@ -1390,6 +1472,7 @@ mod tests {
             text: None,
             stroke: None,
             whammy: None,
+            chord: None,
         };
         let groove = Bar { beats: vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])] };
         s.drums.push(Track {

@@ -9,8 +9,8 @@
 
 use crate::gp::Skipped;
 use crate::{
-    dynamic_velocity, Bar, Beat, Bend, BendPoint, Duration, Grace, GraceInto, Harmonic, Instrument, MasterBar, Note,
-    Score, Slide, Stroke, Track,
+    dynamic_velocity, Bar, Beat, Bend, BendPoint, Chord, Duration, Grace, GraceInto, Harmonic, Instrument, MasterBar,
+    Note, Score, Slide, Stroke, Track,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
@@ -284,6 +284,7 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
         let Some(&tx) = tracks_xml.get(tid) else { continue };
         let kit = drum_kit(tx);
         let Some(mut track) = track_head(tx).or_else(|| kit.as_ref().map(|_| drum_head(tx))) else { continue };
+        let chords = diagrams(tx, track.strings.len());
         for (m, of_bar) in bar_ids.iter().enumerate() {
             let mut bar = Bar::default();
             if let Some(bx) = of_bar.get(index).and_then(|id| bars_xml.get(id)) {
@@ -312,6 +313,11 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
                             Some(kit) => drum_beat(bx, &rhythms, &notes_xml, kit),
                             None => beat(bx, &rhythms, &notes_xml, &track),
                         };
+                        // the chord named over the beat, with its diagram
+                        if let Some((name, c)) = text(bx, "Chord").and_then(|id| chords.get(id.trim())) {
+                            b.text = Some(name.clone());
+                            b.chord = c.clone();
+                        }
                         for (gn, g) in graces.drain(..) {
                             match b.notes.iter_mut().find(|n| n.string == gn.string && n.grace.is_none()) {
                                 Some(n) => n.grace = Some(g),
@@ -464,6 +470,46 @@ fn drum_beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, No
         b.notes.push(n);
     }
     b
+}
+
+/// A track's chords by id: their names and diagrams (in the track's properties, or from Guitar
+/// Pro 7 on its staff's). A diagram's frets count from its base fret; its string 0 is the lowest,
+/// as for notes; strings with no fret aren't played.
+fn diagrams(tx: Node, n_strings: usize) -> HashMap<String, (String, Option<Chord>)> {
+    let mut out = HashMap::new();
+    let staff_props = child(tx, "Staves").and_then(|s| child(s, "Staff")).and_then(|s| child(s, "Properties"));
+    for props in [child(tx, "Properties"), staff_props] {
+        for kind in ["DiagramCollection", "ChordCollection"] {
+            let Some(items) = property(props, kind).and_then(|p| child(p, "Items")) else { continue };
+            for item in items.children().filter(|i| i.has_tag_name("Item")) {
+                let (Some(id), Some(name)) = (item.attribute("id"), item.attribute("name")) else { continue };
+                let name = name.trim();
+                if name.is_empty() || out.contains_key(id) {
+                    continue;
+                }
+                let chord = child(item, "Diagram").and_then(|d| {
+                    let count: usize = d.attribute("stringCount").and_then(|v| v.parse().ok()).unwrap_or(n_strings);
+                    let base: i64 = d.attribute("baseFret").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let mut frets = vec![-1i8; n_strings];
+                    for f in d.children().filter(|f| f.has_tag_name("Fret")) {
+                        let string: Option<usize> = f.attribute("string").and_then(|v| v.parse().ok());
+                        let fret: i64 = f.attribute("fret").and_then(|v| v.parse().ok()).unwrap_or(0);
+                        // our string 1 is the highest
+                        let Some(k) = string.filter(|&s| s < count && count == n_strings).map(|s| n_strings - 1 - s)
+                        else {
+                            continue;
+                        };
+                        if (0..=36).contains(&(base + fret)) {
+                            frets[k] = (base + fret) as i8;
+                        }
+                    }
+                    frets.iter().any(|&f| f >= 0).then_some(Chord { frets })
+                });
+                out.insert(id.to_string(), (name.to_string(), chord));
+            }
+        }
+    }
+    out
 }
 
 /// The track without its bars; `None` for drums and other unpitched or stringless tracks.
@@ -700,6 +746,8 @@ mod tests {
    <Staves><Staff><Properties>
     <Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property>
     <Property name="CapoFret"><Fret>2</Fret></Property>
+    <Property name="DiagramCollection"><Items><Item id="0" name="A5"><Diagram stringCount="6" fretCount="5" baseFret="4">
+     <Fret string="0" fret="1"/><Fret string="1" fret="3"/><Fret string="2" fret="3"/></Diagram></Item></Items></Property>
    </Properties></Staff></Staves>
    <Sounds><Sound><MIDI><Program>29</Program></MIDI></Sound></Sounds>
   </Track>
@@ -721,7 +769,7 @@ mod tests {
  </Voices>
  <Beats>
   <Beat id="0"><Rhythm ref="0"/><Notes>0 1</Notes><FreeText>riff</FreeText><Properties><Property name="Brush"><Direction>Up</Direction></Property><Property name="WhammyBar"><Enable/></Property><Property name="WhammyBarDestinationValue"><Float>-100</Float></Property></Properties></Beat>
-  <Beat id="1"><Rhythm ref="1"/><Notes>2</Notes></Beat>
+  <Beat id="1"><Rhythm ref="1"/><Notes>2</Notes><Chord>0</Chord></Beat>
   <Beat id="2"><Rhythm ref="2"/><Notes>3</Notes><Tremolo>1/4</Tremolo></Beat>
   <Beat id="3"><Rhythm ref="3"/></Beat>
   <Beat id="4"><Rhythm ref="3"/></Beat>
@@ -768,6 +816,9 @@ mod tests {
         assert_eq!((b0[0].stroke, b0[1].stroke), (Some(Stroke::up()), None));
         let dive = Bend { points: vec![BendPoint { at: 0.0, semitones: 0.0 }, BendPoint { at: 1.0, semitones: -2.0 }] };
         assert_eq!((b0[0].whammy.clone(), b0[1].whammy.clone()), (Some(dive), None));
+        // the power chord at the fifth fret, from the low E up; the rest not played
+        assert_eq!(b0[1].text.as_deref(), Some("A5"));
+        assert_eq!(b0[1].chord, Some(Chord { frets: vec![-1, -1, -1, 7, 7, 5] }));
         // GPIF string 0 is the low E: our string 6
         let low = b0[0].notes.iter().find(|n| n.string == 6).unwrap();
         assert!(low.palm_mute && low.hammer && low.fret == 3);

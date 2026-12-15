@@ -7,6 +7,7 @@ import { t, useLang } from "./i18n";
 import { barAt, barTicks, SIXTEENTH, tickAt, ticks, type Beat, type MasterBar, type Score, type ScoreNote, type ScoreTrack } from "./score";
 import type { Sel } from "./Tab";
 import { partNames } from "./partNames";
+import { ChordStrip } from "./ChordStrip";
 
 const S = 15; // between strings
 const BELOW = 36; // under the bottom string: the rhythm
@@ -405,6 +406,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
             {tr && <p>{onPage.map((i) => names[i]).join(", ")}</p>}
             {score.source && <p className="source">{t("Tab from {site}: {artist} – {title}", { site: score.source.site, artist: score.source.artist, title: score.source.title })}</p>}
           </div>
+          {tr && !drums && <ChordStrip track={tr} />}
           {lay && tr && (
             <div className="score-page-sheet" style={{ height: lay.height }}>
               {lay.systems.map((s, si) => {

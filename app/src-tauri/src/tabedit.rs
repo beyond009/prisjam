@@ -238,6 +238,7 @@ mod tests {
                 text: None,
                 stroke: None,
                 whammy: None,
+                chord: None,
             }],
         };
         let song = score::Score {

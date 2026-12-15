@@ -517,6 +517,7 @@ fn demo(group: Group) -> (score::Score, Part) {
         text: None,
         stroke: None,
         whammy: None,
+        chord: None,
     };
     let notes = |v: &[(u8, u8)]| v.iter().map(|&(s, f)| Note::new(s, f)).collect::<Vec<_>>();
     let track = |instrument, strings: Vec<u8>, bars| Track {

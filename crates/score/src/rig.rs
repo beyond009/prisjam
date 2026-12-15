@@ -956,6 +956,7 @@ mod tests {
                             text: None,
                             stroke: None,
                             whammy: None,
+                            chord: None,
                         })
                         .collect(),
                 }],

@@ -445,6 +445,7 @@ fn beats_of(ticks: u32, notes: &[Note], text: Option<String>) -> Vec<Beat> {
             text: if i == 0 { text.clone() } else { None },
             stroke: None,
             whammy: None,
+            chord: None,
         })
         .collect()
 }
@@ -455,6 +456,7 @@ fn beats_like(ticks: u32, b: &Beat) -> Vec<Beat> {
     if let Some(first) = out.first_mut() {
         first.stroke = b.stroke;
         first.whammy = b.whammy.clone();
+        first.chord = b.chord.clone();
     }
     out
 }
@@ -593,6 +595,10 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
         Edit::SetText { at, text } => {
             let beat = beat_mut(score, at)?;
             let text = text.trim();
+            // a diagram goes with the chord's name: renamed, it no longer fits
+            if beat.text.as_deref() != Some(text) {
+                beat.chord = None;
+            }
             beat.text = (!text.is_empty()).then(|| text.to_string());
         }
         Edit::SetTuning { track, strings, capo } => {
@@ -676,6 +682,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                 let b = &mut score.tracks[range.track].bars[s.bar].beats[s.beat];
                 b.notes.clear();
                 b.text = None;
+                b.chord = None;
             }
         }
         Edit::Transpose { range, semitones } => {
@@ -869,16 +876,18 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             let notes =
                 beats[start..=end].iter().find(|b| !b.notes.is_empty()).map(|b| b.notes.clone()).unwrap_or_default();
             let text = beats[start..=end].iter().find_map(|b| b.text.clone());
+            let chord = beats[start..=end].iter().find(|b| b.text.is_some()).and_then(|b| b.chord.clone());
             let stroke = beats[start..=end].iter().find(|b| !b.notes.is_empty()).and_then(|b| b.stroke);
             let whammy = beats[start..=end].iter().find(|b| !b.notes.is_empty()).and_then(|b| b.whammy.clone());
             let plain = Duration::plain((d.value as u32 / m as u32).max(1) as u8);
             let mut merged = if plain.ticks() == ticks {
-                vec![Beat { dur: plain, notes, text, stroke: None, whammy: None }]
+                vec![Beat { dur: plain, notes, text, stroke: None, whammy: None, chord: None }]
             } else {
                 beats_of(ticks, &notes, text)
             };
             merged[0].stroke = stroke;
             merged[0].whammy = whammy;
+            merged[0].chord = chord;
             beats.splice(start..=end, merged);
             at = Some(Cursor { beat: start, ..*c });
         }
@@ -1060,13 +1069,15 @@ fn set_duration(bar: &mut Bar, i: usize, dur: Duration, bar_ticks: u32) {
     let text = bar.beats[i].text.take();
     let stroke = bar.beats[i].stroke;
     let whammy = bar.beats[i].whammy.take();
+    let chord = bar.beats[i].chord.take();
     let mut replaced = if written.len() == 1 {
-        vec![Beat { dur: written[0], notes, text, stroke: None, whammy: None }]
+        vec![Beat { dur: written[0], notes, text, stroke: None, whammy: None, chord: None }]
     } else {
         beats_of(new, &notes, text)
     };
     replaced[0].stroke = stroke;
     replaced[0].whammy = whammy;
+    replaced[0].chord = chord;
     bar.beats.splice(i..i + 1, replaced);
 }
 
@@ -1154,7 +1165,14 @@ mod tests {
         Cursor { track: 0, bar: 0, beat, string }
     }
     fn q(fret: u8) -> Beat {
-        Beat { dur: Duration::plain(4), notes: vec![Note::new(1, fret)], text: None, stroke: None, whammy: None }
+        Beat {
+            dur: Duration::plain(4),
+            notes: vec![Note::new(1, fret)],
+            text: None,
+            stroke: None,
+            whammy: None,
+            chord: None,
+        }
     }
     type Shape = Vec<(u32, Vec<(u8, u8, bool)>)>;
     fn shape(s: &Score) -> Shape {
@@ -1206,6 +1224,7 @@ mod tests {
                 text: Some("C".into()),
                 stroke: None,
                 whammy: None,
+                chord: None,
             },
             Beat::rest(Duration::plain(2)),
         ]);
@@ -1314,9 +1333,24 @@ mod tests {
                 text: None,
                 stroke: None,
                 whammy: None,
+                chord: None,
             },
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 21)], text: None, stroke: None, whammy: None },
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(6, 0)], text: None, stroke: None, whammy: None },
+            Beat {
+                dur: Duration::plain(4),
+                notes: vec![Note::new(2, 21)],
+                text: None,
+                stroke: None,
+                whammy: None,
+                chord: None,
+            },
+            Beat {
+                dur: Duration::plain(4),
+                notes: vec![Note::new(6, 0)],
+                text: None,
+                stroke: None,
+                whammy: None,
+                chord: None,
+            },
             q(0),
         ]);
         apply(&mut s, &Edit::Transpose { range: range((0, 0), (0, 1)), semitones: 2 }).unwrap();
@@ -1334,7 +1368,14 @@ mod tests {
     #[test]
     fn grace_notes_move_with_their_notes() {
         let mut s = score(vec![
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 5)], text: None, stroke: None, whammy: None },
+            Beat {
+                dur: Duration::plain(4),
+                notes: vec![Note::new(2, 5)],
+                text: None,
+                stroke: None,
+                whammy: None,
+                chord: None,
+            },
             q(0),
             q(0),
             q(0),
@@ -1394,6 +1435,7 @@ mod tests {
                 text: None,
                 stroke: None,
                 whammy: None,
+                chord: None,
             }],
         };
         apply(&mut s, &Edit::Paste { at: Cursor { track: 0, bar: 1, beat: 1, string: 1 }, clip: long }).unwrap();
@@ -1414,7 +1456,7 @@ mod tests {
             q(5),
             q(7),
             q(0),
-            Beat { dur: Duration::dotted(4), notes: vec![], text: None, stroke: None, whammy: None },
+            Beat { dur: Duration::dotted(4), notes: vec![], text: None, stroke: None, whammy: None, chord: None },
         ]);
         s.tracks[0].bars[0].beats.truncate(3);
         s.tracks[0].bars[0].beats.push(q(0));

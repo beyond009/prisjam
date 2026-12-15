@@ -34,7 +34,9 @@ export type BendPoint = { at: number; semitones: number };
 export type Whammy = { points: BendPoint[] };
 /** The bar dipped a whole step and let back, the commonest use. */
 export const WHAMMY_DIP: Whammy = { points: [{ at: 0, semitones: 0 }, { at: 0.5, semitones: -2 }, { at: 1, semitones: 0 }] };
-export type Beat = { dur: Duration; notes?: ScoreNote[]; text?: string; stroke?: Stroke; whammy?: Whammy };
+/** A chord diagram: the fret held on each string from string 1 (the highest); -1 not played. */
+export type ChordShape = { frets: number[] };
+export type Beat = { dur: Duration; notes?: ScoreNote[]; text?: string; stroke?: Stroke; whammy?: Whammy; chord?: ChordShape };
 export type MasterBar = {
   num: number;
   den: number;

@@ -3090,6 +3090,66 @@ button.icon.small svg {
 .score-page-print-title {
   display: none;
 }
+.chord-strip-wrap {
+  display: flex;
+  align-items: flex-start;
+  margin: 0 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.chord-strip {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 4px 14px;
+  overflow-x: auto;
+  padding: 8px;
+}
+.chord-box {
+  flex: none;
+  margin: 0;
+  display: grid;
+  justify-items: center;
+}
+.chord-box figcaption {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--bone);
+}
+.chord-box .cb-fret,
+.chord-box .cb-string {
+  stroke: var(--muted);
+  stroke-width: 0.8;
+}
+.chord-box .cb-nut {
+  stroke: var(--bone);
+  stroke-width: 2.5;
+}
+.chord-box .cb-dot {
+  fill: var(--bone);
+}
+.chord-box .cb-barre {
+  stroke: var(--bone);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+.chord-box .cb-open,
+.chord-box .cb-mark {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.1;
+}
+.chord-box .cb-first {
+  font-size: 9px;
+  fill: var(--muted);
+}
+.chord-strip-hide {
+  flex: none;
+  margin-top: 4px;
+}
+.chord-strip-show {
+  margin: 0 0 10px;
+  font-size: 12px;
+}
 .score-page-sheet {
   position: relative;
 }
@@ -3279,6 +3339,14 @@ button.icon.small svg {
     margin-top: 4px;
     font-size: 10px;
     color: #555;
+  }
+  .chord-strip-hide,
+  .chord-strip-show {
+    display: none !important;
+  }
+  .chord-strip {
+    flex-wrap: wrap;
+    overflow: visible;
   }
   .score-overlay {
     display: none;

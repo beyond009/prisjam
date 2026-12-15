@@ -157,6 +157,7 @@ pub fn to_score(song: &Song) -> score::Score {
                             },
                             stroke: None,
                             whammy: None,
+                            chord: None,
                         })
                         .collect(),
                 })
