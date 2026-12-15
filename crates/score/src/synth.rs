@@ -34,6 +34,8 @@ pub(crate) struct Event {
     pub(crate) vibrato: bool,
     /// Glide away by this many semitones over the end of the note.
     pub(crate) out: f32,
+    /// The whammy bar while the note sounds: from, to (seconds) and its curve over that time.
+    pub(crate) whammy: Vec<(f64, f64, Bend)>,
 }
 
 impl Event {
@@ -47,6 +49,11 @@ impl Event {
         let phase = ((t - self.start) / len).clamp(0.0, 1.0) as f32;
         if let Some(b) = &self.bend {
             p += b.at(phase);
+        }
+        for (w0, w1, b) in &self.whammy {
+            if (*w0..*w1).contains(&t) {
+                p += b.at(((t - w0) / (w1 - w0).max(1e-3)) as f32);
+            }
         }
         if self.out != 0.0 && phase > 0.6 {
             p += self.out * (phase - 0.6) / 0.4;
@@ -124,6 +131,8 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                 if n.tie {
                     if let Some(e) = events.last_mut() {
                         e.end = e.end.max(t1);
+                        // the bar moves the held note too
+                        e.whammy.extend(beat.whammy.iter().map(|w| (t0, t1, w.clone())));
                         continue;
                     }
                 }
@@ -175,6 +184,7 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                     bend: n.bend.clone(),
                     vibrato: n.vibrato,
                     out: 0.0,
+                    whammy: Vec::new(),
                 };
                 // what the note before on this string leads into
                 let prev = events.last().filter(|p| p.end >= t0 - 0.02);
@@ -203,6 +213,7 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                 }
                 // strummed: each string a little after the one before
                 e.start += strum(n.string);
+                e.whammy.extend(beat.whammy.iter().map(|w| (t0, t1, w.clone())));
                 // seconds per tick of this beat
                 let tick_secs = (t1 - t0) / beat.dur.ticks().max(1) as f64;
                 if let Some(g) = n.grace {
@@ -227,6 +238,7 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                         bend: None,
                         vibrato: false,
                         out: 0.0,
+                        whammy: Vec::new(),
                     });
                     e.start = at + len;
                     (e.pluck, e.from) = match g.into {
@@ -551,7 +563,13 @@ mod tests {
                 capo: 0,
                 program,
                 bars: vec![Bar {
-                    beats: vec![Beat { dur: Duration::plain(1), notes: vec![n], text: None, stroke: None }],
+                    beats: vec![Beat {
+                        dur: Duration::plain(1),
+                        notes: vec![n],
+                        text: None,
+                        stroke: None,
+                        whammy: None,
+                    }],
                 }],
             }],
         }
@@ -592,6 +610,44 @@ mod tests {
     }
 
     #[test]
+    fn the_whammy_bar_moves_the_notes_and_those_held_over() {
+        let dive = Bend { points: vec![BendPoint { at: 0.0, semitones: 0.0 }, BendPoint { at: 1.0, semitones: -2.0 }] };
+        let dip = Bend {
+            points: vec![
+                BendPoint { at: 0.0, semitones: 0.0 },
+                BendPoint { at: 0.5, semitones: -1.0 },
+                BendPoint { at: 1.0, semitones: 0.0 },
+            ],
+        };
+        let mut score = one_note(Note::new(1, 5), 27);
+        score.tracks[0].bars[0].beats = vec![
+            Beat {
+                dur: Duration::plain(2),
+                notes: vec![Note::new(1, 5)],
+                text: None,
+                stroke: None,
+                whammy: Some(dive),
+            },
+            Beat {
+                dur: Duration::plain(2),
+                notes: vec![Note { tie: true, ..Note::new(1, 5) }],
+                text: None,
+                stroke: None,
+                whammy: Some(dip),
+            },
+        ];
+        let ev = &string_events(&score, 0)[0];
+        assert_eq!(ev.len(), 1);
+        let e = &ev[0];
+        // down a semitone halfway through the first half note, back up when the bar is let go,
+        // then dipped a semitone in the middle of the held note
+        assert!((e.pitch_at(0.5) - 68.0).abs() < 0.01, "{}", e.pitch_at(0.5));
+        assert!((e.pitch_at(0.999) - 67.0).abs() < 0.02);
+        assert!((e.pitch_at(1.5) - 68.0).abs() < 0.01);
+        assert!((e.pitch_at(1.99) - 69.0).abs() < 0.05);
+    }
+
+    #[test]
     fn grace_notes_lead_into_the_note() {
         let mut n = Note::new(1, 5);
         n.grace = Some(Grace { on_beat: true, into: GraceInto::Hammer, ..Grace::new(3) });
@@ -604,12 +660,13 @@ mod tests {
         // before the beat, struck again: the grace takes the end of the note before
         let mut score = one_note(Note::new(1, 0), 27);
         score.tracks[0].bars[0].beats = vec![
-            Beat { dur: Duration::plain(2), notes: vec![Note::new(1, 0)], text: None, stroke: None },
+            Beat { dur: Duration::plain(2), notes: vec![Note::new(1, 0)], text: None, stroke: None, whammy: None },
             Beat {
                 dur: Duration::plain(2),
                 notes: vec![Note { grace: Some(Grace::new(7)), ..Note::new(1, 5) }],
                 text: None,
                 stroke: None,
+                whammy: None,
             },
         ];
         let ev = &string_events(&score, 0)[0];

@@ -2,7 +2,7 @@
 // typed as digits, arrows to move, durations, effects by letter, undo and redo. Shared by the
 // song's lanes and page (useScore) and the tab library's player.
 import { useEffect, useRef } from "react";
-import { barTicks, SIXTEENTH, ticks, type Cursor, type Edit, type Effect, type Placed, type Score } from "./score";
+import { barTicks, SIXTEENTH, ticks, WHAMMY_DIP, type Cursor, type Edit, type Effect, type Placed, type Score } from "./score";
 import type { Sel } from "./Tab";
 
 export const EFFECT_KEYS: Record<string, Effect> = {
@@ -161,6 +161,12 @@ export function useEditKeys(o: EditKeys) {
         done();
         const up = key === "u";
         if (b.notes?.length) run({ op: "setStroke", at, stroke: b.stroke?.up === up ? null : { up, value: b.stroke?.value ?? 16 } });
+        return;
+      }
+      if (key === "w" && !mod && !e.altKey) {
+        // the whammy bar dipped a whole step and let back; again: none
+        done();
+        if (b.notes?.length) run({ op: "setWhammy", at, whammy: b.whammy ? null : WHAMMY_DIP });
         return;
       }
       const effect = EFFECT_KEYS[key];

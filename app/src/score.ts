@@ -29,7 +29,12 @@ export type GraceInto = "none" | "slide" | "bend" | "hammer";
 export type Grace = { fret: number; dead?: boolean; onBeat?: boolean; /** 16, 32 or 64 */ value: number; into?: GraceInto };
 /** A strum: down from the lowest string, or up; `value` the note value it takes (4 … 128). */
 export type Stroke = { up: boolean; value: number };
-export type Beat = { dur: Duration; notes?: ScoreNote[]; text?: string; stroke?: Stroke };
+export type BendPoint = { at: number; semitones: number };
+/** The whammy bar over a beat: every note of it bent together, in semitones (down below zero). */
+export type Whammy = { points: BendPoint[] };
+/** The bar dipped a whole step and let back, the commonest use. */
+export const WHAMMY_DIP: Whammy = { points: [{ at: 0, semitones: 0 }, { at: 0.5, semitones: -2 }, { at: 1, semitones: 0 }] };
+export type Beat = { dur: Duration; notes?: ScoreNote[]; text?: string; stroke?: Stroke; whammy?: Whammy };
 export type MasterBar = {
   num: number;
   den: number;
@@ -98,6 +103,7 @@ export type Edit =
   | { op: "setBend"; at: Cursor; bend: { points: { at: number; semitones: number }[] } | null }
   | { op: "setGrace"; at: Cursor; grace: Grace | null }
   | { op: "setStroke"; at: Cursor; stroke: Stroke | null }
+  | { op: "setWhammy"; at: Cursor; whammy: Whammy | null }
   | { op: "tuplet"; at: Cursor; n: number }
   | { op: "untuplet"; at: Cursor }
   | { op: "setRepeat"; bar: number; open: boolean; close: number; alternate: number }

@@ -4,7 +4,7 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useRef, useState, type ReactNode } from "react";
 import { t } from "./i18n";
-import type { Beat, Cursor, Edit, Grace, GraceInto, ScoreNote, ScoreTrack, Stroke } from "./score";
+import { WHAMMY_DIP, type Beat, type Cursor, type Edit, type Grace, type GraceInto, type ScoreNote, type ScoreTrack, type Stroke, type Whammy } from "./score";
 import { Popover } from "./ui";
 
 /** A toolbar button with a panel under it. */
@@ -325,6 +325,48 @@ export function StrumButton({ beat, at, run }: { beat: Beat | undefined; at: Cur
             </button>
           ) : (
             <span className="tabedit-note">{t("Strummed notes are struck one string after another, not all at once.")}</span>
+          )}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+// English text, translated where shown
+const WHAMMIES: [string, Whammy][] = [
+  ["Dip a half step", { points: [{ at: 0, semitones: 0 }, { at: 0.5, semitones: -1 }, { at: 1, semitones: 0 }] }],
+  ["Dip a whole step", WHAMMY_DIP],
+  ["Dive", { points: [{ at: 0, semitones: 0 }, { at: 1, semitones: -5 }] }],
+  ["Dive and return", { points: [{ at: 0, semitones: 0 }, { at: 0.5, semitones: -5 }, { at: 1, semitones: 0 }] }],
+  ["Pre-dive and release", { points: [{ at: 0, semitones: -2 }, { at: 1, semitones: 0 }] }],
+  ["Pull up", { points: [{ at: 0, semitones: 0 }, { at: 0.5, semitones: 1 }, { at: 1, semitones: 1 }] }],
+];
+const sameCurve = (a: Whammy | undefined, b: Whammy) =>
+  !!a && a.points.length === b.points.length && a.points.every((p, i) => Math.abs(p.at - b.points[i].at) < 0.01 && Math.abs(p.semitones - b.points[i].semitones) < 0.01);
+
+/** The whammy bar over the beat: a dip, a dive, a pull up, or none. */
+export function WhammyButton({ beat, at, run }: { beat: Beat | undefined; at: Cursor | null; run: (e: Edit) => void }) {
+  const w = beat?.whammy;
+  const can = !!beat?.notes?.length;
+  const set = (whammy: Whammy | null) => at && run({ op: "setWhammy", at, whammy });
+  return (
+    <Panel anchor="whammy-anchor" label={t("Whammy")} title={`${t("Whammy bar")}  (W)`} disabled={!can} on={!!w}>
+      {() => (
+        <div className="tabedit-form">
+          <span className="tabedit-form-title">{t("Whammy bar")}</span>
+          <div className="ts-common whammy-list">
+            {WHAMMIES.map(([name, p]) => (
+              <button type="button" key={name} className={sameCurve(w, p) ? "on" : ""} onClick={() => set(p)}>
+                {t(name)}
+              </button>
+            ))}
+          </div>
+          {w ? (
+            <button type="button" className="quiet" onClick={() => set(null)}>
+              {t("No whammy bar")}
+            </button>
+          ) : (
+            <span className="tabedit-note">{t("The bar moves every note of the beat together, held notes too.")}</span>
           )}
         </div>
       )}

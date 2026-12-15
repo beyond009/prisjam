@@ -3912,6 +3912,16 @@ button.icon.small svg {
 .ms.stack:disabled {
   opacity: 0.35;
 }
+.sp-whammy path {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+}
+.sp-whammy .base {
+  stroke: var(--faint);
+  stroke-dasharray: 2 2;
+}
 .sp-brace {
   stroke: var(--muted);
   stroke-width: 2.5;
@@ -3922,7 +3932,7 @@ button.icon.small svg {
   fill: var(--muted);
 }
 .sp-partname.on {
-  fill: var(--text);
+  fill: var(--bone);
 }
 .score-parts-foot {
   margin-top: auto;
@@ -4015,17 +4025,17 @@ button.icon.small svg {
 }
 /* drum staff: noteheads read first, stems and beams after */
 .sp-head {
-  fill: var(--text);
+  fill: var(--bone);
 }
 .sp-head-x {
-  stroke: var(--text);
+  stroke: var(--bone);
   stroke-width: 1.5;
   stroke-linecap: round;
   fill: none;
 }
 .sp-head-o {
   fill: none;
-  stroke: var(--text);
+  stroke: var(--bone);
   stroke-width: 1.1;
 }
 .sp-ledger {

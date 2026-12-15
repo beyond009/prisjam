@@ -9,7 +9,7 @@ import { beatIndex, cursorAt, useEditKeys } from "./editKeys";
 import { t } from "./i18n";
 import { placeBeats, ticks, type Beat, type Clip, type Duration, type Edit, type Effect, type Placed, type Range, type Score, type ScoreNote, type ScoreView, type Spot } from "./score";
 import type { Sel } from "./Tab";
-import { BendButton, GraceButton, Panel, PartsButton, RepeatButton, SectionButton, StrumButton, TupletButton } from "./TabEditMore";
+import { BendButton, GraceButton, Panel, PartsButton, RepeatButton, SectionButton, StrumButton, TupletButton, WhammyButton } from "./TabEditMore";
 import { Popover, RedoIcon, UndoIcon } from "./ui";
 
 type Options = {
@@ -487,6 +487,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["A K N T", "Accent, staccato, harmonic, tie"],
       ["M", "Tremolo picking"],
       ["D U", "Strum down or up"],
+      ["W", "Whammy bar dip"],
     ],
   ],
   [
@@ -651,6 +652,7 @@ export function TabEditBar({ ed, title, track }: { ed: TabEdit; title: string; t
           )}
           <GraceButton note={note} frets={(sel && score?.tracks[sel.track]?.frets) || 24} at={at} run={ed.run} />
           <StrumButton beat={b} at={at} run={ed.run} />
+          <WhammyButton beat={b} at={at} run={ed.run} />
         </Group>
         <div className="tabedit-group end">
           <ShortcutSheet />

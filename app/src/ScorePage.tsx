@@ -24,6 +24,7 @@ const DRUM_BELOW = 22; // under the drum staff: the pedal hi-hat and room
 const DRUM_STEMS = 30; // over the drum staff: stems and beams
 const GRACE = 11; // room before a note for its grace note
 const STRUM = 7; // room before a chord for its strum arrow
+const WHAMMY = 20; // the row of whammy bar curves, their depths over them
 
 /** A drum note on the staff: steps down from the top line (F) and its notehead, by General MIDI
  * key. Positions as in common drum notation (and alphaTab's). */
@@ -70,6 +71,7 @@ type Staff = {
   alt: boolean;
   pm: boolean;
   ring: boolean;
+  whammy: boolean;
 };
 /** A line of bars: the staves of the parts shown, one under another, their bars and beats lined up. */
 type System = { y: number; h: number; staves: Staff[] };
@@ -171,10 +173,12 @@ function layout(score: Score, shown: Part[], width: number): Layout {
       const alt = head && bars.some((b) => !!score.bars[b.m].alternate);
       const pm = notes.some((x) => x.palmMute);
       const ring = notes.some((x) => x.letRing);
-      const top = 22 + (names ? 24 : 0) + (chords ? 15 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0) + (drums ? DRUM_STEMS - 10 : 0);
+      const whammy = !drums && bars.some((b) => b.beats.some((x) => !!x.b.whammy));
+      const top =
+        22 + (names ? 24 : 0) + (chords ? 15 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0) + (whammy ? WHAMMY : 0) + (drums ? DRUM_STEMS - 10 : 0);
       const staff = drums ? 4 * LINE : (part.tr.strings.length - 1) * S;
       const below = drums ? DRUM_BELOW : BELOW;
-      const st: Staff = { ti: part.ti, tr: part.tr, y, top, h: top + staff + below, staff, below, bars, head, label: part.label, names, chords, alt, pm, ring };
+      const st: Staff = { ti: part.ti, tr: part.tr, y, top, h: top + staff + below, staff, below, bars, head, label: part.label, names, chords, alt, pm, ring, whammy };
       y += st.h;
       return st;
     });
@@ -236,6 +240,14 @@ function fretText(n: ScoreNote): string {
   if (n.harmonic) return `<${n.fret}>`;
   if (n.tie || n.ghost) return `(${n.fret})`;
   return String(n.fret);
+}
+
+/** A whammy bar's depth in tones, signed: "−½", "−2½", "+½". */
+function whammyText(semitones: number): string {
+  const tones = Math.round(Math.abs(semitones)) / 2;
+  const whole = Math.floor(tones);
+  const text = (whole ? String(whole) : "") + (tones - whole ? "½" : "");
+  return (semitones < 0 ? "−" : "+") + (text || "0");
 }
 
 function bendText(peak: number): string {
@@ -681,7 +693,8 @@ const TabSystem = function TabSystem(props: SysProps) {
   const overY = top - 9;
   const pmY = top - 23;
   const ringY = pmY - (s.pm ? 10 : 0);
-  const altY = top - 20 - (s.pm ? 10 : 0) - (s.ring ? 10 : 0) - 11;
+  const whammyY = ringY - (s.ring ? 10 : 0) - 5;
+  const altY = top - 20 - (s.pm ? 10 : 0) - (s.ring ? 10 : 0) - (s.whammy ? WHAMMY : 0) - 11;
   const bottom = top + staff;
   const yOf = (str: number) => top + (str - 1) * S;
   const out: React.ReactNode[] = [];
@@ -720,6 +733,24 @@ const TabSystem = function TabSystem(props: SysProps) {
           <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
             {b.b.text}
           </text>,
+        );
+      }
+      const wb = b.b.whammy;
+      if (wb && b.b.notes?.length) {
+        // the bar's curve over the beat, its deepest point in tones over its start
+        const len = Math.max(12, b.w - 6);
+        const wy = (st: number) => whammyY - Math.max(-6, Math.min(6, st * 1.5));
+        const d = wb.points.map((p, k) => `${k ? "L" : "M"}${x + p.at * len} ${wy(p.semitones)}`).join(" ");
+        const deepest = wb.points.reduce((m, p) => (Math.abs(p.semitones) > Math.abs(m) ? p.semitones : m), 0);
+        out.push(
+          <g key={`wb${bar.m}.${b.i}`} className="sp-whammy">
+            <title>{t("Whammy bar")}</title>
+            <line className="base" x1={x} x2={x + len} y1={whammyY} y2={whammyY} />
+            <path d={d} />
+            <text className="sp-tiny" x={x - 1} y={whammyY - 6}>
+              {whammyText(deepest)}
+            </text>
+          </g>,
         );
       }
       const struck = (b.b.notes ?? []).filter((q) => !q.tie && q.string >= 1 && q.string <= n);

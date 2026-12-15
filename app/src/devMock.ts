@@ -139,7 +139,7 @@ export function installDevMock() {
   // the mock notes as a score: bars on the mock beats, notes on the nearest sixteenth (lowest
   // frets that fit), each held to the next (the real one is in Rust)
   type MockNote = { string: number; fret: number; [k: string]: unknown };
-  type MockBeat = { dur: { value: number; dots?: number }; notes?: MockNote[]; stroke?: { up: boolean; value: number } };
+  type MockBeat = { dur: { value: number; dots?: number }; notes?: MockNote[]; stroke?: { up: boolean; value: number }; whammy?: unknown };
   const scores = new Map<string, ReturnType<typeof makeScore>>();
   const makeScore = (id: string) => {
     const an = analysis(tracks.find((t) => t.id === id)!.duration, 96);
@@ -281,8 +281,10 @@ export function installDevMock() {
           else if (e.op !== "setFret" && e.op !== "remove" && old) notes.push(old);
           beat.notes = notes.sort((x, y) => x.string - y.string);
           if (e.op === "setStroke") beat.stroke = (a.edit as { stroke?: { up: boolean; value: number } | null }).stroke ?? undefined;
+          if (e.op === "setWhammy") beat.whammy = (a.edit as { whammy?: unknown }).whammy ?? undefined;
         }
-        return { score: sc, edited: true, canUndo: true, canRedo: false, cursor: e.at };
+        // a new object each time, as the app sends
+        return { score: structuredClone(sc), edited: true, canUndo: true, canRedo: false, cursor: e.at };
       }
       case "score_undo":
       case "score_redo":

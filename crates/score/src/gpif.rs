@@ -576,11 +576,41 @@ fn beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, Node>, 
     // a strum (a "brush", its speed left to the player), or a slower rolled chord (an arpeggio)
     let brush = prop_text(child(bx, "Properties"), "Brush", "Direction").map(|d| (d, 16));
     b.stroke = brush.or(text(bx, "Arpeggio").map(|d| (d, 8))).map(|(d, value)| Stroke { up: d == "Up", value });
+    // the whammy bar: as properties (Guitar Pro 7 on), or as a <Whammy> element's attributes (6)
+    let bprops = child(bx, "Properties");
+    if prop_on(bprops, "WhammyBar") {
+        b.whammy = curve(|name| prop_text(bprops, &format!("WhammyBar{name}"), "Float").and_then(|v| v.parse().ok()));
+    } else if let Some(wx) = child(bx, "Whammy") {
+        b.whammy = curve(|name| wx.attribute(format!("bar{name}").as_str()).and_then(|v| v.parse().ok()));
+    }
     if b.notes.is_empty() {
         b.stroke = None;
+        b.whammy = None;
     }
     b.notes.sort_by_key(|n| n.string);
     b
+}
+
+/// A bend or whammy bar from its origin, middle and destination: `value("OriginValue")`,
+/// `value("MiddleOffset1")` … with values where 100 is a whole tone and offsets in percent of the
+/// note. `None` when it never leaves the pitch.
+fn curve(value: impl Fn(&str) -> Option<f32>) -> Option<Bend> {
+    let semis = |v: f32| v / 50.0;
+    let origin = value("OriginValue").unwrap_or(0.0);
+    let dest = value("DestinationValue").unwrap_or(origin);
+    let mut points = vec![BendPoint { at: value("OriginOffset").unwrap_or(0.0) / 100.0, semitones: semis(origin) }];
+    if let Some(mid) = value("MiddleValue") {
+        let a = value("MiddleOffset1").unwrap_or(30.0) / 100.0;
+        let b = value("MiddleOffset2").unwrap_or(60.0) / 100.0;
+        points.push(BendPoint { at: a, semitones: semis(mid) });
+        points.push(BendPoint { at: b.max(a), semitones: semis(mid) });
+    }
+    points.push(BendPoint { at: value("DestinationOffset").unwrap_or(100.0) / 100.0, semitones: semis(dest) });
+    for p in &mut points {
+        p.at = p.at.clamp(0.0, 1.0);
+    }
+    points.sort_by(|a, b| a.at.total_cmp(&b.at));
+    points.iter().any(|p| p.semitones.abs() > 0.01).then_some(Bend { points })
 }
 
 /// A note of a grace beat, as the grace of the note it leads into.
@@ -638,30 +668,7 @@ fn note(nx: Node, n_strings: i64) -> Option<Note> {
         };
     }
     if prop_on(props, "Bended") {
-        // values: 100 = a whole tone; offsets: percent of the note
-        let f = |name: &str, inner: &str| prop_text(props, name, inner).and_then(|v| v.parse::<f32>().ok());
-        let semis = |v: f32| v / 50.0;
-        let origin = f("BendOriginValue", "Float").unwrap_or(0.0);
-        let dest = f("BendDestinationValue", "Float").unwrap_or(origin);
-        let mut points =
-            vec![BendPoint { at: f("BendOriginOffset", "Float").unwrap_or(0.0) / 100.0, semitones: semis(origin) }];
-        if let Some(mid) = f("BendMiddleValue", "Float") {
-            let a = f("BendMiddleOffset1", "Float").unwrap_or(30.0) / 100.0;
-            let b = f("BendMiddleOffset2", "Float").unwrap_or(60.0) / 100.0;
-            points.push(BendPoint { at: a, semitones: semis(mid) });
-            points.push(BendPoint { at: b.max(a), semitones: semis(mid) });
-        }
-        points.push(BendPoint {
-            at: f("BendDestinationOffset", "Float").unwrap_or(100.0) / 100.0,
-            semitones: semis(dest),
-        });
-        for p in &mut points {
-            p.at = p.at.clamp(0.0, 1.0);
-        }
-        points.sort_by(|a, b| a.at.total_cmp(&b.at));
-        if points.iter().any(|p| p.semitones.abs() > 0.01) {
-            n.bend = Some(Bend { points });
-        }
+        n.bend = curve(|name| prop_text(props, &format!("Bend{name}"), "Float").and_then(|v| v.parse().ok()));
     }
     if let Some(h) = prop_text(props, "HarmonicType", "HType") {
         n.harmonic = match h {
@@ -713,7 +720,7 @@ mod tests {
   <Voice id="2"><Beats>4</Beats></Voice>
  </Voices>
  <Beats>
-  <Beat id="0"><Rhythm ref="0"/><Notes>0 1</Notes><FreeText>riff</FreeText><Properties><Property name="Brush"><Direction>Up</Direction></Property></Properties></Beat>
+  <Beat id="0"><Rhythm ref="0"/><Notes>0 1</Notes><FreeText>riff</FreeText><Properties><Property name="Brush"><Direction>Up</Direction></Property><Property name="WhammyBar"><Enable/></Property><Property name="WhammyBarDestinationValue"><Float>-100</Float></Property></Properties></Beat>
   <Beat id="1"><Rhythm ref="1"/><Notes>2</Notes></Beat>
   <Beat id="2"><Rhythm ref="2"/><Notes>3</Notes><Tremolo>1/4</Tremolo></Beat>
   <Beat id="3"><Rhythm ref="3"/></Beat>
@@ -759,6 +766,8 @@ mod tests {
         assert_eq!(b0.len(), 3);
         assert_eq!(b0[0].text.as_deref(), Some("riff"));
         assert_eq!((b0[0].stroke, b0[1].stroke), (Some(Stroke::up()), None));
+        let dive = Bend { points: vec![BendPoint { at: 0.0, semitones: 0.0 }, BendPoint { at: 1.0, semitones: -2.0 }] };
+        assert_eq!((b0[0].whammy.clone(), b0[1].whammy.clone()), (Some(dive), None));
         // GPIF string 0 is the low E: our string 6
         let low = b0[0].notes.iter().find(|n| n.string == 6).unwrap();
         assert!(low.palm_mute && low.hammer && low.fret == 3);

@@ -401,13 +401,24 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
     let mut vibrato = false;
     let mut harmonic = None;
     let mut stroke = None;
+    let mut whammy = None;
     if flags & 0x08 != 0 {
         if v == Version::Gp3 {
             let f1 = r.u8()?;
             vibrato = f1 & 0x01 != 0 || f1 & 0x02 != 0;
             if f1 & 0x20 != 0 {
-                r.u8()?; // tremolo bar (0) or tap/slap/pop
-                r.i32()?;
+                // the whammy bar (0), only ever dipped and let back, or tap/slap/pop
+                let kind = r.u8()?;
+                let depth = r.i32()? as f32 / BEND_SEMITONE;
+                if kind == 0 && depth.abs() > 0.01 {
+                    whammy = Some(Bend {
+                        points: vec![
+                            BendPoint { at: 0.0, semitones: 0.0 },
+                            BendPoint { at: 0.5, semitones: -depth.abs() },
+                            BendPoint { at: 1.0, semitones: 0.0 },
+                        ],
+                    });
+                }
             }
             if f1 & 0x40 != 0 {
                 stroke = read_stroke(r)?;
@@ -426,7 +437,7 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
                 r.u8()?; // tap/slap/pop
             }
             if f2 & 0x04 != 0 {
-                read_bend(r)?; // tremolo bar
+                whammy = read_bend(r)?.filter(|b| b.points.iter().any(|p| p.semitones.abs() > 0.01));
             }
             if f1 & 0x40 != 0 {
                 stroke = read_stroke(r)?;
@@ -464,7 +475,10 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Bea
     if empty {
         return Ok(None);
     }
-    Ok(Some(Beat { dur, notes, text, stroke }))
+    if notes.is_empty() {
+        whammy = None;
+    }
+    Ok(Some(Beat { dur, notes, text, stroke, whammy }))
 }
 
 /// A strum: two speeds, one per direction, the one set saying which way (GP3-4 down first, GP5 up
@@ -556,6 +570,19 @@ fn read_mix_table(r: &mut R) -> Result<Option<i32>> {
         }
     }
     Ok((tempo > 0).then_some(tempo))
+}
+
+/// A bend or whammy bar curve: its type, its deepest value and its points.
+fn write_bend(w: &mut W, kind: i8, b: &Bend) {
+    w.i8(kind);
+    let deepest = b.points.iter().map(|p| p.semitones).fold(0.0f32, |m, s| if s.abs() > m.abs() { s } else { m });
+    w.i32((deepest * BEND_SEMITONE).round() as i32);
+    w.i32(b.points.len() as i32);
+    for p in &b.points {
+        w.i32((p.at * BEND_POSITION).round() as i32);
+        w.i32((p.semitones * BEND_SEMITONE).round() as i32);
+        w.u8(0);
+    }
 }
 
 /// GP units per semitone in bends: 100 is a whole tone.
@@ -1026,7 +1053,8 @@ fn write_beat(w: &mut W, b: &Beat, tempo: Option<f32>) {
         flags |= 0x04;
     }
     let stroke = b.stroke.filter(|_| !b.notes.is_empty());
-    if stroke.is_some() {
+    let whammy = b.whammy.as_ref().filter(|_| !b.notes.is_empty());
+    if stroke.is_some() || whammy.is_some() {
         flags |= 0x08;
     }
     if tempo.is_some() {
@@ -1049,14 +1077,22 @@ fn write_beat(w: &mut W, b: &Beat, tempo: Option<f32>) {
     if let Some(text) = text {
         w.int_byte_size_string(text);
     }
-    if let Some(st) = stroke {
-        // beat effects: only the strum, its speed in the byte of its direction (up first in GP5)
-        w.u8(0x40);
-        w.u8(0);
-        let speed = 8 - st.value.clamp(4, 128).ilog2() as i8;
-        let (up, down) = if st.up { (speed, 0) } else { (0, speed) };
-        w.i8(up);
-        w.i8(down);
+    if stroke.is_some() || whammy.is_some() {
+        // beat effects: the strum and the whammy bar
+        w.u8(if stroke.is_some() { 0x40 } else { 0 });
+        w.u8(if whammy.is_some() { 0x04 } else { 0 });
+        if let Some(wb) = whammy {
+            // a dip when it comes back, a dive when it stays down
+            let back = wb.points.last().is_some_and(|p| p.semitones.abs() < 0.01);
+            write_bend(w, if back { 6 } else { 7 }, wb);
+        }
+        if let Some(st) = stroke {
+            // its speed in the byte of its direction (up first in GP5)
+            let speed = 8 - st.value.clamp(4, 128).ilog2() as i8;
+            let (up, down) = if st.up { (speed, 0) } else { (0, speed) };
+            w.i8(up);
+            w.i8(down);
+        }
     }
     if let Some(bpm) = tempo {
         // mix table: only the tempo changes (instrument, RSE instrument, volume ... tremolo unset)
@@ -1119,14 +1155,7 @@ fn write_note(w: &mut W, n: &Note) {
     w.u8(f1);
     w.u8(f2);
     if let Some(b) = &n.bend {
-        w.i8(1); // a bend
-        w.i32((b.peak() * BEND_SEMITONE).round() as i32);
-        w.i32(b.points.len() as i32);
-        for p in &b.points {
-            w.i32((p.at * BEND_POSITION).round() as i32);
-            w.i32((p.semitones * BEND_SEMITONE).round() as i32);
-            w.u8(0);
-        }
+        write_bend(w, 1, b); // a bend
     }
     if let Some(g) = n.grace {
         w.u8(if g.dead { 0 } else { g.fret });
@@ -1254,13 +1283,21 @@ mod tests {
             program: 29,
             bars: vec![
                 g(vec![
-                    Beat { dur: q, notes: vec![n.clone(), pm], text: Some("Em".into()), stroke: None },
-                    Beat { dur: q, notes: vec![tie], text: None, stroke: None },
+                    Beat { dur: q, notes: vec![n.clone(), pm], text: Some("Em".into()), stroke: None, whammy: None },
+                    Beat {
+                        dur: q,
+                        notes: vec![tie],
+                        text: None,
+                        stroke: None,
+                        whammy: Some(Bend {
+                            points: vec![BendPoint { at: 0.0, semitones: 0.0 }, BendPoint { at: 1.0, semitones: -2.5 }],
+                        }),
+                    },
                     Beat::rest(Duration::dotted(4)),
-                    Beat { dur: Duration::plain(8), notes: vec![sl, dead], text: None, stroke: None },
+                    Beat { dur: Duration::plain(8), notes: vec![sl, dead], text: None, stroke: None, whammy: None },
                 ]),
                 g(vec![
-                    Beat { dur: Duration::triplet(8), notes: vec![h.clone()], text: None, stroke: None },
+                    Beat { dur: Duration::triplet(8), notes: vec![h.clone()], text: None, stroke: None, whammy: None },
                     Beat {
                         dur: Duration::triplet(8),
                         notes: vec![Note {
@@ -1269,6 +1306,13 @@ mod tests {
                         }],
                         text: None,
                         stroke: Some(Stroke { up: true, value: 32 }),
+                        whammy: Some(Bend {
+                            points: vec![
+                                BendPoint { at: 0.0, semitones: 0.0 },
+                                BendPoint { at: 0.5, semitones: -1.0 },
+                                BendPoint { at: 1.0, semitones: 0.0 },
+                            ],
+                        }),
                     },
                     Beat {
                         dur: Duration::triplet(8),
@@ -1279,6 +1323,7 @@ mod tests {
                         }],
                         text: None,
                         stroke: Some(Stroke::down()),
+                        whammy: None,
                     },
                     Beat::rest(Duration::dotted(2)),
                 ]),
@@ -1300,6 +1345,7 @@ mod tests {
                     notes: vec![Note { velocity: Some(127), ..Note::new(4, 0) }],
                     text: None,
                     stroke: None,
+                    whammy: None,
                 }]),
                 g(vec![Beat::rest(Duration::plain(1))]),
                 g(vec![Beat::rest(Duration::dotted(2))]),
@@ -1343,6 +1389,7 @@ mod tests {
             notes: keys.iter().map(|&k| Note::new(7, k)).collect(),
             text: None,
             stroke: None,
+            whammy: None,
         };
         let groove = Bar { beats: vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])] };
         s.drums.push(Track {

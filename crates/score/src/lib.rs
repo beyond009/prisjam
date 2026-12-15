@@ -183,6 +183,10 @@ pub struct Beat {
     /// Strummed: the notes struck one after another across the strings, not all at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<Stroke>,
+    /// The whammy bar over the beat: every note of it bent together, in semitones (down below
+    /// zero) over the beat's length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whammy: Option<Bend>,
 }
 
 /// A strum across the strings of a beat.
@@ -206,7 +210,7 @@ impl Stroke {
 
 impl Beat {
     pub fn rest(dur: Duration) -> Beat {
-        Beat { dur, notes: Vec::new(), text: None, stroke: None }
+        Beat { dur, notes: Vec::new(), text: None, stroke: None, whammy: None }
     }
     pub fn is_rest(&self) -> bool {
         self.notes.is_empty()

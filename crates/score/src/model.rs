@@ -427,11 +427,17 @@ mod tests {
     fn one(n: Note, instrument: Instrument, strings: Vec<u8>, beats: usize) -> Score {
         let mut bar = MasterBar::new(4, 4);
         bar.times = vec![0.0, 0.5, 1.0, 1.5, 2.0];
-        let mut b = vec![Beat { dur: Duration::plain(1), notes: vec![n], text: None, stroke: None }];
+        let mut b = vec![Beat { dur: Duration::plain(1), notes: vec![n], text: None, stroke: None, whammy: None }];
         if beats == 2 {
             b = vec![
-                Beat { dur: Duration::plain(2), notes: vec![b[0].notes[0].clone()], text: None, stroke: None },
-                Beat { dur: Duration::plain(2), notes: vec![], text: None, stroke: None },
+                Beat {
+                    dur: Duration::plain(2),
+                    notes: vec![b[0].notes[0].clone()],
+                    text: None,
+                    stroke: None,
+                    whammy: None,
+                },
+                Beat { dur: Duration::plain(2), notes: vec![], text: None, stroke: None, whammy: None },
             ];
         }
         Score {
@@ -514,8 +520,9 @@ mod tests {
                 notes: vec![s.tracks[0].bars[0].beats[0].notes[0].clone()],
                 text: None,
                 stroke: None,
+                whammy: None,
             },
-            Beat { dur: Duration::plain(2), notes: vec![Note::new(3, 7)], text: None, stroke: None },
+            Beat { dur: Duration::plain(2), notes: vec![Note::new(3, 7)], text: None, stroke: None, whammy: None },
         ];
         let x = mono(&s, &Model::preset("electric-clean").unwrap());
         let rms = |a: f64, b: f64| {

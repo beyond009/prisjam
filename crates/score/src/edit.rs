@@ -181,6 +181,11 @@ pub enum Edit {
         at: Cursor,
         stroke: Option<Stroke>,
     },
+    /// The whammy bar over a beat (`None`: none): every note of it bent together, in semitones.
+    SetWhammy {
+        at: Cursor,
+        whammy: Option<Bend>,
+    },
     /// Makes a beat `n` notes in its time (3: a triplet, 5, 6 ...): the first keeps the beat's
     /// notes, the others are rests to fill in. Setting a beat's duration plainly undoes it.
     Tuplet {
@@ -364,6 +369,7 @@ impl Edit {
             | Edit::SetBend { at, .. }
             | Edit::SetGrace { at, .. }
             | Edit::SetStroke { at, .. }
+            | Edit::SetWhammy { at, .. }
             | Edit::Tuplet { at, .. }
             | Edit::Untuplet { at } => Some(*at),
             Edit::SetTuning { .. }
@@ -438,6 +444,7 @@ fn beats_of(ticks: u32, notes: &[Note], text: Option<String>) -> Vec<Beat> {
             },
             text: if i == 0 { text.clone() } else { None },
             stroke: None,
+            whammy: None,
         })
         .collect()
 }
@@ -447,6 +454,7 @@ fn beats_like(ticks: u32, b: &Beat) -> Vec<Beat> {
     let mut out = beats_of(ticks, &b.notes, b.text.clone());
     if let Some(first) = out.first_mut() {
         first.stroke = b.stroke;
+        first.whammy = b.whammy.clone();
     }
     out
 }
@@ -802,6 +810,22 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             check(!beat.notes.is_empty() || stroke.is_none(), "There's nothing to strum on a rest.", &[])?;
             beat.stroke = *stroke;
         }
+        Edit::SetWhammy { at, whammy } => {
+            if let Some(w) = whammy {
+                check(
+                    (2..=16).contains(&w.points.len())
+                        && w.points.windows(2).all(|p| p[0].at <= p[1].at)
+                        && w.points
+                            .iter()
+                            .all(|p| (0.0..=1.0).contains(&p.at) && (-24.0..=12.0).contains(&p.semitones)),
+                    "A whammy bar goes from 2 octaves down to an octave up over its beat.",
+                    &[],
+                )?;
+            }
+            let beat = beat_mut(score, at)?;
+            check(!beat.notes.is_empty() || whammy.is_none(), "There's no note here for the whammy bar.", &[])?;
+            beat.whammy = whammy.clone().filter(|w| w.points.iter().any(|p| p.semitones.abs() > 0.01));
+        }
         Edit::Tuplet { at, n } => {
             let beat = beat_mut(score, at)?.clone();
             let d = beat.dur;
@@ -846,13 +870,15 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                 beats[start..=end].iter().find(|b| !b.notes.is_empty()).map(|b| b.notes.clone()).unwrap_or_default();
             let text = beats[start..=end].iter().find_map(|b| b.text.clone());
             let stroke = beats[start..=end].iter().find(|b| !b.notes.is_empty()).and_then(|b| b.stroke);
+            let whammy = beats[start..=end].iter().find(|b| !b.notes.is_empty()).and_then(|b| b.whammy.clone());
             let plain = Duration::plain((d.value as u32 / m as u32).max(1) as u8);
             let mut merged = if plain.ticks() == ticks {
-                vec![Beat { dur: plain, notes, text, stroke: None }]
+                vec![Beat { dur: plain, notes, text, stroke: None, whammy: None }]
             } else {
                 beats_of(ticks, &notes, text)
             };
             merged[0].stroke = stroke;
+            merged[0].whammy = whammy;
             beats.splice(start..=end, merged);
             at = Some(Cursor { beat: start, ..*c });
         }
@@ -1033,12 +1059,14 @@ fn set_duration(bar: &mut Bar, i: usize, dur: Duration, bar_ticks: u32) {
     }
     let text = bar.beats[i].text.take();
     let stroke = bar.beats[i].stroke;
+    let whammy = bar.beats[i].whammy.take();
     let mut replaced = if written.len() == 1 {
-        vec![Beat { dur: written[0], notes, text, stroke: None }]
+        vec![Beat { dur: written[0], notes, text, stroke: None, whammy: None }]
     } else {
         beats_of(new, &notes, text)
     };
     replaced[0].stroke = stroke;
+    replaced[0].whammy = whammy;
     bar.beats.splice(i..i + 1, replaced);
 }
 
@@ -1126,7 +1154,7 @@ mod tests {
         Cursor { track: 0, bar: 0, beat, string }
     }
     fn q(fret: u8) -> Beat {
-        Beat { dur: Duration::plain(4), notes: vec![Note::new(1, fret)], text: None, stroke: None }
+        Beat { dur: Duration::plain(4), notes: vec![Note::new(1, fret)], text: None, stroke: None, whammy: None }
     }
     type Shape = Vec<(u32, Vec<(u8, u8, bool)>)>;
     fn shape(s: &Score) -> Shape {
@@ -1172,7 +1200,13 @@ mod tests {
     #[test]
     fn put_between_beats() {
         let mut s = score(vec![
-            Beat { dur: Duration::plain(2), notes: vec![Note::new(2, 3)], text: Some("C".into()), stroke: None },
+            Beat {
+                dur: Duration::plain(2),
+                notes: vec![Note::new(2, 3)],
+                text: Some("C".into()),
+                stroke: None,
+                whammy: None,
+            },
             Beat::rest(Duration::plain(2)),
         ]);
         let c = apply(&mut s, &Edit::Put { at: at(0, 1), tick: 480, fret: 5 }).unwrap().unwrap();
@@ -1274,9 +1308,15 @@ mod tests {
     #[test]
     fn transposing_moves_strings_where_it_must() {
         let mut s = score(vec![
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(1, 3), Note::new(2, 3)], text: None, stroke: None },
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 21)], text: None, stroke: None },
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(6, 0)], text: None, stroke: None },
+            Beat {
+                dur: Duration::plain(4),
+                notes: vec![Note::new(1, 3), Note::new(2, 3)],
+                text: None,
+                stroke: None,
+                whammy: None,
+            },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 21)], text: None, stroke: None, whammy: None },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(6, 0)], text: None, stroke: None, whammy: None },
             q(0),
         ]);
         apply(&mut s, &Edit::Transpose { range: range((0, 0), (0, 1)), semitones: 2 }).unwrap();
@@ -1294,7 +1334,7 @@ mod tests {
     #[test]
     fn grace_notes_move_with_their_notes() {
         let mut s = score(vec![
-            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 5)], text: None, stroke: None },
+            Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 5)], text: None, stroke: None, whammy: None },
             q(0),
             q(0),
             q(0),
@@ -1348,7 +1388,13 @@ mod tests {
         // a whole note pasted on the second beat of the last bar: held over the bar line, tied,
         // into a bar added for it
         let long = Clip {
-            beats: vec![Beat { dur: Duration::plain(1), notes: vec![Note::new(3, 7)], text: None, stroke: None }],
+            beats: vec![Beat {
+                dur: Duration::plain(1),
+                notes: vec![Note::new(3, 7)],
+                text: None,
+                stroke: None,
+                whammy: None,
+            }],
         };
         apply(&mut s, &Edit::Paste { at: Cursor { track: 0, bar: 1, beat: 1, string: 1 }, clip: long }).unwrap();
         assert_eq!(frets(&s, 1)[1], (2880, vec![(3, 7, false)]));
@@ -1364,8 +1410,12 @@ mod tests {
 
     #[test]
     fn bends_and_tuplets() {
-        let mut s =
-            score(vec![q(5), q(7), q(0), Beat { dur: Duration::dotted(4), notes: vec![], text: None, stroke: None }]);
+        let mut s = score(vec![
+            q(5),
+            q(7),
+            q(0),
+            Beat { dur: Duration::dotted(4), notes: vec![], text: None, stroke: None, whammy: None },
+        ]);
         s.tracks[0].bars[0].beats.truncate(3);
         s.tracks[0].bars[0].beats.push(q(0));
         let p = |at: f32, semitones: f32| BendPoint { at, semitones };
