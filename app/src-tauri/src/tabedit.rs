@@ -17,6 +17,8 @@ struct Current {
     score: Score,
     edited: bool,
     history: History,
+    /// The tab as its file has it, read the first time a change is kept.
+    original: Option<Score>,
 }
 
 #[derive(Default)]
@@ -66,6 +68,24 @@ pub fn load_edited(lib: &TabLib, id: &str) -> Result<Option<Score>> {
     Ok(Some(saved.score))
 }
 
+/// Keeps the tab as it is now: beside its file while it differs from it, and not at all once it is
+/// the same again (undone back to it, say), so it shows as changed only while it is.
+fn keep(lib: &TabLib, c: &mut Current) -> Result<()> {
+    if c.original.is_none() {
+        c.original = Some(lib.original(&c.id)?);
+    }
+    c.edited = c.original.as_ref() != Some(&c.score);
+    if c.edited {
+        save(lib, &c.id, &c.score)
+    } else {
+        let p = edited_path(lib, &c.id)?;
+        if p.exists() {
+            std::fs::remove_file(&p)?;
+        }
+        Ok(())
+    }
+}
+
 fn save(lib: &TabLib, id: &str, score: &Score) -> Result<()> {
     let p = edited_path(lib, id)?;
     let tmp = p.with_extension("json.part");
@@ -79,7 +99,7 @@ fn ensure<'a>(lib: &TabLib, cur: &'a mut Option<Current>, id: &str) -> Result<&'
     if cur.as_ref().is_none_or(|c| c.id != id) {
         let edited = edited_path(lib, id)?.is_file();
         let score = lib.score(id)?;
-        *cur = Some(Current { id: id.to_string(), score, edited, history: History::default() });
+        *cur = Some(Current { id: id.to_string(), score, edited, history: History::default(), original: None });
     }
     Ok(cur.as_mut().unwrap())
 }
@@ -103,8 +123,7 @@ pub fn tabedit_edit(
         let mut cur = edits.0.lock().unwrap();
         let c = ensure(&lib, &mut cur, &id)?;
         let cursor = c.history.apply(&mut c.score, &edit)?;
-        c.edited = true;
-        save(&lib, &id, &c.score)?;
+        keep(&lib, c)?;
         Ok(view(c, cursor))
     };
     run().map_err(err)
@@ -116,8 +135,7 @@ pub fn tabedit_undo(lib: State<'_, TabLib>, edits: State<'_, TabEditState>, id: 
         let mut cur = edits.0.lock().unwrap();
         let c = ensure(&lib, &mut cur, &id)?;
         c.history.undo(&mut c.score)?;
-        c.edited = true;
-        save(&lib, &id, &c.score)?;
+        keep(&lib, c)?;
         Ok(view(c, None))
     };
     run().map_err(err)
@@ -129,8 +147,7 @@ pub fn tabedit_redo(lib: State<'_, TabLib>, edits: State<'_, TabEditState>, id: 
         let mut cur = edits.0.lock().unwrap();
         let c = ensure(&lib, &mut cur, &id)?;
         c.history.redo(&mut c.score)?;
-        c.edited = true;
-        save(&lib, &id, &c.score)?;
+        keep(&lib, c)?;
         Ok(view(c, None))
     };
     run().map_err(err)
@@ -147,6 +164,7 @@ pub fn tabedit_revert(lib: State<'_, TabLib>, edits: State<'_, TabEditState>, id
             std::fs::remove_file(&p)?;
         }
         let original = lib.original(&id)?;
+        c.original = Some(original.clone());
         let before = std::mem::replace(&mut c.score, original);
         c.history.push(before);
         c.edited = false;
@@ -246,6 +264,17 @@ mod tests {
         // read back in place of the file, and listed as changed
         assert_eq!(fret(&lib.score(&t.id).unwrap()), Some(7));
         assert_eq!(fret(&lib.original(&t.id).unwrap()), None);
+        assert!(lib.list()[0].edited);
+
+        // undone back to the file: no longer changed, nothing kept beside it
+        c.history.undo(&mut c.score).unwrap();
+        keep(&lib, c).unwrap();
+        assert!(!c.edited);
+        assert!(!edited_path_exists(&dir));
+        assert!(!lib.list()[0].edited);
+        c.history.redo(&mut c.score).unwrap();
+        keep(&lib, c).unwrap();
+        assert!(c.edited);
         assert!(lib.list()[0].edited);
 
         // removing the tab takes its changes too

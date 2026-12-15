@@ -17,7 +17,7 @@ type Options = {
   id: string | null;
   /** The score changed (an edit, undo, going back): the track it changed, when it says, and
    * whether its length may have changed (bars, time signatures, tempo: everything plays again). */
-  onScore: (score: Score, track: number | null, relayout: boolean, focus?: number) => void;
+  onScore: (score: Score, track: number | null, relayout: boolean, focus?: number, edited?: boolean) => void;
   onError: (msg: string) => void;
 };
 
@@ -62,7 +62,7 @@ export function useTabEdit({ id, onScore, onError }: Options) {
   const take = useCallback((v: ScoreView, track: number | null, relayout = false, focus?: number) => {
     setView(v);
     setOfferTune(null);
-    live.current.onScore(v.score, track, relayout, focus);
+    live.current.onScore(v.score, track, relayout, focus, v.edited);
     // the place stays on the score as it is now
     const last = v.score.bars.length - 1;
     const keep = (s: Sel | null) => (s ? { ...s, bar: Math.min(s.bar, last), ...(v.cursor && !relayout ? { string: v.cursor.string } : {}) } : s);

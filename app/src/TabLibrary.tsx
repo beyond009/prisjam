@@ -333,10 +333,10 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
   };
   const ed = useTabEdit({
     id: viewing?.tab.id ?? null,
-    onScore: (score, track, relayout, focus) => {
+    onScore: (score, track, relayout, focus, edited = true) => {
       const parts = score.tracks.length + (score.drums?.length ?? 0);
       setViewing((v) => (v ? { ...v, score, track: focus ?? Math.min(v.track, parts - 1) } : v));
-      setMine((m) => m.map((x) => (x.id === viewing?.tab.id ? { ...x, edited: true } : x)));
+      setMine((m) => m.map((x) => (x.id === viewing?.tab.id ? { ...x, edited } : x)));
       const r = redraw.current;
       if (relayout) {
         // the length may have changed: the whole tab plays again, from about where it was
