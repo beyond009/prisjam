@@ -265,6 +265,12 @@ pub struct Note {
     /// unmarked notes are forte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub velocity: Option<u8>,
+    /// A quick note on the same string leading into this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace: Option<Grace>,
+    /// Picked over and over for the note's length: the note value of each stroke (8, 16 or 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tremolo: Option<u8>,
 }
 
 impl Note {
@@ -355,6 +361,47 @@ pub enum Harmonic {
     Tapped,
     Pinch,
     Semi,
+}
+
+/// A grace note: a quick note on the string just before the beat (or on it, taking the start of
+/// the note it leads into).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grace {
+    pub fret: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dead: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_beat: bool,
+    /// Its note value: 16, 32 or 64.
+    pub value: u8,
+    /// How it goes into the main note.
+    #[serde(default, skip_serializing_if = "GraceInto::is_none")]
+    pub into: GraceInto,
+}
+
+impl Grace {
+    pub fn new(fret: u8) -> Grace {
+        Grace { fret, dead: false, on_beat: false, value: 32, into: GraceInto::None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GraceInto {
+    /// Struck again.
+    #[default]
+    None,
+    Slide,
+    Bend,
+    /// Hammered on or pulled off.
+    Hammer,
+}
+
+impl GraceInto {
+    fn is_none(&self) -> bool {
+        *self == GraceInto::None
+    }
 }
 
 /// One pass through a bar while the score plays: which bar, and where its beats fall.

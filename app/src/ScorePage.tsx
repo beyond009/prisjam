@@ -22,6 +22,7 @@ const LINE = 9; // between the lines of the drum staff
 const HALF = LINE / 2; // a step on the drum staff
 const DRUM_BELOW = 22; // under the drum staff: the pedal hi-hat and room
 const DRUM_STEMS = 30; // over the drum staff: stems and beams
+const GRACE = 11; // room before a note for its grace note
 
 /** A drum note on the staff: steps down from the top line (F) and its notehead, by General MIDI
  * key. Positions as in common drum notation (and alphaTab's). */
@@ -70,7 +71,14 @@ function layout(score: Score, tr: ScoreTrack, width: number): Layout {
       tick += tk;
     });
     if (!beats.length) beats.push({ i: -1, tick: 0, ticks: barTicks(mb), x: 0, w: slot(barTicks(mb)), b: { dur: { value: 1 }, notes: [] } as Beat });
-    const lead = (timeSig ? TIMESIG : 0) + (mb.repeatOpen ? REPEAT : 0);
+    // room for grace notes: from the beat before, or before the first beat
+    let graceLead = 0;
+    beats.forEach((b, i) => {
+      if (!b.b.notes?.some((n) => n.grace)) return;
+      if (i > 0) beats[i - 1].w += GRACE;
+      else graceLead = GRACE;
+    });
+    const lead = (timeSig ? TIMESIG : 0) + (mb.repeatOpen ? REPEAT : 0) + graceLead;
     const content = beats.reduce((s, b) => s + b.w, 0);
     const fixed = lead + PAD_L + PAD_R + (mb.repeatClose ? REPEAT : 0);
     return { m, timeSig, beats, lead, content, fixed };
@@ -613,6 +621,25 @@ const TabSystem = function TabSystem({ s, score, tr, staff, width, first }: SysP
             {txt}
           </text>,
         );
+        if (note.grace) {
+          // the grace note: small, just before, tied in by its slur or slide
+          const g = note.grace;
+          const gt = g.dead ? "x" : String(g.fret);
+          const gx = x - w / 2 - 2 - 2.6 * gt.length;
+          const gk = `${bar.m}.${b.i}.${note.string}`;
+          out.push(
+            <rect key={`gb${gk}`} className="sp-notebg" x={gx - 2.6 * gt.length - 1} y={y - 5} width={5.2 * gt.length + 2} height={10} />,
+            <text key={`g${gk}`} className="sp-grace" x={gx} y={y} dominantBaseline="central" textAnchor="middle">
+              {gt}
+            </text>,
+          );
+          if (g.into === "hammer" || g.into === "bend")
+            out.push(<path key={`gs${gk}`} className="sp-slur" d={`M${gx} ${y - 6} Q${(gx + x) / 2} ${y - 11} ${x - 1} ${y - 7}`} />);
+          else if (g.into === "slide") {
+            const up = note.fret >= g.fret;
+            out.push(<line key={`gs${gk}`} className="sp-slide" x1={gx + 3} x2={x - w / 2} y1={y + (up ? 2 : -2)} y2={y + (up ? -2 : 2)} />);
+          }
+        }
         const list = byString.get(note.string) ?? [];
         list.push({ x, bar: bar.m, beat: b.i, n: note });
         byString.set(note.string, list);
@@ -648,6 +675,15 @@ const TabSystem = function TabSystem({ s, score, tr, staff, width, first }: SysP
         );
       }
       if (b.b.notes?.some((x) => x.staccato)) out.push(<circle key={`st${bar.m}.${b.i}`} className="sp-dot" cx={x} cy={bottom + 3.5} r={1.3} />);
+      // tremolo picking: slashes across the stem, one for eighths, two for 16ths, three for 32nds
+      const trem = b.b.notes?.find((x) => x.tremolo)?.tremolo;
+      if (trem) {
+        const k = trem >= 32 ? 3 : trem >= 16 ? 2 : 1;
+        for (let j = 0; j < k; j++) {
+          const ty = bottom + 13 + j * 4;
+          out.push(<line key={`tr${bar.m}.${b.i}.${j}`} className="sp-tremolo" x1={x - 3.5} x2={x + 3.5} y1={ty + 1.5} y2={ty - 1.5} />);
+        }
+      }
     });
     out.push(...runs(`pm${bar.m}`, pm, "P.M.", pmY));
     out.push(...runs(`lr${bar.m}`, ring, "let ring", ringY));

@@ -3,13 +3,14 @@
 //! compressed ("BCFZ"), with `score.gpif` among its files. The XML keeps every kind of thing in its
 //! own list (master bars, bars, voices, beats, notes, rhythms) and links them by id; this follows
 //! the links into the same `Score` the GP3-5 reader makes: voice 1 only, drums apart, grace
-//! notes dropped.
+//! beats folded into the notes they lead into.
 //!
 //! The container formats were worked out by others (TuxGuitar, alphaTab); this is our own reading.
 
 use crate::gp::Skipped;
 use crate::{
-    dynamic_velocity, Bar, Beat, Bend, BendPoint, Duration, Harmonic, Instrument, MasterBar, Note, Score, Slide, Track,
+    dynamic_velocity, Bar, Beat, Bend, BendPoint, Duration, Grace, GraceInto, Harmonic, Instrument, MasterBar, Note,
+    Score, Slide, Track,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
@@ -294,17 +295,32 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
                         skipped.second_voice_beats += beat_ids.len();
                         continue;
                     }
+                    // grace beats, waiting for the beat they lead into
+                    let mut graces: Vec<(Note, Grace)> = Vec::new();
                     for bid in beat_ids {
                         let Some(&bx) = beats_xml.get(&bid) else { continue };
-                        if child(bx, "GraceNotes").is_some() {
-                            skipped.grace_notes += 1;
+                        if let Some(when) = text(bx, "GraceNotes") {
+                            let b = beat(bx, &rhythms, &notes_xml, &track);
+                            if kit.is_some() || b.notes.is_empty() {
+                                skipped.grace_notes += b.notes.len().max(1);
+                                continue;
+                            }
+                            graces.extend(b.notes.iter().map(|n| (n.clone(), grace_of(n, b.dur, when))));
                             continue;
                         }
-                        bar.beats.push(match &kit {
+                        let mut b = match &kit {
                             Some(kit) => drum_beat(bx, &rhythms, &notes_xml, kit),
                             None => beat(bx, &rhythms, &notes_xml, &track),
-                        });
+                        };
+                        for (gn, g) in graces.drain(..) {
+                            match b.notes.iter_mut().find(|n| n.string == gn.string && n.grace.is_none()) {
+                                Some(n) => n.grace = Some(g),
+                                None => skipped.grace_notes += 1,
+                            }
+                        }
+                        bar.beats.push(b);
                     }
+                    skipped.grace_notes += graces.len();
                 }
             }
             if bar.beats.is_empty() {
@@ -547,8 +563,37 @@ fn beat(bx: Node, rhythms: &HashMap<i64, Duration>, notes: &HashMap<i64, Node>, 
             }
         }
     }
+    // each stroke's length: Guitar Pro writes 1/2 for eighths, 1/4 for sixteenths, 1/8 for 32nds
+    let tremolo = match text(bx, "Tremolo") {
+        Some("1/2") => Some(8),
+        Some("1/4") => Some(16),
+        Some("1/8") => Some(32),
+        _ => None,
+    };
+    for n in &mut b.notes {
+        n.tremolo = tremolo;
+    }
     b.notes.sort_by_key(|n| n.string);
     b
+}
+
+/// A note of a grace beat, as the grace of the note it leads into.
+fn grace_of(n: &Note, dur: Duration, when: &str) -> Grace {
+    Grace {
+        fret: n.fret,
+        dead: n.dead,
+        on_beat: when == "OnBeat",
+        value: dur.value.clamp(16, 64),
+        into: if n.hammer {
+            GraceInto::Hammer
+        } else if n.slide.is_some() {
+            GraceInto::Slide
+        } else if n.bend.is_some() {
+            GraceInto::Bend
+        } else {
+            GraceInto::None
+        },
+    }
 }
 
 fn note(nx: Node, n_strings: i64) -> Option<Note> {
@@ -657,16 +702,17 @@ mod tests {
   <Bar id="1"><Voices>1 2 -1 -1</Voices></Bar>
  </Bars>
  <Voices>
-  <Voice id="0"><Beats>0 1 2</Beats></Voice>
+  <Voice id="0"><Beats>0 1 5 2</Beats></Voice>
   <Voice id="1"><Beats>3</Beats></Voice>
   <Voice id="2"><Beats>4</Beats></Voice>
  </Voices>
  <Beats>
   <Beat id="0"><Rhythm ref="0"/><Notes>0 1</Notes><FreeText>riff</FreeText></Beat>
   <Beat id="1"><Rhythm ref="1"/><Notes>2</Notes></Beat>
-  <Beat id="2"><Rhythm ref="2"/><Notes>3</Notes></Beat>
+  <Beat id="2"><Rhythm ref="2"/><Notes>3</Notes><Tremolo>1/4</Tremolo></Beat>
   <Beat id="3"><Rhythm ref="3"/></Beat>
   <Beat id="4"><Rhythm ref="3"/></Beat>
+  <Beat id="5"><GraceNotes>BeforeBeat</GraceNotes><Rhythm ref="4"/><Notes>4</Notes></Beat>
  </Beats>
  <Notes>
   <Note id="0"><Properties><Property name="String"><String>0</String></Property><Property name="Fret"><Fret>3</Fret></Property>
@@ -677,12 +723,15 @@ mod tests {
   <Note id="2"><Tie origin="false" destination="true"/><Properties><Property name="String"><String>0</String></Property><Property name="Fret"><Fret>0</Fret></Property></Properties></Note>
   <Note id="3"><Vibrato>Slight</Vibrato><Properties><Property name="String"><String>1</String></Property><Property name="Fret"><Fret>5</Fret></Property>
    <Property name="Slide"><Flags>2</Flags></Property><Property name="HarmonicType"><HType>Natural</HType></Property></Properties></Note>
+  <Note id="4"><Properties><Property name="String"><String>1</String></Property><Property name="Fret"><Fret>3</Fret></Property>
+   <Property name="HopoOrigin"><Enable/></Property></Properties></Note>
  </Notes>
  <Rhythms>
   <Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm>
   <Rhythm id="1"><NoteValue>Half</NoteValue></Rhythm>
   <Rhythm id="2"><NoteValue>Eighth</NoteValue><AugmentationDot count="1"/></Rhythm>
   <Rhythm id="3"><NoteValue>Half</NoteValue><AugmentationDot count="1"/></Rhythm>
+  <Rhythm id="4"><NoteValue>16th</NoteValue></Rhythm>
  </Rhythms>
 </GPIF>"#;
 
@@ -717,6 +766,9 @@ mod tests {
             (n.string, n.fret, n.slide, n.harmonic, n.vibrato),
             (5, 5, Some(Slide::Legato), Some(Harmonic::Natural), true)
         );
+        // the grace beat before it is folded into it, taking no time of its own
+        assert_eq!(n.grace, Some(Grace { into: GraceInto::Hammer, value: 16, ..Grace::new(3) }));
+        assert_eq!((n.tremolo, skipped.grace_notes), (Some(16), 0));
         assert_eq!(t.bars[1].beats[0].dur, Duration::dotted(2));
     }
 

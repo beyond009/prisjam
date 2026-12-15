@@ -4,7 +4,7 @@
 //!
 //! Drum tracks are kept apart (`Score::drums`), their frets being percussion keys.
 //! What the model has no place for is read past and left out: the second voice,
-//! grace notes, trills, tremolo picking, strokes, mix-table changes other than tempo, chord
+//! trills, strokes, mix-table changes other than tempo, chord
 //! diagrams (their names are kept as beat text) and page layout.
 
 use crate::*;
@@ -303,7 +303,7 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
                 let n_beats = r.count(1024, "beat").with_context(|| format!("bar {}, track {}", m + 1, ti + 1))?;
                 let mut out = Bar::default();
                 for _ in 0..n_beats {
-                    let beat = read_beat(&mut r, &head.track, bar, &mut skipped)
+                    let beat = read_beat(&mut r, &head.track, bar)
                         .with_context(|| format!("bar {}, track {}", m + 1, ti + 1))?;
                     if voice == 0 {
                         out.beats.extend(beat);
@@ -368,7 +368,7 @@ fn tuplet(n: i32) -> Option<[u8; 2]> {
 }
 
 /// One beat; `None` for an "empty" beat, which takes no time.
-fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar, skipped: &mut Skipped) -> Result<Option<Beat>> {
+fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar) -> Result<Option<Beat>> {
     let v = r.v;
     let flags = r.u8()?;
     let mut empty = false;
@@ -446,7 +446,7 @@ fn read_beat(r: &mut R, track: &Track, bar: &mut MasterBar, skipped: &mut Skippe
     let mut notes = Vec::new();
     for s in 1..=track.strings.len() as u8 {
         if strings & (1 << (7 - s)) != 0 {
-            let mut n = read_note(r, s, skipped)?;
+            let mut n = read_note(r, s)?;
             n.vibrato |= vibrato;
             if harmonic.is_some() && n.harmonic.is_none() {
                 n.harmonic = harmonic;
@@ -561,7 +561,7 @@ fn read_bend(r: &mut R) -> Result<Option<Bend>> {
     Ok((!points.is_empty()).then_some(Bend { points }))
 }
 
-fn read_note(r: &mut R, string: u8, skipped: &mut Skipped) -> Result<Note> {
+fn read_note(r: &mut R, string: u8) -> Result<Note> {
     let v = r.v;
     let flags = r.u8()?;
     let mut n = Note::new(string, 0);
@@ -601,8 +601,7 @@ fn read_note(r: &mut R, string: u8, skipped: &mut Skipped) -> Result<Note> {
                 n.bend = read_bend(r)?;
             }
             if f & 0x10 != 0 {
-                r.skip(4)?;
-                skipped.grace_notes += 1;
+                n.grace = Some(read_grace(r)?);
             }
             if f & 0x04 != 0 {
                 n.slide = Some(Slide::Shift);
@@ -619,11 +618,15 @@ fn read_note(r: &mut R, string: u8, skipped: &mut Skipped) -> Result<Note> {
                 n.bend = read_bend(r)?;
             }
             if f1 & 0x10 != 0 {
-                r.skip(if v >= Version::Gp500 { 5 } else { 4 })?;
-                skipped.grace_notes += 1;
+                n.grace = Some(read_grace(r)?);
             }
             if f2 & 0x04 != 0 {
-                r.i8()?; // tremolo picking
+                n.tremolo = match r.i8()? {
+                    1 => Some(8),
+                    2 => Some(16),
+                    3 => Some(32),
+                    _ => None,
+                };
             }
             if f2 & 0x08 != 0 {
                 let s = r.u8()?;
@@ -674,6 +677,28 @@ fn read_note(r: &mut R, string: u8, skipped: &mut Skipped) -> Result<Note> {
         }
     }
     Ok(n)
+}
+
+/// A grace note: fret, dynamic, transition and length, then (GP5) flags.
+fn read_grace(r: &mut R) -> Result<Grace> {
+    let fret = r.i8()?;
+    r.u8()?; // dynamic
+    let into = r.i8()?;
+    let length = r.u8()?;
+    let flags = if r.v >= Version::Gp500 { r.u8()? } else { 0 };
+    Ok(Grace {
+        fret: fret.clamp(0, 36) as u8,
+        dead: fret < 0 || flags & 0x01 != 0,
+        on_beat: flags & 0x02 != 0,
+        // 1 = a 64th, 2 = a 32nd, 3 = a 16th
+        value: 1u8 << (7 - length.clamp(1, 3)),
+        into: match into {
+            1 => GraceInto::Slide,
+            2 => GraceInto::Bend,
+            3 => GraceInto::Hammer,
+            _ => GraceInto::None,
+        },
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1074,6 +1099,25 @@ fn write_note(w: &mut W, n: &Note) {
             w.u8(0);
         }
     }
+    if let Some(g) = n.grace {
+        w.u8(if g.dead { 0 } else { g.fret });
+        w.u8(velocity_dynamic(n.velocity.unwrap_or(FORTE)) as u8);
+        w.u8(match g.into {
+            GraceInto::None => 0,
+            GraceInto::Slide => 1,
+            GraceInto::Bend => 2,
+            GraceInto::Hammer => 3,
+        });
+        w.u8(7 - g.value.max(1).ilog2() as u8);
+        w.u8(g.dead as u8 | (g.on_beat as u8) << 1);
+    }
+    if let Some(t) = n.tremolo {
+        w.i8(match t {
+            8 => 1,
+            32 => 3,
+            _ => 2,
+        });
+    }
     if let Some(s) = n.slide {
         w.u8(match s {
             Slide::Shift => 0x01,
@@ -1114,6 +1158,12 @@ fn note_effect_flags(n: &Note) -> (u8, u8) {
     }
     if n.let_ring {
         f1 |= 0x08;
+    }
+    if n.grace.is_some() {
+        f1 |= 0x10;
+    }
+    if n.tremolo.is_some() {
+        f2 |= 0x04;
     }
     if n.staccato {
         f2 |= 0x01;
@@ -1182,8 +1232,23 @@ mod tests {
                 ]),
                 g(vec![
                     Beat { dur: Duration::triplet(8), notes: vec![h.clone()], text: None },
-                    Beat { dur: Duration::triplet(8), notes: vec![Note::new(1, 3)], text: None },
-                    Beat { dur: Duration::triplet(8), notes: vec![Note::new(1, 5)], text: None },
+                    Beat {
+                        dur: Duration::triplet(8),
+                        notes: vec![Note {
+                            grace: Some(Grace { into: GraceInto::Hammer, value: 16, ..Grace::new(1) }),
+                            ..Note::new(1, 3)
+                        }],
+                        text: None,
+                    },
+                    Beat {
+                        dur: Duration::triplet(8),
+                        notes: vec![Note {
+                            tremolo: Some(32),
+                            grace: Some(Grace { dead: true, on_beat: true, ..Grace::new(0) }),
+                            ..Note::new(1, 5)
+                        }],
+                        text: None,
+                    },
                     Beat::rest(Duration::dotted(2)),
                 ]),
                 g(vec![Beat::rest(Duration::dotted(2))]),

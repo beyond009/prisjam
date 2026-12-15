@@ -20,7 +20,13 @@ export type ScoreNote = {
   slide?: Slide;
   bend?: { points: { at: number; semitones: number }[] };
   harmonic?: string;
+  /** A quick note on the same string leading into this one. */
+  grace?: Grace;
+  /** Tremolo picking: the note value of each stroke (8, 16 or 32). */
+  tremolo?: number;
 };
+export type GraceInto = "none" | "slide" | "bend" | "hammer";
+export type Grace = { fret: number; dead?: boolean; onBeat?: boolean; /** 16, 32 or 64 */ value: number; into?: GraceInto };
 export type Beat = { dur: Duration; notes?: ScoreNote[]; text?: string };
 export type MasterBar = {
   num: number;
@@ -74,7 +80,8 @@ export type Effect =
   | "hammer"
   | "slide"
   | "bend"
-  | "harmonic";
+  | "harmonic"
+  | "tremolo";
 export type Edit =
   | { op: "setFret"; at: Cursor; fret: number }
   | { op: "put"; at: Cursor; tick: number; fret: number }
@@ -87,6 +94,7 @@ export type Edit =
   | { op: "setText"; at: Cursor; text: string }
   | { op: "setTuning"; track: number; strings: number[]; capo: number }
   | { op: "setBend"; at: Cursor; bend: { points: { at: number; semitones: number }[] } | null }
+  | { op: "setGrace"; at: Cursor; grace: Grace | null }
   | { op: "tuplet"; at: Cursor; n: number }
   | { op: "untuplet"; at: Cursor }
   | { op: "setRepeat"; bar: number; open: boolean; close: number; alternate: number }

@@ -29,9 +29,13 @@ export type Sel = { track: number; bar: number; tick: number; string: number };
 
 const NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
 
+const GRACE_MARK: Record<string, string> = { hammer: "h", slide: "/", bend: "b" };
+
 /** How a note is written on its string: the fret, and marks for its technique. */
 function label(n: ScoreNote): string {
   let s = n.dead ? "x" : n.harmonic ? `<${n.fret}>` : n.ghost ? `(${n.fret})` : String(n.fret);
+  // a grace note before it, as tab is written by hand: 3h5, 3/5, 3b5, or 3·5 struck again
+  if (n.grace) s = (n.grace.dead ? "x" : String(n.grace.fret)) + (GRACE_MARK[n.grace.into ?? "none"] ?? "·") + s;
   if (n.bend) {
     const peak = Math.max(...n.bend.points.map((p) => p.semitones));
     s += peak === 1 ? "b½" : peak === 2 ? "b" : `b${peak / 2}`;
@@ -40,6 +44,7 @@ function label(n: ScoreNote): string {
   if (n.slide === "shift" || n.slide === "legato" || n.slide === "outUp") s += "/";
   if (n.slide === "outDown") s += "\\";
   if (n.vibrato) s += "~";
+  if (n.tremolo) s += "≡";
   return s;
 }
 

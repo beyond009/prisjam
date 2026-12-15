@@ -3,6 +3,7 @@
 // Never active inside the app.
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { ScoreNote } from "./score";
 
 const t3k = (toneId: number, title: string, creator: string, license: string) => ({ toneId, title, creator, creatorUrl: null, license, url: `https://www.tone3000.com/tones/${toneId}`, modelUrl: "", size: "standard", image: null });
 const mockTones: { id: string; kind: string; name: string; file: string | null; gear: string | null; includesCab: boolean | null; from: unknown; added: number; builtin?: boolean }[] = [
@@ -276,6 +277,8 @@ export function installDevMock() {
           const old = (beat.notes ?? []).find((n) => n.string === e.at.string);
           if (e.op === "setFret") notes.push({ string: e.at.string, fret: e.fret! });
           if (e.op === "toggle" && old) notes.push({ ...old, [e.effect!]: !(old as Record<string, unknown>)[e.effect!] });
+          else if (e.op === "setGrace" && old) notes.push({ ...old, grace: (a.edit as { grace?: ScoreNote["grace"] }).grace ?? undefined });
+          else if (e.op !== "setFret" && e.op !== "remove" && old) notes.push(old);
           beat.notes = notes.sort((x, y) => x.string - y.string);
         }
         return { score: sc, edited: true, canUndo: true, canRedo: false, cursor: e.at };

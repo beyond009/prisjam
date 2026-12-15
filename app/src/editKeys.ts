@@ -18,6 +18,7 @@ export const EFFECT_KEYS: Record<string, Effect> = {
   t: "tie",
   n: "harmonic",
   k: "staccato",
+  m: "tremolo",
 };
 
 /** The beat index at a tick of a bar of a track, or -1. */

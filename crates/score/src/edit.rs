@@ -68,6 +68,8 @@ pub enum Effect {
     /// Cycles none, half step, whole step, step and a half.
     Bend,
     Harmonic,
+    /// Tremolo picking, in sixteenths.
+    Tremolo,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +170,11 @@ pub enum Edit {
     SetBend {
         at: Cursor,
         bend: Option<Bend>,
+    },
+    /// The grace note leading into a note (`None`: none); its fret on the note's string.
+    SetGrace {
+        at: Cursor,
+        grace: Option<Grace>,
     },
     /// Makes a beat `n` notes in its time (3: a triplet, 5, 6 ...): the first keeps the beat's
     /// notes, the others are rests to fill in. Setting a beat's duration plainly undoes it.
@@ -348,9 +355,11 @@ impl Edit {
             | Edit::MoveString { at, .. }
             | Edit::Toggle { at, .. }
             | Edit::SetText { at, .. } => Some(*at),
-            Edit::Paste { at, .. } | Edit::SetBend { at, .. } | Edit::Tuplet { at, .. } | Edit::Untuplet { at } => {
-                Some(*at)
-            }
+            Edit::Paste { at, .. }
+            | Edit::SetBend { at, .. }
+            | Edit::SetGrace { at, .. }
+            | Edit::Tuplet { at, .. }
+            | Edit::Untuplet { at } => Some(*at),
             Edit::SetTuning { .. }
             | Edit::InsertBars { .. }
             | Edit::DeleteBars { .. }
@@ -363,6 +372,18 @@ impl Edit {
             | Edit::AddTrack { .. }
             | Edit::RemoveTrack { .. }
             | Edit::RenameTrack { .. } => None,
+        }
+    }
+}
+
+/// A note's grace moved along with it, `by` frets; dropped if that is off the neck.
+fn shift_grace(n: &mut Note, by: i32, frets: i32) {
+    if let Some(g) = &mut n.grace {
+        let f = g.fret as i32 + by;
+        if (0..=frets).contains(&f) {
+            g.fret = f as u8;
+        } else {
+            n.grace = None;
         }
     }
 }
@@ -502,6 +523,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                 .ok_or_else(|| said("There's no note on this string here.", &[]))?;
             let fret = note.fret as i32 + from_open - to_open;
             check((0..=frets).contains(&fret), "That note can't be played on that string.", &[])?;
+            shift_grace(note, fret - note.fret as i32, frets);
             note.string = to;
             note.fret = fret as u8;
             beat.notes.sort_by_key(|n| n.string);
@@ -541,6 +563,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                     n.bend = next.map(Bend::up);
                 }
                 Effect::Harmonic => n.harmonic = if n.harmonic.is_some() { None } else { Some(Harmonic::Natural) },
+                Effect::Tremolo => n.tremolo = if n.tremolo.is_some() { None } else { Some(16) },
             }
         }
         Edit::SetText { at, text } => {
@@ -645,6 +668,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                 let mut placed: Vec<Note> = Vec::new();
                 // the highest notes first, each on its own string if it can stay there
                 for (pitch, n) in pitches {
+                    let fret_was = n.fret as i32;
                     let free = |k: usize| !placed.iter().any(|p| p.string as usize == k + 1);
                     let fret_on = |k: usize| pitch - strings[k] as i32;
                     let on_own = n.string as usize - 1;
@@ -663,7 +687,9 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                             said("Moved up {n}, a note in bar {bar} would be past the top of the neck.", &args)
                         }
                     })?;
-                    placed.push(Note { string: k as u8 + 1, fret: fret_on(k) as u8, ..n });
+                    let mut n = Note { string: k as u8 + 1, fret: fret_on(k) as u8, ..n };
+                    shift_grace(&mut n, fret_on(k) - fret_was, frets);
+                    placed.push(n);
                 }
                 placed.sort_by_key(|n| n.string);
                 beat.notes = placed;
@@ -733,6 +759,20 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
                     points.iter().any(|p| p.semitones > 0.0).then_some(Bend { points })
                 }
             };
+        }
+        Edit::SetGrace { at, grace } => {
+            let frets = track_mut(score, at)?.frets;
+            if let Some(g) = grace {
+                check(g.fret <= frets, "That fret is past the top of the neck.", &[])?;
+                check([16, 32, 64].contains(&g.value), "A grace note is a 16th, 32nd or 64th.", &[])?;
+            }
+            let beat = beat_mut(score, at)?;
+            let n = beat
+                .notes
+                .iter_mut()
+                .find(|n| n.string == at.string)
+                .ok_or_else(|| said("There's no note on this string here.", &[]))?;
+            n.grace = *grace;
         }
         Edit::Tuplet { at, n } => {
             let beat = beat_mut(score, at)?.clone();
@@ -1214,6 +1254,26 @@ mod tests {
         let said = e.downcast_ref::<Said>().unwrap();
         assert_eq!(said.args["bar"], "1");
         assert!(e.to_string().starts_with("Moved down 1, a note in bar 1 would be lower than this tuning goes."));
+    }
+
+    #[test]
+    fn grace_notes_move_with_their_notes() {
+        let mut s =
+            score(vec![Beat { dur: Duration::plain(4), notes: vec![Note::new(2, 5)], text: None }, q(0), q(0), q(0)]);
+        let c = Cursor { track: 0, bar: 0, beat: 0, string: 2 };
+        apply(&mut s, &Edit::SetGrace { at: c, grace: Some(Grace::new(3)) }).unwrap();
+        assert!(apply(&mut s, &Edit::SetGrace { at: c, grace: Some(Grace { value: 8, ..Grace::new(3) }) }).is_err());
+        let note = |s: &Score| s.tracks[0].bars[0].beats[0].notes[0].clone();
+        // onto the G string: five frets up, the grace too
+        apply(&mut s, &Edit::MoveString { at: c, by: 1 }).unwrap();
+        assert_eq!((note(&s).fret, note(&s).grace.unwrap().fret), (9, 7));
+        apply(&mut s, &Edit::Transpose { range: range((0, 0), (0, 0)), semitones: -2 }).unwrap();
+        assert_eq!((note(&s).fret, note(&s).grace.unwrap().fret), (7, 5));
+        let c = Cursor { string: 3, ..c };
+        apply(&mut s, &Edit::Toggle { at: c, effect: Effect::Tremolo }).unwrap();
+        assert_eq!(note(&s).tremolo, Some(16));
+        apply(&mut s, &Edit::SetGrace { at: c, grace: None }).unwrap();
+        assert_eq!(note(&s).grace, None);
     }
 
     #[test]

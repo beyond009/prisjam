@@ -4,7 +4,7 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useRef, useState, type ReactNode } from "react";
 import { t } from "./i18n";
-import type { Beat, Cursor, Edit, ScoreNote, ScoreTrack } from "./score";
+import type { Beat, Cursor, Edit, Grace, GraceInto, ScoreNote, ScoreTrack } from "./score";
 import { Popover } from "./ui";
 
 /** A toolbar button with a panel under it. */
@@ -186,6 +186,96 @@ export function BendButton({ note, at, run }: { note: ScoreNote | undefined; at:
           </div>
           <BendCurve points={points} onChange={setDraft} onDone={(p) => send(p)} />
           <span className="tabedit-note">{t("Drag the points; ½ is a half step. Double-click to add or remove a point.")}</span>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- grace notes
+
+// English text, translated where shown
+const INTO: [GraceInto, string][] = [
+  ["none", "Struck again"],
+  ["hammer", "Hammer-on / pull-off"],
+  ["slide", "Slide"],
+  ["bend", "Bend"],
+];
+const GRACE_VALUES: [number, string][] = [
+  [16, "16th"],
+  [32, "32nd"],
+  [64, "64th"],
+];
+
+/** The grace note before a note: its fret, how it leads in, before or on the beat, how quick. */
+export function GraceButton({ note, frets, at, run }: { note: ScoreNote | undefined; frets: number; at: Cursor | null; run: (e: Edit) => void }) {
+  const g = note?.grace;
+  const set = (p: Partial<Grace>) => {
+    if (!at || !note) return;
+    const fret = Math.max(0, Math.min(frets, p.fret ?? g?.fret ?? note.fret - 2));
+    run({ op: "setGrace", at, grace: { value: 32, into: "none", ...g, ...p, fret } });
+  };
+  const near = note ? [-2, -1, 1, 2].map((d) => note.fret + d).filter((f) => f >= 0 && f <= frets) : [];
+  return (
+    <Panel anchor="grace-anchor" label={t("Grace")} title={t("Grace note: a quick note leading into this one")} disabled={!note} on={!!g}>
+      {() => (
+        <div className="tabedit-form">
+          <span className="tabedit-form-title">{t("Grace note")}</span>
+          <div className="tabedit-check">
+            <span>{t("Fret")}</span>
+            <div className="ts-common">
+              {near.map((f) => (
+                <button type="button" key={f} className={g?.fret === f && !g?.dead ? "on" : ""} onClick={() => set({ fret: f, dead: false })}>
+                  {f}
+                </button>
+              ))}
+              <button type="button" className={g?.dead ? "on" : ""} onClick={() => set({ dead: !g?.dead })} title={t("Dead note")}>
+                x
+              </button>
+              <input
+                className="grace-fret"
+                type="number"
+                min={0}
+                max={frets}
+                value={g?.fret ?? ""}
+                placeholder={note ? String(Math.max(0, note.fret - 2)) : ""}
+                aria-label={t("Grace note fret")}
+                onChange={(e) => e.target.value !== "" && set({ fret: Number(e.target.value) })}
+              />
+            </div>
+          </div>
+          <label className="tabedit-check">
+            <span>{t("Into the note")}</span>
+            <select value={g?.into ?? "none"} onChange={(e) => set({ into: e.target.value as GraceInto })}>
+              {INTO.map(([v, name]) => (
+                <option key={v} value={v}>
+                  {t(name)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="tabedit-check">
+            <span>{t("Length")}</span>
+            <div className="ts-common">
+              {GRACE_VALUES.map(([v, name]) => (
+                <button type="button" key={v} className={(g?.value ?? 32) === v && g ? "on" : ""} onClick={() => set({ value: v })}>
+                  {t(name)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="tabedit-check">
+            <input type="checkbox" checked={!!g?.onBeat} onChange={(e) => set({ onBeat: e.target.checked })} />
+            {t("On the beat (takes the start of the note)")}
+          </label>
+          {g && (
+            <div className="tabedit-form-row">
+              <button type="button" className="quiet" onClick={() => at && run({ op: "setGrace", at, grace: null })}>
+                {t("Remove")}
+              </button>
+            </div>
+          )}
+          {!g && <span className="tabedit-note">{t("Pick a fret to add one; it is played just before the beat.")}</span>}
         </div>
       )}
     </Panel>

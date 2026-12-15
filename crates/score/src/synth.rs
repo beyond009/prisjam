@@ -184,7 +184,65 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
                     Some(Slide::OutUp) => e.out = 5.0,
                     _ => {}
                 }
-                events.push(e);
+                // seconds per tick of this beat
+                let tick_secs = (t1 - t0) / beat.dur.ticks().max(1) as f64;
+                if let Some(g) = n.grace {
+                    let len = (tick_secs * (WHOLE / g.value.max(1) as u32) as f64).clamp(0.015, 0.4 * (t1 - t0));
+                    let at = if g.on_beat { t0 } else { (t0 - len).max(0.0) };
+                    // the note before on the string lets go for it
+                    if let Some(p) = events.last_mut().filter(|p| p.end > at) {
+                        p.end = at.max(p.start + 0.01);
+                    }
+                    let gp = track.pitch(n.string, g.fret) as f32;
+                    events.push(Event {
+                        start: at,
+                        end: at + len,
+                        pitch: gp,
+                        pluck: level,
+                        ring: if g.dead { 0.04 } else { ring },
+                        bright,
+                        noisy: g.dead,
+                        palm: n.palm_mute,
+                        from: None,
+                        glide: 0.06,
+                        bend: None,
+                        vibrato: false,
+                        out: 0.0,
+                    });
+                    e.start = at + len;
+                    (e.pluck, e.from) = match g.into {
+                        GraceInto::None => (level, None),
+                        GraceInto::Hammer => (0.0, None),
+                        GraceInto::Slide => (0.0, Some(gp)),
+                        GraceInto::Bend => (0.0, Some(gp)),
+                    };
+                    e.glide = if g.into == GraceInto::Bend { 0.1 } else { 0.04 };
+                }
+                match n.tremolo {
+                    // picked again and again until the beat ends
+                    Some(v) => {
+                        let step = (tick_secs * (WHOLE / v.max(1) as u32) as f64).max(0.02);
+                        let mut at = e.start;
+                        let mut k = 0;
+                        loop {
+                            let mut r = e.clone();
+                            r.start = at;
+                            r.end = (at + step).min(t1).max(at + 0.01);
+                            if k > 0 {
+                                r.pluck = level * if k % 2 == 1 { 0.85 } else { 0.95 };
+                                r.from = None;
+                                r.bend = None;
+                            }
+                            events.push(r);
+                            at += step;
+                            k += 1;
+                            if at >= t1 - 0.005 {
+                                break;
+                            }
+                        }
+                    }
+                    None => events.push(e),
+                }
             }
         }
     }
@@ -490,6 +548,42 @@ mod tests {
         let out = render_track(&one_note(n, 27), 0, rate, rate as usize * 3);
         let hz = pitch(&out[(1.2 * rate as f64) as usize..(1.3 * rate as f64) as usize], rate as f64);
         assert!((hz - 493.9).abs() < 10.0, "{hz}");
+    }
+
+    #[test]
+    fn grace_notes_lead_into_the_note() {
+        let mut n = Note::new(1, 5);
+        n.grace = Some(Grace { on_beat: true, into: GraceInto::Hammer, ..Grace::new(3) });
+        let ev = &string_events(&one_note(n.clone(), 27), 0)[0];
+        // a 32nd of a whole note that lasts 2 s, then the note hammered on
+        assert_eq!(ev.len(), 2);
+        assert_eq!((ev[0].pitch, ev[0].start), (67.0, 0.0));
+        assert!((ev[0].end - 0.0625).abs() < 1e-9 && (ev[1].start - 0.0625).abs() < 1e-9);
+        assert_eq!((ev[1].pitch, ev[1].pluck), (69.0, 0.0));
+        // before the beat, struck again: the grace takes the end of the note before
+        let mut score = one_note(Note::new(1, 0), 27);
+        score.tracks[0].bars[0].beats = vec![
+            Beat { dur: Duration::plain(2), notes: vec![Note::new(1, 0)], text: None },
+            Beat {
+                dur: Duration::plain(2),
+                notes: vec![Note { grace: Some(Grace::new(7)), ..Note::new(1, 5) }],
+                text: None,
+            },
+        ];
+        let ev = &string_events(&score, 0)[0];
+        assert_eq!(ev.len(), 3);
+        assert!((ev[0].end - 0.9375).abs() < 1e-9 && (ev[1].start - 0.9375).abs() < 1e-9, "{ev:?}");
+        assert_eq!((ev[1].pitch, ev[2].start, ev[2].from), (71.0, 1.0, None));
+        assert!(ev[2].pluck > 0.0);
+    }
+
+    #[test]
+    fn tremolo_picking_strikes_again_and_again() {
+        let n = Note { tremolo: Some(16), ..Note::new(1, 5) };
+        let ev = &string_events(&one_note(n, 27), 0)[0];
+        assert_eq!(ev.len(), 16);
+        assert!(ev.iter().all(|e| e.pluck > 0.0 && e.pitch == 69.0));
+        assert!((ev[15].start - 1.875).abs() < 1e-9 && (ev[15].end - 2.0).abs() < 1e-9);
     }
 
     #[test]

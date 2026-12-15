@@ -3165,6 +3165,21 @@ button.icon.small svg {
   font-size: 9px;
   fill: var(--muted);
 }
+.sp-grace {
+  font-size: 8.5px;
+  font-weight: 600;
+  fill: var(--bone);
+  font-variant-numeric: tabular-nums;
+}
+.tabedit-form input.grace-fret {
+  height: 26px;
+  width: 4.2em;
+  flex: none;
+}
+.sp-tremolo {
+  stroke: var(--bone);
+  stroke-width: 1.6;
+}
 .sp-bend,
 .sp-slur,
 .sp-vibrato,
