@@ -230,26 +230,55 @@ function VoicePicker({
 }
 
 /** The sounds chosen for a tab's parts, with the names of the parts they were chosen for, kept
- * between visits (only once one is chosen: a tab nobody touched follows the defaults as they
- * improve). */
+ * between visits. Only the parts whose sound was chosen keep one (null for the others): a part
+ * nobody touched follows the default as it changes. */
 const VOICES_KEY = "prisjam.tabVoices";
-type SavedVoices = { voices: Voice[]; names?: string[] };
+type SavedVoices = { voices: (Voice | null)[]; names?: string[]; v?: 2 };
+/** The rig presets parts were given before sampled sounds became the default (v0.1.4). */
+const OLD_DEFAULTS = ["electric-clean", "electric-crunch", "electric-lead", "bass-finger", "bass-pick"];
 function savedVoices(id: string): SavedVoices {
   try {
     const v = (JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, Voice[] | SavedVoices>)[id];
-    return Array.isArray(v) ? { voices: v } : (v ?? { voices: [] });
+    const s: SavedVoices = Array.isArray(v) ? { voices: v } : (v ?? { voices: [] });
+    if (s.v === 2) return s;
+    // saved before only the chosen parts were kept: every part's voice was, the defaults of
+    // then too. A default rig preset with its knobs untouched, or the built-in kit, wasn't chosen.
+    const chosen = s.voices.map((x) =>
+      !x || (x.kind === "rig" && !x.rig && OLD_DEFAULTS.includes(x.preset)) || (x.kind === "font" && x.pack === "basic" && x.bank === 128 && x.preset === 0) ? null : x,
+    );
+    return { voices: chosen, names: s.names, v: 2 };
   } catch {
     return { voices: [] };
   }
 }
-function saveVoices(id: string, voices: Voice[], names: string[]) {
+/** The saved choices lined up with the parts as they are now: by place while the parts are the
+ * same, else by name. */
+function choicesFor(s: SavedVoices, names: string[]): (Voice | null)[] {
+  const same = !s.names || (s.names.length === names.length && s.names.every((n, j) => n === names[j]));
+  if (same) return names.map((_, j) => s.voices[j] ?? null);
+  const used = new Set<number>();
+  return names.map((n) => {
+    const j = s.names!.findIndex((m, k) => m === n && !used.has(k));
+    if (j < 0) return null;
+    used.add(j);
+    return s.voices[j] ?? null;
+  });
+}
+function storeVoices(id: string, s: SavedVoices) {
   try {
     const all = JSON.parse(localStorage.getItem(VOICES_KEY) ?? "{}") as Record<string, SavedVoices>;
-    all[id] = { voices, names };
+    if (s.voices.some((x) => x)) all[id] = s;
+    else delete all[id];
     localStorage.setItem(VOICES_KEY, JSON.stringify(all));
   } catch {
     /* storage full or off: the choice lasts this visit */
   }
+}
+/** A part's sound chosen: kept for next time, the other parts' choices as they were. */
+function saveChoice(id: string, part: number, voice: Voice, names: string[]) {
+  const voices = choicesFor(savedVoices(id), names);
+  voices[part] = voice;
+  storeVoices(id, { voices, names, v: 2 });
 }
 
 export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManageSounds }: Props) {
@@ -364,8 +393,9 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           transport.setSpeed(speed);
           api.tempoPitch(speed, 0).catch(() => {});
           setVoices(l.voices);
-          // the voices kept for next time follow the parts as they are now
-          if (savedVoices(id).voices.length) saveVoices(id, l.voices, l.tracks);
+          // the choices kept for next time follow the parts as they are now
+          const saved = savedVoices(id);
+          if (saved.voices.some((x) => x)) storeVoices(id, { voices: choicesFor(saved, l.tracks), names: l.tracks, v: 2 });
           setMuted((m) => l.tracks.map((_, i) => m[i] ?? false));
           setPlayed({ id, timeline: l.timeline, tracks: l.tracks });
           transport.seek(Math.min(at, Math.max(0, l.duration - 0.5)));
@@ -815,7 +845,7 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                   const before = voices;
                   const next = voices.map((x, j) => (j === i ? v : x));
                   setVoices(next);
-                  saveVoices(played.id, next, played.tracks);
+                  saveChoice(played.id, i, v, played.tracks);
                   api.tablibVoice(played.id, i, v).catch((e) => {
                     setVoices(before);
                     onError(errorText(e));
@@ -835,9 +865,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
                       onChange={(rig) => {
                         const v: Voice = { kind: "rig", preset: (voices[i] as { preset: string }).preset, ...(rig ? { rig } : {}) };
                         setVoices((all) => {
-                          const next = all.map((x, j) => (j === i ? v : x));
-                          saveVoices(played.id, next, played.tracks);
-                          return next;
+                          saveChoice(played.id, i, v, played.tracks);
+                          return all.map((x, j) => (j === i ? v : x));
                         });
                         // every change re-renders the part: send it once the hand rests
                         window.clearTimeout(toneTimers.current[i]);

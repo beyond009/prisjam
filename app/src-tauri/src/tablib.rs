@@ -508,7 +508,7 @@ fn play_parts(
 pub async fn tablib_load(
     app: tauri::AppHandle,
     id: String,
-    voices: Option<Vec<crate::sounds::Voice>>,
+    voices: Option<Vec<Option<crate::sounds::Voice>>>,
     names: Option<Vec<String>>,
 ) -> CmdResult<TabLoaded> {
     blocking(move || {
@@ -526,7 +526,7 @@ pub async fn tablib_load(
         let voices: Vec<crate::sounds::Voice> = parts
             .iter()
             .zip(given)
-            .map(|(&p, v)| v.filter(|v| fits(v, p)).unwrap_or_else(|| crate::sounds::default_voice(&score, p)))
+            .map(|(&p, v)| v.flatten().filter(|v| fits(v, p)).unwrap_or_else(|| crate::sounds::default_voice(&score, p)))
             .collect();
         let keys: Vec<u64> = parts.iter().zip(&voices).map(|(&p, v)| part_key(&score, p, v, rate, frames)).collect();
         // what the player holds of this tab, part by part, if it holds it (a song loaded since
