@@ -67,6 +67,12 @@
 
 **macOS（Apple Silicon）**和 **Windows（x64）**的测试版在 [Releases](https://github.com/beyond009/prisjam/releases/latest) 页面。安装包还没有签名，打开方法见发布说明。Linux 还没试过。
 
+Mac 上也可以用 Homebrew 安装，之后能直接升级，打开时也不会被拦：
+
+```sh
+brew install --cask beyond009/tap/prisjam
+```
+
 第一次启动时 App 会提示下载分轨模型（115 MB）；其他模型是可选的，在 设置 → 模型 里。在中国大陆，设置 → 模型 → 下载来源 可以把模型下载切换到 hf-mirror.com。
 
 在 macOS 上，曲库存放在 `~/Library/Application Support/dev.prisjam.app/library`。

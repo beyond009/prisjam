@@ -90,6 +90,12 @@ Test builds for **macOS (Apple Silicon)** and **Windows (x64)** are on the
 [Releases](https://github.com/beyond009/prisjam/releases/latest) page. They are not signed yet; the
 release notes say how to open them. Linux has not been tried.
 
+On a Mac, Homebrew can install it and keep it up to date, and opens it without the warning:
+
+```sh
+brew install --cask beyond009/tap/prisjam
+```
+
 On first start the app asks to download its stem splitter (115 MB). The other models are optional
 and live in Settings → Models. From mainland China, Settings → Models → Download from can switch
 the downloads to hf-mirror.com.
