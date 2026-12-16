@@ -12,6 +12,17 @@ pub struct TabLib {
     dir: PathBuf,
     /// Held while the index is read and written.
     lock: Mutex<()>,
+    /// The tab whose parts the player holds, so a part that hasn't changed isn't played again.
+    held: Mutex<Option<Held>>,
+}
+
+/// A tab in the player: what each part was played from (`part_key`).
+#[derive(Clone)]
+struct Held {
+    id: String,
+    rate: u32,
+    frames: usize,
+    keys: Vec<u64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -86,7 +97,7 @@ fn kind_of(bytes: &[u8], name: &str) -> String {
 
 impl TabLib {
     pub fn open(dir: PathBuf) -> TabLib {
-        TabLib { dir, lock: Mutex::new(()) }
+        TabLib { dir, lock: Mutex::new(()), held: Mutex::new(None) }
     }
 
     fn index_path(&self) -> PathBuf {
@@ -386,9 +397,113 @@ fn fits(v: &crate::sounds::Voice, p: score::sound::Part) -> bool {
     kit == matches!(p, score::sound::Part::Drums(_))
 }
 
+/// What a part is played from: the bars and their times, the part, its voice, the rate and the
+/// length. Two parts with the same key sound the same.
+fn part_key(
+    score: &score::Score,
+    part: score::sound::Part,
+    voice: &crate::sounds::Voice,
+    rate: u32,
+    frames: usize,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    fn json<T: serde::Serialize>(x: &T) -> String {
+        serde_json::to_string(x).unwrap_or_default()
+    }
+    json(&score.bars).hash(&mut h);
+    score.tempo.to_bits().hash(&mut h);
+    match part {
+        score::sound::Part::Track(i) => (0u8, i, score.tracks.get(i).map(json)).hash(&mut h),
+        score::sound::Part::Drums(i) => (1u8, i, score.drums.get(i).map(json)).hash(&mut h),
+    }
+    json(voice).hash(&mut h);
+    (rate, frames).hash(&mut h);
+    h.finish()
+}
+
+/// A part played with `voice`, or, if that can't play (its tone or sound was deleted since), with
+/// its preset as it comes, else the part's default voice: the sound and the voice it has.
+fn play_part(
+    sounds: &crate::sounds::Sounds,
+    score: &score::Score,
+    p: score::sound::Part,
+    v: &crate::sounds::Voice,
+    rate: u32,
+    frames: usize,
+) -> Result<([Vec<f32>; 2], crate::sounds::Voice)> {
+    match crate::sounds::render(sounds, score, p, v, rate, frames) {
+        Ok(r) => Ok((r, v.clone())),
+        Err(e) => {
+            eprintln!("{p:?} can't play its sound ({e:#}): back to its preset, or the default");
+            let preset = match v {
+                crate::sounds::Voice::Rig { preset, rig: Some(_) } => {
+                    Some(crate::sounds::Voice::Rig { preset: preset.clone(), rig: None })
+                }
+                _ => None,
+            };
+            let mut last = e;
+            for d in preset.into_iter().chain([crate::sounds::default_voice(score, p)]) {
+                if &d == v {
+                    continue;
+                }
+                match crate::sounds::render(sounds, score, p, &d, rate, frames) {
+                    Ok(r) => return Ok((r, d)),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        }
+    }
+}
+
+/// Parts played with their voices and packed for the player, a few at a time (each part is
+/// itself played on every core; more at once would hold more of them at full size for little
+/// gain): for each, its place, its sound and the voice it has.
+fn play_parts(
+    sounds: &crate::sounds::Sounds,
+    score: &score::Score,
+    todo: Vec<(usize, score::sound::Part, crate::sounds::Voice)>,
+    rate: u32,
+    frames: usize,
+) -> Result<Vec<(usize, playback::Packed, crate::sounds::Voice)>> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let lanes = if cores > 8 { 3 } else { 2 }.min(todo.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Mutex<Vec<Result<(usize, playback::Packed, crate::sounds::Voice)>>> = Mutex::default();
+    std::thread::scope(|sc| {
+        for _ in 0..lanes {
+            sc.spawn(|| {
+                while let Some((i, p, v)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                    let r = play_part(sounds, score, *p, v, rate, frames).and_then(|(channels, got)| {
+                        let k = playback::pack(
+                            playback::StemInput { name: String::new(), channels, sample_rate: rate },
+                            rate,
+                        )?;
+                        Ok((*i, k, got))
+                    });
+                    let failed = r.is_err();
+                    done.lock().unwrap().push(r);
+                    if failed {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let mut out = done.into_inner().unwrap().into_iter().collect::<Result<Vec<_>>>()?;
+    out.sort_by_key(|x| x.0);
+    Ok(out)
+}
+
 /// Puts one of the user's tabs into the player, every part (drums too) played with its voice:
 /// those given, else each part's default. The song that was in the player has to be loaded
 /// again afterwards.
+///
+/// The parts are played a few at a time (`play_parts`) and packed for the player as each is
+/// done. When the player already holds this
+/// tab (after an edit, a change of voice, or opened again), only the parts that changed are
+/// played again, and put in without stopping.
 #[tauri::command]
 pub async fn tablib_load(
     app: tauri::AppHandle,
@@ -397,9 +512,11 @@ pub async fn tablib_load(
     names: Option<Vec<String>>,
 ) -> CmdResult<TabLoaded> {
     blocking(move || {
+        let t = std::time::Instant::now();
         let state = app.state::<AppState>();
         let sounds = app.state::<crate::sounds::Sounds>();
-        let score = app.state::<TabLib>().score(&id)?;
+        let lib = app.state::<TabLib>();
+        let score = lib.score(&id)?;
         let parts = parts(&score);
         ensure!(!parts.is_empty(), "this tab has nothing to play");
         let rate = rate(&state);
@@ -411,72 +528,87 @@ pub async fn tablib_load(
             .zip(given)
             .map(|(&p, v)| v.filter(|v| fits(v, p)).unwrap_or_else(|| crate::sounds::default_voice(&score, p)))
             .collect();
-        // a voice that can't play (its tone or sound was deleted since) leaves its part the default
-        let rendered: Vec<Result<([Vec<f32>; 2], crate::sounds::Voice)>> = std::thread::scope(|sc| {
-            let jobs: Vec<_> = parts
-                .iter()
-                .zip(&voices)
-                .map(|(&p, v)| {
-                    let (sounds, score) = (&*sounds, &score);
-                    sc.spawn(move || match crate::sounds::render(sounds, score, p, v, rate, frames) {
-                        Ok(r) => Ok((r, v.clone())),
-                        Err(e) => {
-                            eprintln!("{p:?} can't play its sound ({e:#}): back to its preset, or the default");
-                            // a rig changed from its preset: the preset as it comes; else the default
-                            let preset = match v {
-                                crate::sounds::Voice::Rig { preset, rig: Some(_) } => {
-                                    Some(crate::sounds::Voice::Rig { preset: preset.clone(), rig: None })
-                                }
-                                _ => None,
-                            };
-                            let mut last = e;
-                            for d in preset.into_iter().chain([crate::sounds::default_voice(score, p)]) {
-                                if &d == v {
-                                    continue;
-                                }
-                                match crate::sounds::render(sounds, score, p, &d, rate, frames) {
-                                    Ok(r) => return Ok((r, d)),
-                                    Err(e) => last = e,
-                                }
-                            }
-                            Err(last)
-                        }
-                    })
+        let keys: Vec<u64> = parts.iter().zip(&voices).map(|(&p, v)| part_key(&score, p, v, rate, frames)).collect();
+        // what the player holds of this tab, part by part, if it holds it (a song loaded since
+        // has replaced it)
+        let held = lib.held.lock().unwrap().clone().filter(|h| {
+            h.id == id
+                && (h.rate, h.frames, h.keys.len()) == (rate, frames, parts.len())
+                && state.loaded.lock().unwrap().is_none()
+                && crate::with_player(&state, |p| {
+                    Ok(p.stem_index("tab0") == Some(0) && p.stem_index("metronome") == Some(parts.len()))
                 })
-                .collect();
-            jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("rendering failed")))).collect()
+                .unwrap_or(false)
         });
-        let mut inputs = Vec::new();
-        let mut voices = Vec::new();
-        for (i, r) in rendered.into_iter().enumerate() {
-            let (channels, v) = r?;
-            inputs.push(playback::StemInput { name: format!("tab{i}"), channels, sample_rate: rate });
-            voices.push(v);
+        let timeline = score.timeline().into_iter().map(|p| PlayedBar { bar: p.bar, times: p.times }).collect();
+        let tracks = score.tracks.iter().chain(&score.drums).map(|t| t.name.clone()).collect();
+        if let Some(h) = held {
+            let mut out = voices.clone();
+            let mut now = h.keys.clone();
+            let todo: Vec<_> =
+                (0..parts.len()).filter(|&i| h.keys[i] != keys[i]).map(|i| (i, parts[i], voices[i].clone())).collect();
+            let played = todo.len();
+            for (i, packed, got) in play_parts(&sounds, &score, todo, rate, frames)? {
+                crate::with_player(&state, |pl| pl.put_packed(format!("tab{i}"), packed))
+                    .map_err(anyhow::Error::msg)?;
+                now[i] = part_key(&score, parts[i], &got, rate, frames);
+                out[i] = got;
+            }
+            *lib.held.lock().unwrap() = Some(Held { keys: now, ..h });
+            // as a fresh load leaves it, which is what the page expects
+            let duration = crate::with_player(&state, |p| {
+                reset(p, parts.len())?;
+                Ok(p.duration_secs())
+            })
+            .map_err(anyhow::Error::msg)?;
+            eprintln!("tablib_load: {played} of {} parts played again in {:.2?}", parts.len(), t.elapsed());
+            return Ok(TabLoaded { tracks, voices: out, duration, timeline });
+        }
+        let todo: Vec<_> = parts.iter().zip(&voices).enumerate().map(|(i, (&p, v))| (i, p, v.clone())).collect();
+        let mut names = Vec::new();
+        let mut packed = Vec::new();
+        let mut out = Vec::new();
+        let mut now = Vec::new();
+        for (i, k, got) in play_parts(&sounds, &score, todo, rate, frames)? {
+            packed.push(k);
+            names.push(format!("tab{i}"));
+            now.push(part_key(&score, parts[i], &got, rate, frames));
+            out.push(got);
         }
         let click = score::synth::metronome(&score, rate, frames);
-        let metronome = inputs.len();
-        inputs.push(playback::StemInput {
-            name: "metronome".into(),
-            channels: [click.clone(), click],
-            sample_rate: rate,
-        });
+        let metronome = packed.len();
+        packed.push(playback::pack(
+            playback::StemInput { name: String::new(), channels: [click.clone(), click], sample_rate: rate },
+            rate,
+        )?);
+        names.push("metronome".into());
         *state.loaded.lock().unwrap() = None;
         let duration = crate::with_player(&state, |p| {
-            p.pause();
-            p.set_loop(None);
-            p.set_count_in(None, 0);
-            p.set_speed(1.0);
-            p.set_pitch(0.0);
-            p.load(inputs)?;
-            p.set_stem(metronome, 1.0, true, false)?;
+            p.install(playback::Prepared::new(p.rate(), names, packed))?;
+            reset(p, metronome)?;
             Ok(p.duration_secs())
         })
         .map_err(anyhow::Error::msg)?;
-        let timeline = score.timeline().into_iter().map(|p| PlayedBar { bar: p.bar, times: p.times }).collect();
-        let tracks = score.tracks.iter().chain(&score.drums).map(|t| t.name.clone()).collect();
-        Ok(TabLoaded { tracks, voices, duration, timeline })
+        *lib.held.lock().unwrap() = Some(Held { id: id.clone(), rate, frames, keys: now });
+        eprintln!("tablib_load: {} parts played in {:.2?}", parts.len(), t.elapsed());
+        Ok(TabLoaded { tracks, voices: out, duration, timeline })
     })
     .await
+}
+
+/// The player as a tab of `parts` parts is first heard: stopped at the start, no loop, count-in,
+/// speed or pitch, every part up and the metronome (after the parts) off.
+fn reset(p: &playback::Player, parts: usize) -> Result<()> {
+    p.pause();
+    p.seek(0.0);
+    p.set_loop(None);
+    p.set_count_in(None, 0);
+    p.set_speed(1.0);
+    p.set_pitch(0.0);
+    for i in 0..parts {
+        p.set_stem(i, 1.0, false, false)?;
+    }
+    p.set_stem(parts, 1.0, true, false)
 }
 
 /// Plays one part of the tab in the player with another voice, without stopping.
@@ -490,7 +622,8 @@ pub async fn tablib_voice(
     blocking(move || {
         let state = app.state::<AppState>();
         let sounds = app.state::<crate::sounds::Sounds>();
-        let score = app.state::<TabLib>().score(&id)?;
+        let lib = app.state::<TabLib>();
+        let score = lib.score(&id)?;
         let p = *parts(&score).get(part).context("no such part")?;
         let rate = rate(&state);
         let frames = (score::synth::length(&score) * rate as f64) as usize;
@@ -499,6 +632,13 @@ pub async fn tablib_voice(
             pl.put_stem(playback::StemInput { name: format!("tab{part}"), channels, sample_rate: rate })
         })
         .map_err(anyhow::Error::msg)?;
+        if let Some(h) =
+            lib.held.lock().unwrap().as_mut().filter(|h| h.id == id && h.frames == frames && h.rate == rate)
+        {
+            if let Some(k) = h.keys.get_mut(part) {
+                *k = part_key(&score, p, &voice, rate, frames);
+            }
+        }
         Ok(())
     })
     .await
@@ -560,7 +700,7 @@ mod tests {
 
 #[cfg(test)]
 mod voice_tests {
-    use super::matched;
+    use super::{matched, part_key};
 
     #[test]
     fn voices_follow_their_parts_by_name() {
@@ -582,5 +722,47 @@ mod voice_tests {
             matched(vec![1, 2, 3, 4], Some(&names), &["Solo", "Rhythm", "Bass", "Drums"]),
             [Some(1), Some(2), Some(3), Some(4)]
         );
+    }
+
+    #[test]
+    fn only_the_part_that_changed_is_played_again() {
+        let track = |name: &str| score::Track {
+            name: name.into(),
+            instrument: score::Instrument::Guitar,
+            stem: None,
+            strings: vec![64, 59, 55, 50, 45, 40],
+            frets: 24,
+            capo: 0,
+            program: 27,
+            bars: vec![score::Bar { beats: vec![score::Beat::rest(score::Duration::plain(1))] }],
+        };
+        let s = score::Score {
+            title: "Riff".into(),
+            artist: "Band".into(),
+            tempo: 120.0,
+            bars: vec![score::MasterBar::new(4, 4)],
+            tracks: vec![track("A"), track("B")],
+            drums: Vec::new(),
+            source: None,
+        };
+        let (a, b) = (score::sound::Part::Track(0), score::sound::Part::Track(1));
+        let v = crate::sounds::Voice::Pluck;
+        let keys = |s: &score::Score, v: &crate::sounds::Voice| {
+            (part_key(s, a, v, 48_000, 100), part_key(s, b, v, 48_000, 100))
+        };
+        let before = keys(&s, &v);
+        let mut edited = s.clone();
+        edited.tracks[1].bars[0].beats[0].notes.push(score::Note::new(1, 5));
+        let after = keys(&edited, &v);
+        assert_eq!(before.0, after.0);
+        assert_ne!(before.1, after.1);
+        // the bars and the tempo are every part's
+        let mut faster = s.clone();
+        faster.tempo = 140.0;
+        let f = keys(&faster, &v);
+        assert!(f.0 != before.0 && f.1 != before.1);
+        // and so is a part's voice
+        let font = crate::sounds::Voice::Font { pack: "basic".into(), bank: 0, preset: 27 };
+        assert_ne!(keys(&s, &font).0, before.0);
     }
 }

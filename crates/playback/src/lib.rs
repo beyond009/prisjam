@@ -76,23 +76,35 @@ pub struct Prepared {
 /// Resamples `stems` to `rate` (the player's `rate()`), a thread per stem.
 pub fn prepare(stems: Vec<StemInput>, rate: u32) -> Result<Prepared> {
     let names: Vec<String> = stems.iter().map(|s| s.name.clone()).collect();
-    let bufs: Vec<Result<Arc<[Vec<i16>; 2]>>> = std::thread::scope(|s| {
-        let jobs: Vec<_> = stems
-            .into_iter()
-            .map(|stem| {
-                s.spawn(move || {
-                    let [l, r] = stem.channels;
-                    let a = audio_io::Audio { sample_rate: stem.sample_rate, channels: vec![l, r] };
-                    let a = audio_io::resample(&a, rate).with_context(|| format!("resample stem {}", stem.name))?;
-                    Ok(Arc::new(a.into_stereo()?.map(|ch| to_i16(&ch))))
-                })
-            })
-            .collect();
+    let bufs: Vec<Result<Packed>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = stems.into_iter().map(|stem| s.spawn(move || pack(stem, rate))).collect();
         jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow!("resampling thread panicked")))).collect()
     });
-    let stems = bufs.into_iter().collect::<Result<Vec<_>>>()?;
-    let frames = stems.iter().map(|b| b[0].len()).max().unwrap_or(0);
-    Ok(Prepared { rate, frames, stems, names })
+    Ok(Prepared::new(rate, names, bufs.into_iter().collect::<Result<Vec<_>>>()?))
+}
+
+/// A stem as the player keeps it: resampled to its rate, 16 bits a sample.
+pub type Packed = Arc<[Vec<i16>; 2]>;
+
+/// `stem` resampled to `rate` and packed. Its float samples are let go of here, so stems made
+/// one after another and packed as they come take half the memory.
+pub fn pack(stem: StemInput, rate: u32) -> Result<Packed> {
+    let [l, r] = stem.channels;
+    let a = audio_io::Audio { sample_rate: stem.sample_rate, channels: vec![l, r] };
+    let a = if stem.sample_rate == rate {
+        a
+    } else {
+        audio_io::resample(&a, rate).with_context(|| format!("resample stem {}", stem.name))?
+    };
+    Ok(Arc::new(a.into_stereo()?.map(|ch| to_i16(&ch))))
+}
+
+impl Prepared {
+    /// Stems packed for `rate` (by `pack`), with their names.
+    pub fn new(rate: u32, names: Vec<String>, stems: Vec<Packed>) -> Prepared {
+        let frames = stems.iter().map(|b| b[0].len()).max().unwrap_or(0);
+        Prepared { rate, frames, stems, names }
+    }
 }
 
 pub struct Player {
@@ -165,12 +177,16 @@ impl Player {
     /// Adds a stem to what is loaded, or replaces the one of the same name, without stopping or
     /// moving playback; the song's length stays as it is. A new stem starts muted. Returns its index.
     pub fn put_stem(&self, stem: StemInput) -> Result<usize> {
+        let name = stem.name.clone();
+        let buf = pack(stem, self.rate)?;
+        self.put_packed(name, buf)
+    }
+
+    /// `put_stem` for a stem already packed for the player's rate.
+    pub fn put_packed(&self, name: String, buf: Packed) -> Result<usize> {
         let cur = self.tracks().context("nothing loaded")?;
-        let a = audio_io::Audio { sample_rate: stem.sample_rate, channels: stem.channels.into() };
-        let a = audio_io::resample(&a, self.rate).with_context(|| format!("resample stem {}", stem.name))?;
-        let buf = Arc::new(a.into_stereo()?.map(|ch| to_i16(&ch)));
         let (mut stems, mut controls, mut names) = (cur.stems.clone(), cur.controls.clone(), cur.names.clone());
-        let index = match names.iter().position(|n| *n == stem.name) {
+        let index = match names.iter().position(|n| *n == name) {
             Some(i) => {
                 stems[i] = buf;
                 i
@@ -180,7 +196,7 @@ impl Player {
                 let c = Control::default();
                 c.mute.store(true, Relaxed);
                 controls.push(Arc::new(c));
-                names.push(stem.name);
+                names.push(name);
                 stems.len() - 1
             }
         };
