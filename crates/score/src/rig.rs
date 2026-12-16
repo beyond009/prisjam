@@ -688,7 +688,10 @@ impl Line {
     }
     fn push(&mut self, x: f32) {
         self.buf[self.w] = x;
-        self.w = (self.w + 1) % self.buf.len();
+        self.w += 1;
+        if self.w == self.buf.len() {
+            self.w = 0;
+        }
     }
     /// What was pushed `d` samples ago (1 = the last).
     fn read(&self, d: f32) -> f32 {
@@ -696,7 +699,7 @@ impl Line {
         let d = d.clamp(1.0, (n - 2) as f32);
         let i = d.floor() as usize;
         let f = d - i as f32;
-        let at = |k: usize| self.buf[(self.w + n - k) % n];
+        let at = |k: usize| self.buf[if self.w >= k { self.w - k } else { self.w + n - k }];
         at(i) * (1.0 - f) + at(i + 1) * f
     }
 }
@@ -909,14 +912,20 @@ fn reverb(ch: &mut [&mut [f32]], rate: u32, size: f32, decay: f32, mix: f32) {
                 let o = c.buf[c.i];
                 c.lp = 0.6 * o + 0.4 * c.lp;
                 c.buf[c.i] = 0.015 * x + c.fb * c.lp;
-                c.i = (c.i + 1) % c.buf.len();
+                c.i += 1;
+                if c.i == c.buf.len() {
+                    c.i = 0;
+                }
                 y += o;
             }
             for a in aps[s].iter_mut() {
                 let b = a.buf[a.i];
                 let o = b - y;
                 a.buf[a.i] = y + 0.5 * b;
-                a.i = (a.i + 1) % a.buf.len();
+                a.i += 1;
+                if a.i == a.buf.len() {
+                    a.i = 0;
+                }
                 y = o;
             }
             wet[s] = y;

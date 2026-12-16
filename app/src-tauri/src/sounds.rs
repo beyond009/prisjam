@@ -381,23 +381,10 @@ fn range(
     bail!("could not reach the sound library: {}. Try another download source in Settings → Models", tried.join("; "))
 }
 
-/// The voice a part gets unless chosen: the built-in kit for drums; for electric guitars and
-/// basses, the rig preset nearest the track's General MIDI program (clean, crunch, lead; finger or
-/// pick bass); acoustic guitars, which the rig doesn't model, keep the built-in sampled ones.
+/// The voice a part gets unless chosen: the built-in sampled sound nearest it (`font_voice`),
+/// quick to play on any computer. The rig is there to choose.
 pub fn default_voice(score: &score::Score, part: Part) -> Voice {
-    match part {
-        Part::Drums(_) => Voice::Font { pack: BASIC_ID.into(), bank: 128, preset: 0 },
-        Part::Track(ti) => {
-            let t = &score.tracks[ti];
-            match (t.instrument, t.program) {
-                (score::Instrument::Bass, _) => {
-                    Voice::Rig { preset: score::model::Model::preset_for(t).into(), rig: None }
-                }
-                (_, 24..=25) => font_voice(score, part),
-                _ => Voice::Rig { preset: score::model::Model::preset_for(t).into(), rig: None },
-            }
-        }
-    }
+    font_voice(score, part)
 }
 
 /// The built-in sampled sound nearest a part: the kit, or the guitar or bass nearest the track's
@@ -815,6 +802,21 @@ pub async fn sounds_preview(
 mod tests {
     use super::*;
 
+    /// A part through the rig: for electric guitars and basses, the rig preset nearest the track's
+    /// General MIDI program (clean, crunch, lead; finger or pick bass); drums and acoustic guitars,
+    /// which the rig doesn't model, keep their sampled sound.
+    pub fn rig_voice(score: &score::Score, part: Part) -> Voice {
+        match part {
+            Part::Track(ti)
+                if !matches!(score.tracks[ti].program, 24..=25)
+                    || score.tracks[ti].instrument == score::Instrument::Bass =>
+            {
+                Voice::Rig { preset: score::model::Model::preset_for(&score.tracks[ti]).into(), rig: None }
+            }
+            _ => font_voice(score, part),
+        }
+    }
+
     /// Where a part's time goes: `PRISJAM_TAB=… PRISJAM_PART=2 cargo test … --ignored rig_stages --nocapture`
     #[test]
     #[ignore]
@@ -825,7 +827,7 @@ mod tests {
         let sounds = Sounds::new(PathBuf::from("/nonexistent"));
         let rate = 44_100;
         let frames = (score::synth::length(&score) * rate as f64) as usize;
-        let v = default_voice(&score, Part::Track(ti));
+        let v = rig_voice(&score, Part::Track(ti));
         let Voice::Rig { preset, .. } = &v else { return eprintln!("{v:?}") };
         let rig = rig_preset(preset).unwrap();
         eprintln!("track {ti} {:?} program {}: {preset}", score.tracks[ti].instrument, score.tracks[ti].program);
@@ -841,7 +843,7 @@ mod tests {
         let _ = sounds;
     }
 
-    /// How long a whole tab takes to play out with the default voices, beside the sampled ones:
+    /// How long a whole tab takes to play out with the sampled voices, beside the rig:
     /// `PRISJAM_TAB=song.gp4 cargo test -p prisjam-app --release --lib -- --ignored default_voices_speed --nocapture`
     #[test]
     #[ignore]
@@ -858,10 +860,10 @@ mod tests {
                 t.name,
                 t.instrument,
                 t.program,
-                default_voice(&score, Part::Track(i))
+                rig_voice(&score, Part::Track(i))
             );
         }
-        for (name, pick) in [("sampled", font_voice as fn(&score::Score, Part) -> Voice), ("default", default_voice)] {
+        for (name, pick) in [("sampled", font_voice as fn(&score::Score, Part) -> Voice), ("rig", rig_voice)] {
             let t = std::time::Instant::now();
             std::thread::scope(|sc| {
                 let jobs: Vec<_> = parts

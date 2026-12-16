@@ -322,12 +322,7 @@ pub fn render(
     };
     if !matches!(part, Part::Drums(_)) {
         let filters = tone(preset);
-        level_kept(&mut left, &mut right, |l, r| {
-            for f in &filters {
-                f.run(l, rate);
-                f.run(r, rate);
-            }
-        });
+        level_kept(&mut left, &mut right, |l, r| run_all(&filters, l, r, rate));
     }
     room(&mut left, &mut right, rate, 1.0);
     Ok([left, right])
@@ -346,8 +341,44 @@ pub(crate) enum Filter {
     HighShelf(f32, f32),
 }
 
+/// Filters one after another over both sides of a part, in one pass: what running each over
+/// each side in turn gives, to the bit (each keeps its own state and order of sums), in less than
+/// half the time, as the sides and the filters no longer wait on each other.
+pub(crate) fn run_all(filters: &[Filter], left: &mut [f32], right: &mut [f32], rate: u32) {
+    let c: Vec<[f32; 5]> = filters.iter().map(|f| f.coefficients(rate)).collect();
+    // each filter's last two in and out, for each side
+    let mut z = vec![[[0f32; 4]; 2]; c.len()];
+    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        let mut v = [*l, *r];
+        for (k, z) in c.iter().zip(z.iter_mut()) {
+            let [b0, b1, b2, a1, a2] = *k;
+            for s in 0..2 {
+                let [x1, x2, y1, y2] = z[s];
+                let y = b0 * v[s] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+                z[s] = [v[s], x1, y, y1];
+                v[s] = y;
+            }
+        }
+        [*l, *r] = v;
+    }
+}
+
 impl Filter {
     pub(crate) fn run(self, x: &mut [f32], rate: u32) {
+        let [b0, b1, b2, a1, a2] = self.coefficients(rate);
+        let (mut x1, mut x2, mut y1, mut y2) = (0f32, 0f32, 0f32, 0f32);
+        for v in x.iter_mut() {
+            let y = b0 * *v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = *v;
+            y2 = y1;
+            y1 = y;
+            *v = y;
+        }
+    }
+
+    /// b0, b1, b2, a1, a2 over a0.
+    fn coefficients(self, rate: u32) -> [f32; 5] {
         let hz = match self {
             Filter::HighPass(hz, _)
             | Filter::LowPass(hz, _)
@@ -399,16 +430,7 @@ impl Filter {
                 )
             }
         };
-        let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
-        let (mut x1, mut x2, mut y1, mut y2) = (0f32, 0f32, 0f32, 0f32);
-        for v in x.iter_mut() {
-            let y = b0 * *v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-            x2 = x1;
-            x1 = *v;
-            y2 = y1;
-            y1 = y;
-            *v = y;
-        }
+        [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
     }
 }
 
@@ -531,14 +553,21 @@ fn room_alone(left: &mut [f32], right: &mut [f32], rate: u32, amount: f32) {
         // the highs die sooner than the lows
         c.lp = 0.6 * y + 0.4 * c.lp;
         c.buf[c.i] = x + c.fb * c.lp;
-        c.i = (c.i + 1) % c.buf.len();
+        // (not `%`: a division a sample for each of the 16 delays was a fifth of a tab's playing)
+        c.i += 1;
+        if c.i == c.buf.len() {
+            c.i = 0;
+        }
         y
     }
     fn ap_tick(a: &mut AllPass, x: f32) -> f32 {
         let b = a.buf[a.i];
         let y = b - x;
         a.buf[a.i] = x + 0.5 * b;
-        a.i = (a.i + 1) % a.buf.len();
+        a.i += 1;
+        if a.i == a.buf.len() {
+            a.i = 0;
+        }
         y
     }
     let comb = |len: usize| {
@@ -570,9 +599,14 @@ fn room_alone(left: &mut [f32], right: &mut [f32], rate: u32, amount: f32) {
         }
         dull += 0.5 * (x - dull);
         past[p] = dull;
-        let tap = |taps: &[(usize, f32)]| taps.iter().map(|&(d, g)| g * past[(p + hist - d) % hist]).sum::<f32>();
+        let tap = |taps: &[(usize, f32)]| {
+            taps.iter().map(|&(d, g)| g * past[if p >= d { p - d } else { p + hist - d }]).sum::<f32>()
+        };
         let (el, er) = (tap(&taps_l), tap(&taps_r));
-        p = (p + 1) % hist;
+        p += 1;
+        if p == hist {
+            p = 0;
+        }
         let wet = combs.iter_mut().map(|c| comb_tick(c, dull)).sum::<f32>() / 8.0 * TAIL * amount;
         let wl = apl.iter_mut().fold(wet, |v, a| ap_tick(a, v));
         let wr = apr.iter_mut().fold(wet, |v, a| ap_tick(a, v));
@@ -849,6 +883,33 @@ mod tests {
             assert_eq!(keys, if down { vec![43, 50, 55] } else { vec![55, 50, 43] }, "{second:?}");
             let spread = second[2].0 - second[0].0;
             assert!(spread > 0.004 && spread < 0.03, "{spread}");
+        }
+    }
+
+    #[test]
+    fn filters_in_one_pass_are_the_filters_one_by_one() {
+        let rate = 48_000;
+        let noise = |seed: u32| -> Vec<f32> {
+            let mut h = seed;
+            (0..20_000)
+                .map(|_| {
+                    h ^= h << 13;
+                    h ^= h >> 17;
+                    h ^= h << 5;
+                    h as f32 / u32::MAX as f32 - 0.5
+                })
+                .collect()
+        };
+        for preset in [27u8, 30, 25, 33] {
+            let filters = tone(&Preset { bank: 0, preset, name: String::new() });
+            let (mut l, mut r) = (noise(1), noise(2));
+            let (mut l1, mut r1) = (l.clone(), r.clone());
+            for f in &filters {
+                f.run(&mut l1, rate);
+                f.run(&mut r1, rate);
+            }
+            run_all(&filters, &mut l, &mut r, rate);
+            assert!(l == l1 && r == r1, "{preset}");
         }
     }
 
