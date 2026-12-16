@@ -6925,3 +6925,258 @@ button.tablib-by:hover {
 .rig-drawer.dragging * {
   cursor: grabbing !important;
 }
+
+/* ======================================================================
+   The score as a working sheet: the page takes the window (the song list
+   folds away, the header shrinks to a line), a toolbar over it for the
+   notation and the zoom, and the music set on paper.
+   ====================================================================== */
+.shell.on-score .stage {
+  padding: 12px 18px 0;
+}
+.shell.on-score .head {
+  margin-bottom: 8px;
+  min-height: 0;
+  align-items: center;
+}
+.shell.on-score .head h1 {
+  font-size: 19px;
+  font-stretch: 108%;
+}
+.shell.on-score .head .sub {
+  display: none;
+}
+.shell.on-score .ribbon {
+  margin-bottom: 8px;
+}
+.shell.on-score .seg {
+  height: 22px;
+  font-size: 11px;
+}
+.shell.on-score .score-view {
+  gap: 8px;
+}
+.score-main {
+  grid-template-columns: minmax(0, 1fr) 212px;
+  grid-template-rows: auto minmax(0, 1fr);
+  border-radius: 10px;
+}
+.score-toolbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 55%, var(--raised));
+  font-size: 12px;
+}
+.score-toolbar button {
+  height: 26px;
+  font-size: 12px;
+}
+.score-toolbar-gap {
+  flex: 1;
+}
+.score-toolbar .score-tuning {
+  white-space: nowrap;
+}
+.seg-ctl {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 7px;
+  background: var(--panel);
+}
+.seg-ctl button {
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+}
+.seg-ctl button.on {
+  background: var(--raised);
+  color: var(--bone);
+  box-shadow: 0 1px 2px var(--shadow), 0 0 0 1px var(--line);
+}
+.zoom-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.zoom-ctl .icon {
+  width: 24px;
+  padding: 0;
+  font-size: 15px;
+}
+.zoom-ctl .zoom-val {
+  min-width: 46px;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+/* the desk, and the paper on it */
+.score-view .score-page-body {
+  padding: 16px 18px 28px;
+  background: color-mix(in srgb, var(--panel) 70%, var(--ground));
+}
+.score-paper {
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 26px 30px 36px;
+  background: var(--raised);
+  border-radius: 3px;
+  box-shadow: 0 1px 3px var(--shadow), 0 0 0 1px var(--line);
+}
+.score-paper .score-page-print-title {
+  display: block;
+  margin: 0 0 18px;
+  text-align: center;
+}
+.score-paper .score-page-print-title h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 720;
+  font-stretch: 108%;
+  letter-spacing: -0.01em;
+}
+.score-paper .score-page-print-title p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.score-paper .score-page-print-title .source {
+  font-size: 11px;
+  color: var(--faint);
+}
+/* the parts, tighter */
+.score-parts {
+  padding: 10px 8px 8px;
+}
+.score-parts h3 {
+  margin: 0 6px 4px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.score-part {
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+}
+.score-part .dot {
+  width: 8px;
+  height: 8px;
+}
+.score-part-name b {
+  font-size: 13px;
+}
+.score-part-name small {
+  font-size: 11px;
+}
+
+/* standard notation */
+.sp-line {
+  stroke: color-mix(in srgb, var(--bone) 55%, transparent);
+  stroke-width: 0.9;
+}
+.sp-nh {
+  fill: var(--bone);
+}
+.sp-nh-o {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1.4;
+}
+.sp-nh-o.whole {
+  stroke-width: 2;
+}
+.sp-acc path {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1;
+}
+.sp-acc path.thick {
+  stroke-width: 1.9;
+}
+.sp-clefg path {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+.sp-clefg path.bass {
+  stroke-width: 2.2;
+}
+.sp-clefg circle {
+  fill: var(--bone);
+}
+.sp-clef8 {
+  font-size: 9px;
+  font-weight: 700;
+  fill: var(--bone);
+}
+.sp-timesig.std {
+  font-size: 21px;
+  font-weight: 800;
+  font-stretch: 100%;
+}
+.sp-tie {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1.1;
+}
+.sp-accent {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 1.2;
+}
+.sp-gracenote .sp-nh {
+  fill: var(--bone);
+}
+.sp-gracenote .sp-stem {
+  stroke-width: 0.9;
+}
+
+@media print {
+  .score-toolbar {
+    display: none;
+  }
+  .score-view .score-page-body {
+    background: none;
+  }
+  .score-paper {
+    max-width: none;
+    padding: 0;
+    box-shadow: none;
+    background: none;
+  }
+  .score-paper .score-page-print-title {
+    text-align: left;
+  }
+}
+.score-main.no-parts {
+  grid-template-columns: minmax(0, 1fr);
+}
+.score-parts[hidden] {
+  display: none;
+}
+.seg-ctl.panels button {
+  padding: 0 9px;
+}
+.sp-std .sp-stem,
+.sp-std .sp-beam,
+.sp-std .sp-flag {
+  opacity: 1;
+}
+.sp-std .sp-stem {
+  stroke-width: 1.1;
+}
+.sp-std .sp-flag {
+  stroke-width: 1.5;
+}
+.sp-std .sp-beam {
+  stroke-width: 3.2;
+}

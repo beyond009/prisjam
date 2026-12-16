@@ -8,6 +8,10 @@ import { barAt, barTicks, SIXTEENTH, tickAt, ticks, type Beat, type MasterBar, t
 import type { Sel } from "./Tab";
 import { partNames } from "./partNames";
 import { ChordStrip } from "./ChordStrip";
+import { guessKey, keyPlaces, stdTrack, type Clef, type StdNote, type StdTrack } from "./notation";
+
+/** What a fretted part is shown as: standard notation over the tab, either alone. */
+export type Notation = "both" | "staff" | "tab";
 
 const S = 15; // between strings
 const BELOW = 36; // under the bottom string: the rhythm
@@ -26,6 +30,9 @@ const DRUM_STEMS = 30; // over the drum staff: stems and beams
 const GRACE = 11; // room before a note for its grace note
 const STRUM = 7; // room before a chord for its strum arrow
 const WHAMMY = 20; // the row of whammy bar curves, their depths over them
+const STAFF = 4 * LINE; // the five lines of standard notation
+const HEAD = 4.4; // half a notehead's width
+const ACC = 9; // room for a column of accidentals before a note
 
 /** A drum note on the staff: steps down from the top line (F) and its notehead, by General MIDI
  * key. Positions as in common drum notation (and alphaTab's). */
@@ -49,7 +56,10 @@ const stringName = (p: number) => NAMES[((p % 12) + 12) % 12];
 const slot = (tk: number) => 18 + 24 * Math.sqrt(tk / 960);
 
 type BeatBox = { i: number; tick: number; ticks: number; x: number; w: number; b: Beat };
-type BarBox = { m: number; x: number; w: number; lead: number; timeSig: boolean; beats: BeatBox[] };
+type BarBox = { m: number; x: number; w: number; lead: number; timeSig: boolean; beats: BeatBox[]; stems?: Map<BeatBox, Stem> };
+/** A beat's notes on the staff: the stem's way and its end (half spaces from the top line), and
+ * each notehead moved to the other side of the stem (`dx`) when it would touch its neighbour. */
+type Stem = { up: boolean; end: number; heads: { n: StdNote; dx: number }[] };
 /** One part's staff in a system. `y` is where its block starts and `top` the room above the
  * strings, made of the rows it needs: sections and chord names, ending brackets, P.M. and let
  * ring, then bends and bar numbers. `head` for the first staff of the system, which carries the
@@ -73,13 +83,73 @@ type Staff = {
   pm: boolean;
   ring: boolean;
   whammy: boolean;
+  /** Standard notation: its spelled notes and its top line (from `y`). */
+  std?: { sd: StdTrack; top: number };
+  /** The tab is drawn (not for staff alone, nor for drums). */
+  tab: boolean;
+  /** The first and last line drawn, from `y`: what the playhead and the loop shade. */
+  box: [number, number];
 };
 /** A line of bars: the staves of the parts shown, one under another, their bars and beats lined up. */
 type System = { y: number; h: number; staves: Staff[] };
 type Layout = { systems: System[]; height: number; where: Map<number, [number, number]> };
-type Part = { ti: number; tr: ScoreTrack; label?: string };
+type Part = { ti: number; tr: ScoreTrack; label?: string; std?: StdTrack; tab: boolean };
+
+/** Room at the start of a system for its clefs (and key signature). */
+function clefRoom(parts: Part[]): number {
+  return Math.max(CLEF, ...parts.map((p) => (p.std ? 34 + Math.abs(p.std.key) * 7 + (p.std.key ? 4 : 0) : CLEF)));
+}
+
+/** Stems for the notes of a bar of standard notation: one way for every beat of a beamed group
+ * (away from the note farthest from the middle line), and a flat beam clear of every notehead. */
+function stdStems(bar: BarBox, sd: StdTrack, mb: MasterBar): Map<BeatBox, Stem> {
+  const out = new Map<BeatBox, Stem>();
+  const notesOf = (b: BeatBox) => sd.bars[bar.m]?.[b.i] ?? [];
+  const beats = bar.beats.filter((b) => b.i >= 0 && notesOf(b).length);
+  const grouped = new Set<BeatBox>();
+  const groups = beamGroups(bar.beats.filter((b) => b.i >= 0), mb);
+  groups.forEach((g) => g.forEach((b) => grouped.add(b)));
+  for (const b of beats) if (!grouped.has(b)) groups.push([b]);
+  for (const g of groups) {
+    const all = g.flatMap((b) => notesOf(b).map((n) => n.pos));
+    if (!all.length) continue;
+    const lo = Math.max(...all);
+    const hi = Math.min(...all);
+    const up = lo - 4 > 4 - hi;
+    const levels = Math.max(...g.map((b) => LEVELS(b.b.dur.value)));
+    const more = Math.max(0, levels - 2) * 2;
+    const end = up ? Math.min(4, ...g.map((b) => Math.min(...notesOf(b).map((n) => n.pos)) - 7)) - more : Math.max(4, ...g.map((b) => Math.max(...notesOf(b).map((n) => n.pos)) + 7)) + more;
+    for (const b of g) {
+      const ns = notesOf(b);
+      // seconds: the upper of two on neighbouring steps goes right of an up stem, the lower left of a down one
+      const heads = ns.map((n) => ({ n, dx: 0 }));
+      if (up) {
+        for (let i = heads.length - 2; i >= 0; i--) if (heads[i + 1].n.pos - heads[i].n.pos === 1 && heads[i + 1].dx === 0) heads[i].dx = 2 * HEAD;
+      } else {
+        for (let i = 1; i < heads.length; i++) if (heads[i].n.pos - heads[i - 1].n.pos === 1 && heads[i - 1].dx === 0) heads[i].dx = -2 * HEAD;
+      }
+      out.set(b, { up, end, heads });
+    }
+  }
+  return out;
+}
+
+/** Columns for a chord's accidentals, right to left, so that none touches another. */
+function accColumns(ns: StdNote[]): Map<StdNote, number> {
+  const cols: number[][] = [];
+  const out = new Map<StdNote, number>();
+  for (const n of ns) {
+    if (n.acc === null) continue;
+    let c = 0;
+    while (cols[c]?.some((p) => Math.abs(p - n.pos) < 6)) c++;
+    (cols[c] ??= []).push(n.pos);
+    out.set(n, c);
+  }
+  return out;
+}
 
 function layout(score: Score, shown: Part[], width: number): Layout {
+  const CLEF = clefRoom(shown);
   let y = 0;
   const W = Math.max(200, width - 2 * MARGIN);
   // natural sizes: the beats of every part shown, on the ticks where any of them starts a beat
@@ -115,10 +185,13 @@ function layout(score: Score, shown: Part[], width: number): Layout {
     let graceLead = 0;
     starts.forEach((t0, j) => {
       let room = 0;
-      for (const bs of per) {
+      per.forEach((bs, p) => {
         const b = bs.find((x) => x.tick === t0);
-        if (b) room = Math.max(room, (b.b.notes?.some((n) => n.grace) ? GRACE : 0) + (b.b.stroke && b.b.notes?.length ? STRUM : 0));
-      }
+        if (!b) return;
+        const sd = shown[p].std?.bars[m]?.[b.i] ?? [];
+        const cols = sd.length ? Math.max(0, ...accColumns(sd).values()) + (sd.some((n) => n.acc !== null) ? 1 : 0) : 0;
+        room = Math.max(room, (b.b.notes?.some((n) => n.grace) ? GRACE + (shown[p].std ? 4 : 0) : 0) + (b.b.stroke && b.b.notes?.length ? STRUM : 0) + cols * ACC);
+      });
       if (!room) return;
       if (j > 0) seg[j - 1] += room;
       else graceLead = room;
@@ -175,11 +248,41 @@ function layout(score: Score, shown: Part[], width: number): Layout {
       const pm = notes.some((x) => x.palmMute);
       const ring = notes.some((x) => x.letRing);
       const whammy = !drums && bars.some((b) => b.beats.some((x) => !!x.b.whammy));
-      const top =
-        22 + (names ? 24 : 0) + (chords ? 15 : 0) + (alt ? 13 : 0) + (pm ? 10 : 0) + (ring ? 10 : 0) + (whammy ? WHAMMY : 0) + (drums ? DRUM_STEMS - 10 : 0);
-      const staff = drums ? 4 * LINE : (part.tr.strings.length - 1) * S;
-      const below = drums ? DRUM_BELOW : BELOW;
-      const st: Staff = { ti: part.ti, tr: part.tr, y, top, h: top + staff + below, staff, below, bars, head, label: part.label, names, chords, alt, pm, ring, whammy };
+      const rows = (names ? 24 : 0) + (chords ? 15 : 0) + (alt ? 13 : 0);
+      const tabRows = 22 + (pm ? 10 : 0) + (ring ? 10 : 0) + (whammy ? WHAMMY : 0);
+      let top = rows + tabRows + (drums ? DRUM_STEMS - 10 : 0);
+      let staff = drums ? 4 * LINE : (part.tr.strings.length - 1) * S;
+      let below = drums ? DRUM_BELOW : BELOW;
+      let std: Staff["std"];
+      let box: [number, number];
+      const tab = !drums && part.tab;
+      if (part.std && !drums) {
+        // how far the notes and stems reach over and under the five lines
+        let hi = 0;
+        let lo = 8;
+        for (const bar of bars) {
+          bar.stems = stdStems(bar, part.std, score.bars[bar.m]);
+          bar.stems.forEach((s, b) => {
+            const ps = s.heads.map((h) => h.n.pos);
+            hi = Math.min(hi, ...ps, ...(b.b.dur.value >= 2 ? [s.end] : []));
+            lo = Math.max(lo, ...ps, ...(b.b.dur.value >= 2 ? [s.end] : []));
+          });
+        }
+        const over = Math.max(24, -hi * HALF + 14);
+        const under = Math.max(20, (lo - 8) * HALF + 14);
+        std = { sd: part.std, top: rows + over };
+        if (tab) {
+          top = std.top + STAFF + under + tabRows - 8;
+          below = 14;
+          box = [std.top, top + staff];
+        } else {
+          top = std.top;
+          staff = STAFF;
+          below = under + (pm ? 12 : 0) + (ring ? 12 : 0);
+          box = [top, top + staff];
+        }
+      } else box = [top, top + staff];
+      const st: Staff = { ti: part.ti, tr: part.tr, y, top, h: top + staff + below, staff, below, bars, head, label: part.label, names, chords, alt, pm, ring, whammy, std, tab, box };
       y += st.h;
       return st;
     });
@@ -291,7 +394,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
-    const el = wrap.current;
+    const el = wrap.current?.querySelector<HTMLElement>(".score-paper");
     if (!el) return;
     // the room inside the padding
     const inner = () => {
@@ -312,9 +415,41 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
   // the parts on the page, in order: the one picked and those shown with it
   const onPage = useMemo(() => [...new Set([ti, ...(shown ?? [])])].filter((i) => i >= 0 && i < parts.length).sort((a, b) => a - b), [ti, shown, parts.length]);
   const several = onPage.length > 1;
+  const [notation, setNotationState] = useState<Notation>(() => (localStorage.getItem("prisjam.notation") as Notation) || "both");
+  const setNotation = (n: Notation) => {
+    localStorage.setItem("prisjam.notation", n);
+    setNotationState(n);
+  };
+  // the panels beside and under the page, each folded away for more room
+  const [partsHidden, setPartsHiddenState] = useState(() => localStorage.getItem("prisjam.partsHidden") === "1");
+  const setPartsHidden = (h: boolean) => {
+    localStorage.setItem("prisjam.partsHidden", h ? "1" : "0");
+    setPartsHiddenState(h);
+  };
+  const [neckHidden, setNeckHiddenState] = useState(() => localStorage.getItem("prisjam.fretboardHidden") === "1");
+  const setNeckHidden = (h: boolean) => {
+    localStorage.setItem("prisjam.fretboardHidden", h ? "1" : "0");
+    setNeckHiddenState(h);
+  };
+  const [zoom, setZoomState] = useState(() => Number(localStorage.getItem("prisjam.scoreZoom")) || 1);
+  const setZoom = (z: number) => {
+    const v = Math.round(Math.min(2, Math.max(0.6, z)) * 100) / 100;
+    localStorage.setItem("prisjam.scoreZoom", String(v));
+    setZoomState(v);
+  };
+  // the key every fretted part is written in, and each part's notes spelled in it
+  const key = useMemo(() => guessKey(score.tracks), [score.tracks]);
+  const stds = useMemo(() => (notation === "tab" ? null : parts.map((p) => (isDrums(p) ? undefined : stdTrack(p, key)))), [parts, key, notation]);
   const lay = useMemo(
-    () => (tr && width ? layout(score, onPage.map((i) => ({ ti: i, tr: parts[i], label: several ? names[i] : undefined })), width) : null),
-    [score, tr, width, onPage, parts, names, several],
+    () =>
+      tr && width
+        ? layout(
+            score,
+            onPage.map((i) => ({ ti: i, tr: parts[i], label: several ? names[i] : undefined, std: stds?.[i], tab: notation !== "staff" })),
+            width / zoom,
+          )
+        : null,
+    [score, tr, width, onPage, parts, names, several, stds, notation, zoom],
   );
   const showWith = (i: number) => {
     if (!onShown) return;
@@ -348,30 +483,40 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
     const el = wrap.current;
     if (!el || !lay || sys < 0 || !playing) return;
     const s = lay.systems[sys];
-    const top = s.y;
-    if (top < el.scrollTop || top + s.h > el.scrollTop + el.clientHeight) {
+    const sheet = el.querySelector<HTMLElement>(".score-page-sheet");
+    const top = s.y * zoom + (sheet ? sheet.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : 0);
+    if (top < el.scrollTop || top + s.h * zoom > el.scrollTop + el.clientHeight) {
       el.scrollTo({ top: Math.max(0, top - el.clientHeight * 0.25), behavior: "smooth" });
     }
-  }, [sys, playing, lay]);
+  }, [sys, playing, lay, zoom]);
 
   const pick = (e: React.PointerEvent<SVGSVGElement>, si: number) => {
     if (!lay || !tr) return;
     const sys_ = lay.systems[si];
     const r = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const y = e.clientY - r.top + sys_.y;
+    const x = (e.clientX - r.left) / zoom;
+    const y = (e.clientY - r.top) / zoom + sys_.y;
     // the staff clicked: the one whose block holds the place
     const s = sys_.staves.find((st) => y < st.y + st.h) ?? sys_.staves[sys_.staves.length - 1];
     const bar = s.bars.find((b) => x >= b.x && x < b.x + b.w) ?? (x < s.bars[0].x ? s.bars[0] : undefined);
     if (!bar) return;
     const sy = y - s.y - s.top;
-    const string = isDrums(s.tr) ? 1 : Math.max(1, Math.min(s.tr.strings.length, Math.round(sy / S) + 1));
+    const tick = tickNear(bar, x, barTicks(score.bars[bar.m]));
+    let string = isDrums(s.tr) ? 1 : Math.max(1, Math.min(s.tr.strings.length, Math.round(sy / S) + 1));
+    if (s.std && (!s.tab || y < s.y + s.std.top + STAFF + 20)) {
+      // on the five lines: the string of the note nearest the place clicked, if the beat has notes
+      const beat = bar.beats.find((b) => b.i >= 0 && b.tick === tick);
+      const ns = beat ? (s.std.sd.bars[bar.m]?.[beat.i] ?? []) : [];
+      const pos = (y - s.y - s.std.top) / HALF;
+      const near = ns.reduce<StdNote | null>((a, n) => (!a || Math.abs(n.pos - pos) < Math.abs(a.pos - pos) ? n : a), null);
+      string = near ? near.note.string : sel && sel.track === s.ti ? sel.string : 1;
+    }
     if (s.ti !== ti) {
       // the part picked moves to the staff clicked; the one picked before stays on the page
       onShown?.(onPage.filter((j) => j !== s.ti));
       onTrack(s.ti);
     }
-    onSelect({ track: s.ti, bar: bar.m, tick: tickNear(bar, x, barTicks(score.bars[bar.m])), string }, e.shiftKey);
+    onSelect({ track: s.ti, bar: bar.m, tick, string }, e.shiftKey);
   };
 
   // for the fretboard: the notes sounding now and the rest of their bar, or, stopped with a
@@ -398,8 +543,57 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
 
   return (
     <div className="score-view">
-      <div className="score-main">
+      <div className={`score-main${partsHidden ? " no-parts" : ""}`}>
+        <div className="score-toolbar" role="toolbar" aria-label={t("Score")}>
+          {!drums && (
+            <div className="seg-ctl" role="radiogroup" aria-label={t("Notation")}>
+              {(
+                [
+                  ["both", t("Staff + tab")],
+                  ["staff", t("Staff")],
+                  ["tab", t("Tab")],
+                ] as [Notation, string][]
+              ).map(([k, label]) => (
+                <button key={k} role="radio" aria-checked={notation === k} className={notation === k ? "on" : ""} onClick={() => setNotation(k)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="zoom-ctl" aria-label={t("Zoom")}>
+            <button className="quiet icon" onClick={() => setZoom(zoom - 0.1)} disabled={zoom <= 0.6} title={t("Smaller")} aria-label={t("Smaller")}>
+              −
+            </button>
+            <button className="quiet zoom-val" onClick={() => setZoom(1)} title={t("Back to 100%")}>
+              {Math.round(zoom * 100)}%
+            </button>
+            <button className="quiet icon" onClick={() => setZoom(zoom + 0.1)} disabled={zoom >= 2} title={t("Larger")} aria-label={t("Larger")}>
+              +
+            </button>
+          </div>
+          <span className="score-toolbar-gap" />
+          {tr && !drums && (
+            <span className="score-tuning">
+              {t("Tuning")} <b>{tr.strings.slice().reverse().map(stringName).join(" ")}</b>
+              {tr.capo ? ` · ${t("capo {n}", { n: tr.capo })}` : ""}
+            </span>
+          )}
+          <div className="seg-ctl panels">
+            {!drums && (
+              <button aria-pressed={!neckHidden} className={neckHidden ? "" : "on"} onClick={() => setNeckHidden(!neckHidden)} title={neckHidden ? t("Show the fretboard") : t("Hide the fretboard")}>
+                {t("Fretboard")}
+              </button>
+            )}
+            <button aria-pressed={!partsHidden} className={partsHidden ? "" : "on"} onClick={() => setPartsHidden(!partsHidden)} title={partsHidden ? t("Show the parts") : t("Hide the parts")}>
+              {t("Parts")}
+            </button>
+          </div>
+          <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
+            {t("Print…")}
+          </button>
+        </div>
         <div className="score-page-body" ref={wrap}>
+          <div className="score-paper">
           <div className="score-page-print-title">
             <h1>{score.title}</h1>
             {score.artist && <p>{score.artist}</p>}
@@ -408,15 +602,15 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
           </div>
           {tr && !drums && <ChordStrip track={tr} />}
           {lay && tr && (
-            <div className="score-page-sheet" style={{ height: lay.height }}>
+            <div className="score-page-sheet" style={{ height: lay.height * zoom }}>
               {lay.systems.map((s, si) => {
                 return (
                   <svg
                     key={si}
                     className={`score-system${playing && sys >= 0 && si !== sys ? " later" : ""}`}
                     width={width}
-                    height={s.h}
-                    viewBox={`0 ${s.y} ${width} ${s.h}`}
+                    height={s.h * zoom}
+                    viewBox={`0 ${s.y} ${width / zoom} ${s.h}`}
                     onPointerDown={(e) => pick(e, si)}
                   >
                     {several && (
@@ -425,21 +619,22 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                         className="sp-brace"
                         x1={MARGIN - 4}
                         x2={MARGIN - 4}
-                        y1={s.staves[0].y + s.staves[0].top}
-                        y2={s.staves[s.staves.length - 1].y + s.staves[s.staves.length - 1].top + s.staves[s.staves.length - 1].staff}
+                        y1={s.staves[0].y + s.staves[0].box[0]}
+                        y2={s.staves[s.staves.length - 1].y + s.staves[s.staves.length - 1].box[1]}
                       />
                     )}
                     {s.staves.map((st) => (
-                      <SystemView key={st.ti} s={st} score={score} tr={st.tr} staff={st.staff} width={width} first={si === 0} focus={several && st.ti === ti} />
+                      <SystemView key={st.ti} s={st} score={score} tr={st.tr} staff={st.staff} width={width / zoom} first={si === 0} focus={several && st.ti === ti} />
                     ))}
                   </svg>
                 );
               })}
-              <Overlay lay={lay} playBar={playBar} position={position} m={m} sel={sel} range={range ?? null} loopBars={loopBars ?? null} width={width} />
+              <Overlay lay={lay} playBar={playBar} position={position} m={m} sel={sel} range={range ?? null} loopBars={loopBars ?? null} width={width} zoom={zoom} />
             </div>
           )}
+          </div>
         </div>
-        <aside className="score-parts">
+        <aside className="score-parts" hidden={partsHidden}>
           <h3>{t("Parts")}</h3>
           <div className="score-part-list" role="tablist" aria-label={t("Tracks")}>
             {parts.map((x, i) => (
@@ -487,34 +682,18 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
               </div>
             ))}
           </div>
-          <div className="score-parts-foot">
-            {tr && !drums && (
-              <p className="score-tuning">
-                {t("Tuning")} <b>{tr.strings.slice().reverse().map(stringName).join(" ")}</b>
-                {tr.capo ? ` · ${t("capo {n}", { n: tr.capo })}` : ""}
-              </p>
-            )}
-            <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
-              {t("Print…")}
-            </button>
-          </div>
         </aside>
       </div>
-      {tr && !drums && <Fretboard track={tr} now={sounding?.now ?? []} bar={sounding?.bar ?? []} color={colorOf?.(ti) ?? "var(--s-guitar)"} />}
+      {tr && !drums && !neckHidden && <Fretboard track={tr} now={sounding?.now ?? []} bar={sounding?.bar ?? []} color={colorOf?.(ti) ?? "var(--s-guitar)"} onHide={() => setNeckHidden(true)} />}
     </div>
   );
 }
 
 /** A neck with the notes sounding now (filled) and the rest of the bar (rings). */
-function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNote[]; bar: ScoreNote[]; color: string }) {
+function Fretboard({ track, now, bar, color, onHide }: { track: ScoreTrack; now: ScoreNote[]; bar: ScoreNote[]; color: string; onHide: () => void }) {
   useLang();
   const wrap = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
-  const [hidden, setHiddenState] = useState(() => localStorage.getItem("prisjam.fretboardHidden") === "1");
-  const setHidden = (h: boolean) => {
-    localStorage.setItem("prisjam.fretboardHidden", h ? "1" : "0");
-    setHiddenState(h);
-  };
   // a short window: strings closer together, so the page keeps its room
   const short = useMedia("(max-height: 860px)");
   useLayoutEffect(() => {
@@ -528,14 +707,7 @@ function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNo
     ro.observe(el);
     setW(inner());
     return () => ro.disconnect();
-  }, [hidden]);
-  if (hidden) {
-    return (
-      <button className="fretboard-show quiet" onClick={() => setHidden(false)}>
-        {t("Show the fretboard")}
-      </button>
-    );
-  }
+  }, []);
   const n = track.strings.length;
   const frets = Math.min(24, Math.max(15, track.frets || 22));
   const shown = Math.min(frets, Math.max(15, ...bar.map((x) => x.fret + 1)));
@@ -573,8 +745,11 @@ function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNo
   const at = (x: ScoreNote) => (x.fret === 0 ? x0 - 12 : xOf(x.fret));
   const key = (x: ScoreNote) => `${x.string}.${x.fret}`;
   const lit = new Set(now.filter((x) => !x.dead && !x.tie).map(key));
+  const ringed = new Set<string>();
   for (const x of bar) {
-    if (x.dead || lit.has(key(x)) || x.fret > shown) continue;
+    // a place played twice in the bar gets one ring
+    if (x.dead || lit.has(key(x)) || ringed.has(key(x)) || x.fret > shown) continue;
+    ringed.add(key(x));
     parts.push(<circle key={`r${key(x)}`} className="fb-ring" cx={at(x)} cy={yOf(x.string)} r={7} style={{ stroke: color }} />);
   }
   for (const x of now) {
@@ -590,7 +765,7 @@ function Fretboard({ track, now, bar, color }: { track: ScoreTrack; now: ScoreNo
   }
   return (
     <div className="fretboard" ref={wrap}>
-      <button className="fretboard-hide quiet icon" onClick={() => setHidden(true)} title={t("Hide the fretboard")} aria-label={t("Hide the fretboard")}>
+      <button className="fretboard-hide quiet icon" onClick={onHide} title={t("Hide the fretboard")} aria-label={t("Hide the fretboard")}>
         ×
       </button>
       {w > 0 && (
@@ -612,6 +787,7 @@ function Overlay({
   range,
   loopBars,
   width,
+  zoom,
 }: {
   lay: Layout;
   playBar?: MasterBar;
@@ -621,6 +797,7 @@ function Overlay({
   range: { from: Sel; to: Sel } | null;
   loopBars: [number, number] | null;
   width: number;
+  zoom: number;
 }) {
   const parts: React.ReactNode[] = [];
   /** A bar of a system: its staves and where it is. */
@@ -634,7 +811,7 @@ function Overlay({
       if (!p) continue;
       for (const st of p.s.staves) {
         const bar = st.bars[p.bi];
-        parts.push(<rect key={`l${mb}.${st.ti}`} className="sp-loop" x={bar.x} y={st.y + st.top - 9} width={bar.w} height={st.staff + 18} />);
+        parts.push(<rect key={`l${mb}.${st.ti}`} className="sp-loop" x={bar.x} y={st.y + st.box[0] - 9} width={bar.w} height={st.box[1] - st.box[0] + 18} />);
       }
     }
   }
@@ -646,7 +823,7 @@ function Overlay({
       const bar = st.bars[p.bi];
       const x0 = mb === range.from.bar ? xAt(bar, range.from.tick) - 10 : bar.x;
       const x1 = mb === range.to.bar ? xAt(bar, range.to.tick) + 10 : bar.x + bar.w;
-      parts.push(<rect key={`r${mb}`} className="sp-range" x={x0} y={st.y + st.top - 9} width={Math.max(4, x1 - x0)} height={st.staff + 18} rx={3} />);
+      parts.push(<rect key={`r${mb}`} className="sp-range" x={x0} y={st.y + st.box[0] - 9} width={Math.max(4, x1 - x0)} height={st.box[1] - st.box[0] + 18} rx={3} />);
     }
   }
   if (m >= 0 && playBar) {
@@ -657,9 +834,9 @@ function Overlay({
       const x = xAt(first.bars[p.bi], tickAt(playBar, position));
       for (const st of p.s.staves) {
         const bar = st.bars[p.bi];
-        parts.push(<rect key={`bar${st.ti}`} className="sp-now-bar" x={bar.x} y={st.y + st.top - 6} width={bar.w} height={st.staff + 12} />);
+        parts.push(<rect key={`bar${st.ti}`} className="sp-now-bar" x={bar.x} y={st.y + st.box[0] - 6} width={bar.w} height={st.box[1] - st.box[0] + 12} />);
       }
-      parts.push(<line key="head" className="sp-playhead" x1={x} x2={x} y1={first.y + first.top - 10} y2={last.y + last.top + last.staff + last.below - 4} />);
+      parts.push(<line key="head" className="sp-playhead" x1={x} x2={x} y1={first.y + first.box[0] - 10} y2={last.y + last.box[1] + Math.min(last.below, 24) - 4} />);
     }
   }
   if (sel) {
@@ -669,12 +846,22 @@ function Overlay({
       const bar = st.bars[p.bi];
       const x = xAt(bar, sel.tick);
       const onBeat = bar.beats.some((b) => b.i >= 0 && Math.abs(b.tick - sel.tick) < 1);
-      const y = st.y + st.top + (sel.string - 1) * S;
-      parts.push(<rect key="sel" className={`sp-sel${onBeat ? "" : " off"}`} x={x - 9} y={y - 7.5} width={18} height={15} rx={3} />);
+      if (st.tab) {
+        const y = st.y + st.top + (sel.string - 1) * S;
+        parts.push(<rect key="sel" className={`sp-sel${onBeat ? "" : " off"}`} x={x - 9} y={y - 7.5} width={18} height={15} rx={3} />);
+      }
+      if (st.std) {
+        // on the staff: the picked note's head, or the beat's place
+        const beat = bar.beats.find((b) => b.i >= 0 && Math.abs(b.tick - sel.tick) < 1);
+        const head = beat && bar.stems?.get(beat)?.heads.find((h) => h.n.note.string === sel.string);
+        const sy = st.y + st.std.top;
+        if (head) parts.push(<rect key="sels" className="sp-sel" x={x + head.dx - 8} y={sy + head.n.pos * HALF - 6.5} width={16} height={13} rx={6.5} />);
+        else if (!st.tab) parts.push(<rect key="sels" className={`sp-sel${onBeat ? "" : " off"}`} x={x - 8} y={sy - 6} width={16} height={STAFF + 12} rx={3} />);
+      }
     }
   }
   return (
-    <svg className="score-overlay" width={width} height={lay.height} aria-hidden="true">
+    <svg className="score-overlay" width={width} height={lay.height * zoom} viewBox={`0 0 ${width / zoom} ${lay.height}`} aria-hidden="true">
       {parts}
     </svg>
   );
@@ -684,7 +871,13 @@ function Overlay({
 type SysProps = { s: Staff; score: Score; tr: ScoreTrack; staff: number; width: number; first: boolean; focus: boolean };
 
 const SystemView = memo(function SystemView(props: SysProps) {
-  return isDrums(props.tr) ? <DrumSystem {...props} /> : <TabSystem {...props} />;
+  if (isDrums(props.tr)) return <DrumSystem {...props} />;
+  return (
+    <>
+      {props.s.std && <StdSystem {...props} />}
+      {props.s.tab && <TabSystem {...props} />}
+    </>
+  );
 });
 
 const TabSystem = function TabSystem(props: SysProps) {
@@ -696,7 +889,7 @@ const TabSystem = function TabSystem(props: SysProps) {
   const pmY = top - 23;
   const ringY = pmY - (s.pm ? 10 : 0);
   const whammyY = ringY - (s.ring ? 10 : 0) - 5;
-  const altY = top - 20 - (s.pm ? 10 : 0) - (s.ring ? 10 : 0) - (s.whammy ? WHAMMY : 0) - 11;
+  const altY = s.y + (s.names ? 24 : 0) + (s.chords ? 15 : 0) + 4;
   const bottom = top + staff;
   const yOf = (str: number) => top + (str - 1) * S;
   const out: React.ReactNode[] = [];
@@ -714,7 +907,7 @@ const TabSystem = function TabSystem(props: SysProps) {
       </text>,
     )
   ));
-  out.push(...heading(props, x0, top));
+  if (!s.std) out.push(...heading(props, x0, top));
 
   // every note of the system, for hammer-on and slide lines to the next note on the string
   type At = { x: number; bar: number; beat: number; n: ScoreNote };
@@ -723,14 +916,14 @@ const TabSystem = function TabSystem(props: SysProps) {
   s.bars.forEach((bar) => {
     const mb = score.bars[bar.m];
     const bx = bar.x;
-    out.push(...barFrame(s, score, bar, props.first, x0, top, staff, altY));
+    out.push(...barFrame(s, score, bar, props.first, x0, top, staff, altY, !s.std));
 
     // beats
     const pm: [number, number][] = [];
     const ring: [number, number][] = [];
     bar.beats.forEach((b) => {
       const x = bx + b.x + ANCHOR;
-      if (b.b.text) {
+      if (b.b.text && !s.std) {
         out.push(
           <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
             {b.b.text}
@@ -836,17 +1029,17 @@ const TabSystem = function TabSystem(props: SysProps) {
         if (note.palmMute) pm.push([x, x + b.w]);
         if (note.letRing) ring.push([x, x + b.w]);
       }
-      if (b.b.notes?.some((x) => x.accent)) {
+      if (b.b.notes?.some((x) => x.accent) && !s.std) {
         out.push(
           <text key={`ac${bar.m}.${b.i}`} className="sp-small" x={x} y={overY - 2} textAnchor="middle">
             {">"}
           </text>,
         );
       }
-      if (b.b.notes?.some((x) => x.staccato)) out.push(<circle key={`st${bar.m}.${b.i}`} className="sp-dot" cx={x} cy={bottom + 3.5} r={1.3} />);
+      if (b.b.notes?.some((x) => x.staccato) && !s.std) out.push(<circle key={`st${bar.m}.${b.i}`} className="sp-dot" cx={x} cy={bottom + 3.5} r={1.3} />);
       // tremolo picking: slashes across the stem, one for eighths, two for 16ths, three for 32nds
       const trem = b.b.notes?.find((x) => x.tremolo)?.tremolo;
-      if (trem) {
+      if (trem && !s.std) {
         const k = trem >= 32 ? 3 : trem >= 16 ? 2 : 1;
         for (let j = 0; j < k; j++) {
           const ty = bottom + 13 + j * 4;
@@ -856,7 +1049,7 @@ const TabSystem = function TabSystem(props: SysProps) {
     });
     out.push(...runs(`pm${bar.m}`, pm, "P.M.", pmY));
     out.push(...runs(`lr${bar.m}`, ring, "let ring", ringY));
-    out.push(...rhythm(`r${bar.m}`, bar, mb, { from: () => bottom + 7, end: bottom + 27, up: false, restY: bottom + 17 }));
+    if (!s.std) out.push(...rhythm(`r${bar.m}`, bar, mb, { from: () => bottom + 7, end: () => bottom + 27, up: () => false, restY: bottom + 17, short: true }));
   });
 
   // hammer-ons and slides: to the next note on the same string in this system
@@ -892,6 +1085,258 @@ const TabSystem = function TabSystem(props: SysProps) {
   return <g>{out}</g>;
 };
 
+/** A fretted part in standard notation: five lines, the clef with an 8 under it and the key
+ * signature at the start of the system, then each beat's noteheads (accidentals before them),
+ * stems and beams, ties and the slurs of hammer-ons and pull-offs. */
+function StdSystem(props: SysProps) {
+  const { s, score, width } = props;
+  const std = s.std!;
+  const sd = std.sd;
+  const top = s.y + std.top;
+  const bottom = top + STAFF;
+  const altY = s.y + (s.names ? 24 : 0) + (s.chords ? 15 : 0) + 4;
+  const yOf = (pos: number) => top + pos * HALF;
+  const out: React.ReactNode[] = [];
+  const x0 = MARGIN;
+  const x1 = s.bars.length ? s.bars[s.bars.length - 1].x + s.bars[s.bars.length - 1].w : width - MARGIN;
+  for (let k = 0; k < 5; k++) out.push(<line key={`l${k}`} className="sp-line" x1={x0} x2={x1} y1={top + k * LINE} y2={top + k * LINE} />);
+  out.push(<line key="open" className="sp-barline" x1={x0} x2={x0} y1={top} y2={bottom} />);
+  out.push(clefGlyph("clef", sd.clef, x0 + 14, top));
+  keyPlaces(sd.clef, sd.key).forEach((pos, i) => out.push(accGlyph(`k${i}`, sd.key > 0 ? 1 : -1, x0 + 32 + i * 7, yOf(pos))));
+  out.push(...heading(props, x0, top));
+
+  type At = { x: number; y: number; up: boolean; n: StdNote };
+  const byString = new Map<number, At[]>();
+  const pm: [number, number][] = [];
+  const ring: [number, number][] = [];
+
+  s.bars.forEach((bar) => {
+    const mb = score.bars[bar.m];
+    out.push(...barFrame(s, score, bar, props.first, x0, top, STAFF, altY, true));
+    const stems = bar.stems ?? new Map<BeatBox, Stem>();
+    bar.beats.forEach((b) => {
+      const x = bar.x + b.x + ANCHOR;
+      const k = `${bar.m}.${b.i}`;
+      if (b.b.text) {
+        out.push(
+          <text key={`tx${k}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
+            {b.b.text}
+          </text>,
+        );
+      }
+      const st = stems.get(b);
+      if (!st) return;
+      const v = b.b.dur.value;
+      const cols = accColumns(st.heads.map((h) => h.n));
+      const left = Math.min(0, ...st.heads.map((h) => h.dx));
+      for (const { n, dx } of st.heads) {
+        const cx = x + dx;
+        const cy = yOf(n.pos);
+        const hk = `${k}.${n.note.string}`;
+        // ledger lines, as wide as the heads beside the stem
+        for (let l = -2; l >= n.pos; l -= 2) out.push(<line key={`${hk}la${l}`} className="sp-ledger" x1={cx - HEAD - 3} x2={cx + HEAD + 3} y1={yOf(l)} y2={yOf(l)} />);
+        for (let l = 10; l <= n.pos; l += 2) out.push(<line key={`${hk}lb${l}`} className="sp-ledger" x1={cx - HEAD - 3} x2={cx + HEAD + 3} y1={yOf(l)} y2={yOf(l)} />);
+        out.push(noteHead(`${hk}h`, cx, cy, v, n.note));
+        if (n.acc !== null) out.push(accGlyph(`${hk}a`, n.acc, x + left - HEAD - 5 - (cols.get(n) ?? 0) * ACC, cy));
+        if (b.b.dur.dots) {
+          const dy = n.pos % 2 === 0 ? -HALF : 0; // a dot sits in a space
+          const dxDot = Math.max(...st.heads.map((h) => h.dx)) + HEAD + 4;
+          for (let d = 0; d < b.b.dur.dots; d++) out.push(<circle key={`${hk}d${d}`} className="sp-dot" cx={x + dxDot + d * 4} cy={cy + dy} r={1.5} />);
+        }
+        if (n.grace && n.note.grace) {
+          // the grace note: small, before the accidentals, with a slashed stem
+          const g = n.note.grace;
+          const gx = x + left - HEAD - 7 - (cols.size ? (Math.max(...cols.values()) + 1) * ACC : 0);
+          const gy = yOf(n.grace.pos);
+          out.push(
+            <g key={`${hk}g`} className="sp-gracenote">
+              {g.dead ? (
+                <path className="sp-head-x" d={`M${gx - 2.6} ${gy - 2.6} L${gx + 2.6} ${gy + 2.6} M${gx - 2.6} ${gy + 2.6} L${gx + 2.6} ${gy - 2.6}`} />
+              ) : (
+                <ellipse className="sp-nh" cx={gx} cy={gy} rx={3.1} ry={2.3} transform={`rotate(-20 ${gx} ${gy})`} />
+              )}
+              <line className="sp-stem" x1={gx + 2.9} x2={gx + 2.9} y1={gy} y2={gy - 17} />
+              <line className="sp-stem" x1={gx} x2={gx + 6} y1={gy - 8} y2={gy - 13} />
+              <path className="sp-slur" d={`M${gx + 1} ${gy + 4} Q${(gx + cx) / 2} ${Math.max(gy, cy) + 9} ${cx - 3} ${cy + 4}`} />
+            </g>,
+          );
+        }
+        const list = byString.get(n.note.string) ?? [];
+        list.push({ x: cx, y: cy, up: st.up, n });
+        byString.set(n.note.string, list);
+      }
+      // articulations on the side away from the stem
+      const outer = st.up ? Math.max(...st.heads.map((h) => h.n.pos)) : Math.min(...st.heads.map((h) => h.n.pos));
+      const side = st.up ? 1 : -1;
+      let ay = yOf(outer) + side * 9;
+      const clear = (y: number) => (side > 0 ? Math.max(y, bottom + 6) : Math.min(y, top - 6));
+      if (b.b.notes?.some((q) => q.staccato)) {
+        out.push(<circle key={`st${k}`} className="sp-dot" cx={x} cy={ay} r={1.4} />);
+        ay += side * 7;
+      }
+      if (b.b.notes?.some((q) => q.accent)) {
+        const y = clear(ay);
+        out.push(<path key={`ac${k}`} className="sp-accent" d={`M${x - 4.5} ${y - 2.5} L${x + 4.5} ${y} L${x - 4.5} ${y + 2.5}`} />);
+      }
+      const trem = b.b.notes?.find((q) => q.tremolo)?.tremolo;
+      if (trem && v >= 2) {
+        const sx = x + (st.up ? HEAD - 0.6 : -HEAD + 0.6);
+        const mid = (yOf(st.up ? Math.min(...st.heads.map((h) => h.n.pos)) : Math.max(...st.heads.map((h) => h.n.pos))) + yOf(st.end)) / 2;
+        const n = trem >= 32 ? 3 : trem >= 16 ? 2 : 1;
+        for (let j = 0; j < n; j++) {
+          const ty = mid + (j - (n - 1) / 2) * 4.5;
+          out.push(<line key={`tr${k}.${j}`} className="sp-tremolo" x1={sx - 4} x2={sx + 4} y1={ty + 1.5} y2={ty - 1.5} />);
+        }
+      }
+      if (!s.tab) {
+        if (b.b.notes?.some((q) => q.palmMute)) pm.push([x, x + b.w]);
+        if (b.b.notes?.some((q) => q.letRing)) ring.push([x, x + b.w]);
+      }
+    });
+    out.push(
+      ...rhythm(`r${bar.m}`, bar, mb, {
+        from: (b) => {
+          const st = stems.get(b);
+          if (!st) return top + STAFF / 2;
+          const ps = st.heads.map((h) => h.n.pos);
+          return yOf(st.up ? Math.max(...ps) : Math.min(...ps));
+        },
+        end: (b) => yOf(stems.get(b)?.end ?? 4),
+        up: (b) => stems.get(b)?.up ?? true,
+        x: (b) => (stems.get(b)?.up ?? true ? HEAD - 0.6 : -HEAD + 0.6),
+        restY: top + STAFF / 2,
+        noDots: true,
+      }),
+    );
+  });
+  if (!s.tab) {
+    const below = top + STAFF + Math.max(20, s.below - (s.pm ? 12 : 0) - (s.ring ? 12 : 0)) - 6;
+    out.push(...runs("pm", pm, "P.M.", below));
+    out.push(...runs("lr", ring, "let ring", below + (s.pm ? 12 : 0)));
+  }
+
+  // ties to the same note before, and slurs from hammer-ons and pull-offs to the next note
+  byString.forEach((list) => {
+    list.forEach((a, i) => {
+      const prev = list[i - 1];
+      const next = list[i + 1];
+      const key = `${a.x}.${a.n.note.string}`;
+      if (a.n.note.tie) {
+        const fromX = prev && prev.n.pos === a.n.pos ? prev.x + HEAD + 1 : a.x - 20;
+        const d = a.up ? 1 : -1;
+        const y = a.y + d * 5;
+        out.push(<path key={`tie${key}`} className="sp-tie" d={`M${fromX} ${y} Q${(fromX + a.x) / 2} ${y + d * 6} ${a.x - HEAD - 1} ${y}`} />);
+      }
+      if (a.n.note.hammer || a.n.note.slide === "legato") {
+        const toX = next ? next.x : a.x + 22;
+        const toY = next ? next.y : a.y;
+        const y0 = Math.min(a.y, toY) - 7;
+        out.push(<path key={`sl${key}`} className="sp-slur" d={`M${a.x + 1} ${a.y - 6} Q${(a.x + toX) / 2} ${y0 - 7} ${toX - 1} ${toY - 6}`} />);
+      }
+      const sl = a.n.note.slide;
+      if ((sl === "shift" || sl === "legato") && next) {
+        out.push(<line key={`sh${key}`} className="sp-slide" x1={a.x + HEAD + 3} x2={next.x - HEAD - 3} y1={a.y} y2={next.y} />);
+      }
+    });
+  });
+  return <g className="sp-std">{out}</g>;
+}
+
+/** A notehead: filled for quarters and shorter, open for halves and whole notes; a cross for a
+ * dead note, a diamond for a harmonic, in brackets when a ghost. */
+function noteHead(key: string, x: number, y: number, value: number, n: ScoreNote): React.ReactNode {
+  let shape: React.ReactNode;
+  if (n.dead) shape = <path className="sp-head-x" d={`M${x - 3.6} ${y - 3.6} L${x + 3.6} ${y + 3.6} M${x - 3.6} ${y + 3.6} L${x + 3.6} ${y - 3.6}`} />;
+  else if (n.harmonic) shape = <path className={value >= 4 ? "sp-nh" : "sp-nh-o"} d={`M${x} ${y - 4.4} L${x + HEAD} ${y} L${x} ${y + 4.4} L${x - HEAD} ${y} Z`} />;
+  else if (value <= 1) shape = <ellipse className="sp-nh-o whole" cx={x} cy={y} rx={HEAD + 0.8} ry={3.6} />;
+  else shape = <ellipse className={value >= 4 ? "sp-nh" : "sp-nh-o"} cx={x} cy={y} rx={HEAD} ry={3.2} transform={`rotate(-22 ${x} ${y})`} />;
+  return (
+    <g key={key} className={n.ghost ? "ghost" : undefined}>
+      {shape}
+      {n.ghost && (
+        <>
+          <text className="sp-tiny" x={x - HEAD - 4} y={y} dominantBaseline="central" textAnchor="middle">
+            (
+          </text>
+          <text className="sp-tiny" x={x + HEAD + 4} y={y} dominantBaseline="central" textAnchor="middle">
+            )
+          </text>
+        </>
+      )}
+    </g>
+  );
+}
+
+/** A sharp (1), flat (-1), natural (0), double sharp (2) or double flat (-2), centred at (x, y). */
+function accGlyph(key: string, acc: number, x: number, y: number): React.ReactNode {
+  if (acc === 1)
+    return (
+      <g key={key} className="sp-acc">
+        <path d={`M${x - 1.6} ${y - 8} V${y + 7.5} M${x + 1.6} ${y - 7.5} V${y + 8}`} />
+        <path className="thick" d={`M${x - 3.6} ${y - 1.8} L${x + 3.6} ${y - 4} M${x - 3.6} ${y + 4} L${x + 3.6} ${y + 1.8}`} />
+      </g>
+    );
+  if (acc === -1 || acc === -2) {
+    const one = (dx: number) => `M${x - 2.4 + dx} ${y - 10} V${y + 3.6} C${x + 3.6 + dx} ${y + 0.4} ${x + 3.6 + dx} ${y - 4.8} ${x - 2.4 + dx} ${y - 1.4}`;
+    return (
+      <g key={key} className="sp-acc">
+        <path d={acc === -1 ? one(0) : one(-3) + one(3)} />
+      </g>
+    );
+  }
+  if (acc === 0)
+    return (
+      <g key={key} className="sp-acc">
+        <path d={`M${x - 2} ${y - 7.5} V${y + 3.6} M${x + 2} ${y - 3.6} V${y + 7.5}`} />
+        <path className="thick" d={`M${x - 2} ${y - 1.4} L${x + 2} ${y - 3} M${x - 2} ${y + 3} L${x + 2} ${y + 1.4}`} />
+      </g>
+    );
+  return (
+    <g key={key} className="sp-acc">
+      <path className="thick" d={`M${x - 2.6} ${y - 2.6} L${x + 2.6} ${y + 2.6} M${x - 2.6} ${y + 2.6} L${x + 2.6} ${y - 2.6}`} />
+    </g>
+  );
+}
+
+/** The treble clef (its curl round the G line) or the bass clef (its dots round the F line), an
+ * 8 under each: guitar and bass sound an octave below where they are written. `x` its middle. */
+function clefGlyph(key: string, clef: Clef, x: number, top: number): React.ReactNode {
+  if (clef === "treble8") {
+    const g = top + 3 * LINE; // the G line
+    const p = (dx: number, dy: number) => `${x + dx} ${g + dy}`;
+    const d =
+      `M${p(1.2, 1)} C${p(-4.2, 1.6)} ${p(-3.4, -7)} ${p(1.4, -7.2)} ` +
+      `C${p(7.6, -7.4)} ${p(8.6, 3)} ${p(2.6, 6.6)} ` +
+      `C${p(-4.4, 10)} ${p(-10, 3.4)} ${p(-7.8, -4)} ` +
+      `C${p(-5.8, -10.6)} ${p(2.4, -15)} ${p(4.2, -22)} ` +
+      `C${p(5.6, -27.6)} ${p(4.4, -33.6)} ${p(2, -33.6)} ` +
+      `C${p(-1, -33.6)} ${p(-2.6, -27)} ${p(-1.6, -20)} ` +
+      `L${p(2.6, 14)} ` +
+      `C${p(3.2, 19)} ${p(-1.2, 21)} ${p(-4.4, 18)}`;
+    return (
+      <g key={key} className="sp-clefg">
+        <path d={d} />
+        <circle cx={x - 3} cy={g + 16.6} r={2.6} />
+        <text className="sp-clef8" x={x} y={top + STAFF + 21} textAnchor="middle">
+          8
+        </text>
+      </g>
+    );
+  }
+  const f = top + LINE; // the F line
+  return (
+    <g key={key} className="sp-clefg">
+      <circle cx={x - 5} cy={f + 0.6} r={3} />
+      <path className="bass" d={`M${x - 7.6} ${f} C${x - 7.6} ${f - 8}, ${x + 8} ${f - 9}, ${x + 8} ${f + 2} C${x + 8} ${f + 12}, ${x} ${f + 20}, ${x - 8} ${f + 24}`} />
+      <circle cx={x + 12} cy={f - HALF} r={1.5} />
+      <circle cx={x + 12} cy={f + HALF} r={1.5} />
+      <text className="sp-clef8" x={x} y={top + STAFF + 14} textAnchor="middle">
+        8
+      </text>
+    </g>
+  );
+}
+
 /** A drum part's system: five lines, each note at its drum's place with its notehead, stems up
  * to beams over the staff. */
 function DrumSystem(props: SysProps) {
@@ -911,7 +1356,7 @@ function DrumSystem(props: SysProps) {
   out.push(...heading(props, x0, top));
   s.bars.forEach((bar) => {
     const mb = score.bars[bar.m];
-    out.push(...barFrame(s, score, bar, props.first, x0, top, staff, altY));
+    out.push(...barFrame(s, score, bar, props.first, x0, top, staff, altY, true));
     const lowest = new Map<BeatBox, number>();
     bar.beats.forEach((b) => {
       const x = bar.x + b.x + ANCHOR;
@@ -952,7 +1397,7 @@ function DrumSystem(props: SysProps) {
         }
       }
     });
-    out.push(...rhythm(`r${bar.m}`, bar, mb, { from: (b) => lowest.get(b) ?? bottom, end: beamY, up: true, restY: top + staff / 2 }));
+    out.push(...rhythm(`r${bar.m}`, bar, mb, { from: (b) => lowest.get(b) ?? bottom, end: () => beamY, up: () => true, restY: top + staff / 2 }));
   });
   return <g>{out}</g>;
 }
@@ -1024,7 +1469,7 @@ function heading({ s, score, first, focus }: SysProps, x0: number, top: number):
 
 /** A bar's lines, repeats, time signature, ending bracket and section label, for any staff
  * from `top`, `staff` high. */
-function barFrame(s: Staff, score: Score, bar: BarBox, first: boolean, x0: number, top: number, staff: number, altY: number): React.ReactNode[] {
+function barFrame(s: Staff, score: Score, bar: BarBox, first: boolean, x0: number, top: number, staff: number, altY: number, furniture: boolean): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const mb = score.bars[bar.m];
   const bx = bar.x;
@@ -1053,16 +1498,16 @@ function barFrame(s: Staff, score: Score, bar: BarBox, first: boolean, x0: numbe
   if (bar.timeSig) {
     const tx = bx + (mb.repeatOpen ? REPEAT : 0) + TIMESIG / 2 + 2;
     out.push(
-      <text key={`tn${bar.m}`} className="sp-timesig" x={tx} y={top + staff * 0.28} dominantBaseline="central" textAnchor="middle">
+      <text key={`tn${bar.m}`} className={`sp-timesig${staff === STAFF ? " std" : ""}`} x={tx} y={top + staff * (staff === STAFF ? 0.25 : 0.28)} dominantBaseline="central" textAnchor="middle">
         {mb.num}
       </text>,
-      <text key={`td${bar.m}`} className="sp-timesig" x={tx} y={top + staff * 0.72} dominantBaseline="central" textAnchor="middle">
+      <text key={`td${bar.m}`} className={`sp-timesig${staff === STAFF ? " std" : ""}`} x={tx} y={top + staff * (staff === STAFF ? 0.75 : 0.72)} dominantBaseline="central" textAnchor="middle">
         {mb.den}
       </text>,
     );
   }
   // alternate ending (over the first staff)
-  if (mb.alternate && s.alt) {
+  if (mb.alternate && s.alt && furniture) {
     const passes = [1, 2, 3, 4, 5, 6, 7, 8].filter((p) => (mb.alternate ?? 0) & (1 << (p - 1)));
     const prev = score.bars[bar.m - 1];
     const startsHere = !prev || prev.alternate !== mb.alternate;
@@ -1077,7 +1522,7 @@ function barFrame(s: Staff, score: Score, bar: BarBox, first: boolean, x0: numbe
     }
   }
   // section
-  if (mb.section && s.names) {
+  if (mb.section && s.names && furniture) {
     const sx = first && bar.m === s.bars[0].m ? Math.max(bx, x0 + 60) : bx;
     const w = 14 + 7 * [...mb.section].length;
     out.push(
@@ -1122,35 +1567,34 @@ function runs(key: string, spans: [number, number][], label: string, y: number):
 
 const LEVELS = (value: number) => Math.max(0, Math.round(Math.log2(value / 4))); // 8 → 1 beam, 16 → 2…
 
-/** Where the rhythm goes: under the strings for tab, stems up from the noteheads for drums. */
+/** Where the rhythm goes: under the strings for tab, stems up from the noteheads for drums,
+ * either way from the noteheads on the five lines. */
 type Stems = {
   /** Where a beat's stem starts. */
   from: (b: BeatBox) => number;
-  /** Where every stem ends, at the beams. */
-  end: number;
-  up: boolean;
+  /** Where its stem ends, at the beams (the same for every beat of a beamed group). */
+  end: (b: BeatBox) => number;
+  up: (b: BeatBox) => boolean;
   /** The middle of a rest. */
   restY: number;
+  /** The stem this far right of the beat's place (beside the notehead). */
+  x?: (b: BeatBox) => number;
+  /** Half notes with a short stem, as tab writes them. */
+  short?: boolean;
+  /** Dots drawn by the caller. */
+  noDots?: boolean;
 };
 
-/** Stems, beams, flags, dots, tuplets and rests. */
-function rhythm(key: string, bar: BarBox, mb: MasterBar, st: Stems): React.ReactNode[] {
-  const out: React.ReactNode[] = [];
-  const { end } = st;
-  const dir = st.up ? -1 : 1; // the way the stems go
+/** Beam groups: notes of an eighth or shorter within the same beat of the bar. */
+function beamGroups(beats: BeatBox[], mb: MasterBar): BeatBox[][] {
   const compound = mb.den === 8 && mb.num % 3 === 0 && mb.num > 3;
   const group = compound ? (3 * 3840) / 8 : 960;
-  const beats = bar.beats.filter((b) => b.i >= 0);
-  const xOf = (b: BeatBox) => bar.x + b.x + ANCHOR;
-  const isNote = (b: BeatBox) => (b.b.notes?.length ?? 0) > 0;
-
-  // beam groups: notes of an eighth or shorter within the same beat of the bar
   const groups: BeatBox[][] = [];
   let cur: BeatBox[] = [];
   let curG = -1;
   for (const b of beats) {
     const g = Math.floor(b.tick / group);
-    const beamable = isNote(b) && b.b.dur.value >= 8;
+    const beamable = (b.b.notes?.length ?? 0) > 0 && b.b.dur.value >= 8;
     if (!beamable || g !== curG) {
       if (cur.length) groups.push(cur);
       cur = [];
@@ -1161,6 +1605,16 @@ function rhythm(key: string, bar: BarBox, mb: MasterBar, st: Stems): React.React
     } else curG = -1;
   }
   if (cur.length) groups.push(cur);
+  return groups;
+}
+
+/** Stems, beams, flags, dots, tuplets and rests. */
+function rhythm(key: string, bar: BarBox, mb: MasterBar, st: Stems): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const beats = bar.beats.filter((b) => b.i >= 0);
+  const xOf = (b: BeatBox) => bar.x + b.x + ANCHOR + (st.x?.(b) ?? 0);
+  const isNote = (b: BeatBox) => (b.b.notes?.length ?? 0) > 0;
+  const groups = beamGroups(beats, mb);
   const inGroup = new Map<BeatBox, BeatBox[]>();
   groups.forEach((g) => g.forEach((b) => inGroup.set(b, g)));
 
@@ -1168,30 +1622,37 @@ function rhythm(key: string, bar: BarBox, mb: MasterBar, st: Stems): React.React
     const x = xOf(b);
     const v = b.b.dur.value;
     const k = `${key}.${b.i}`;
+    const end = st.end(b);
+    const dir = st.up(b) ? -1 : 1;
     if (!isNote(b)) {
-      out.push(rest(k, x, st.restY, v));
+      // a bar's only rest, whole, sits in the middle of the bar
+      const whole = beats.length === 1 && v === 1;
+      out.push(rest(k, whole ? bar.x + bar.lead + (bar.w - bar.lead) / 2 : bar.x + b.x + ANCHOR, st.restY, v));
       continue;
     }
     if (v >= 2) {
       const top = st.from(b);
-      out.push(<line key={`${k}s`} className="sp-stem" x1={x} x2={x} y1={top} y2={v === 2 && !st.up ? (top + end) / 2 : end} />);
+      out.push(<line key={`${k}s`} className="sp-stem" x1={x} x2={x} y1={top} y2={v === 2 && st.short ? (top + end) / 2 : end} />);
     }
     const g = inGroup.get(b);
     if (v >= 8 && (!g || g.length === 1)) {
-      for (let l = 0; l < LEVELS(v); l++) out.push(<path key={`${k}f${l}`} className="sp-flag" d={`M${x} ${end - dir * l * 4} q4 ${-2 * dir} 6 ${-7 * dir}`} />);
+      for (let l = 0; l < LEVELS(v); l++) out.push(<path key={`${k}f${l}`} className="sp-flag" d={`M${x} ${end - dir * l * 5} c1 ${-3 * dir} 7 ${-5 * dir} 6 ${-11 * dir}`} />);
     }
-    if (b.b.dur.dots) {
-      for (let d = 0; d < b.b.dur.dots; d++) out.push(<circle key={`${k}d${d}`} className="sp-dot" cx={x + 4 + d * 3.5} cy={st.up ? st.from(b) : v <= 2 ? (st.from(b) + end) / 2 + 2 : end - 3} r={1.2} />);
+    if (b.b.dur.dots && !st.noDots) {
+      const up = st.up(b);
+      for (let d = 0; d < b.b.dur.dots; d++) out.push(<circle key={`${k}d${d}`} className="sp-dot" cx={x + 4 + d * 3.5} cy={up ? st.from(b) : v <= 2 && st.short ? (st.from(b) + end) / 2 + 2 : end - 3} r={1.2} />);
     }
   }
   // beams
   groups.forEach((g, gi) => {
     if (g.length < 2) return;
     const k = `${key}.g${gi}`;
+    const end = st.end(g[0]);
+    const dir = st.up(g[0]) ? -1 : 1;
     out.push(<line key={`${k}p`} className="sp-beam" x1={xOf(g[0])} x2={xOf(g[g.length - 1])} y1={end} y2={end} />);
     const maxL = Math.max(...g.map((b) => LEVELS(b.b.dur.value)));
     for (let l = 1; l < maxL; l++) {
-      const y = end - dir * l * 4;
+      const y = end - dir * l * 4.5;
       g.forEach((b, i) => {
         if (LEVELS(b.b.dur.value) <= l) return;
         const next = g[i + 1];
@@ -1199,20 +1660,21 @@ function rhythm(key: string, bar: BarBox, mb: MasterBar, st: Stems): React.React
         if (next && LEVELS(next.b.dur.value) > l) {
           out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(next)} y1={y} y2={y} />);
         } else if (!(prev && LEVELS(prev.b.dur.value) > l)) {
-          const dir = next ? 1 : -1;
-          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(b) + dir * 6} y1={y} y2={y} />);
+          const side = next ? 1 : -1;
+          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(b) + side * 6} y1={y} y2={y} />);
         }
       });
     }
   });
-  // tuplets: a number under each run of beats with the same tuplet
+  // tuplets: a number beyond the beams of each run of beats with the same tuplet
   let run: BeatBox[] = [];
   const flushRun = () => {
     if (run.length) {
       const tup = run[0].b.dur.tuplet!;
       const x = (xOf(run[0]) + xOf(run[run.length - 1])) / 2;
+      const up = st.up(run[0]);
       out.push(
-        <text key={`${key}t${run[0].i}`} className="sp-tiny" x={x} y={st.up ? end - 4 : end + 9} textAnchor="middle">
+        <text key={`${key}t${run[0].i}`} className="sp-tiny" x={x} y={up ? st.end(run[0]) - 4 : st.end(run[0]) + 9} textAnchor="middle">
           {tup[0]}
         </text>,
       );

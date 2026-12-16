@@ -95,12 +95,25 @@ export default function App() {
   const narrow = useNarrow();
   const [drawer, setDrawer] = useState(false);
   useEffect(() => setDrawer(false), [narrow]);
+  /** On the score page the list has its own state, folded unless asked for: the page takes the room. */
+  const [listHiddenScore, setListHiddenScoreState] = useState(() => localStorage.getItem("prisjam.listHiddenScore") !== "0");
+  const onScore = page !== null && mode === "songs";
+  const onScoreRef = useRef(onScore);
+  onScoreRef.current = onScore;
+  const storeListHidden = (h: boolean) => {
+    if (onScoreRef.current) {
+      localStorage.setItem("prisjam.listHiddenScore", h ? "1" : "0");
+      setListHiddenScoreState(h);
+    } else {
+      localStorage.setItem("prisjam.listHidden", h ? "1" : "0");
+      setListHiddenState(h);
+    }
+  };
   const setListHidden = (h: boolean) => {
     if (narrow) return setDrawer(!h);
-    localStorage.setItem("prisjam.listHidden", h ? "1" : "0");
-    setListHiddenState(h);
+    storeListHidden(h);
   };
-  const listGone = narrow ? !drawer : listHidden;
+  const listGone = narrow ? !drawer : onScore ? listHiddenScore : listHidden;
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
@@ -802,13 +815,12 @@ export default function App() {
   const openExport = () => canExport && setShowExport(true);
   const narrowRef = useRef(narrow);
   narrowRef.current = narrow;
+  const listGoneRef = useRef(listGone);
+  listGoneRef.current = listGone;
   const toggleList = () => {
     setMode("songs");
     if (narrowRef.current) return setDrawer((d) => !d);
-    setListHiddenState((h) => {
-      localStorage.setItem("prisjam.listHidden", h ? "0" : "1");
-      return !h;
-    });
+    storeListHidden(!listGoneRef.current);
   };
   const keys = useRef({ mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList, showExport });
   keys.current = { mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList, showExport };
@@ -934,7 +946,7 @@ export default function App() {
   const atMaxZoom = dur ? view.span <= Math.min(MIN_SPAN, dur) + 0.01 : true;
 
   return (
-    <div className={`shell${mode === "tabs" || (listGone && !docked) ? " no-list" : ""}${narrow && !docked ? " narrow" : ""}`}>
+    <div className={`shell${mode === "tabs" || (listGone && !docked) ? " no-list" : ""}${narrow && !docked ? " narrow" : ""}${onScore && track ? " on-score" : ""}`}>
       <nav className="rail" aria-label={t("Sections of the app")}>
         <div className="rail-logo">
           <Logo />
