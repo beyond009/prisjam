@@ -688,25 +688,35 @@ struct Mark {
 
 /// Writes the score's tracks of these stems (as edited, or made from the notes) as one Guitar
 /// Pro 5 file, guitars before bass (the first track has the chord names over it), then the drum
-/// parts of a tab laid onto the song, with the sections as markers.
+/// parts of a tab laid onto the song, with the sections as markers. The file also goes into the
+/// tab library (in place of one exported from the song before): the tab it puts there.
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 fn notes_export_gp5(
     state: State<'_, AppState>,
     scores: State<'_, tabs::ScoreState>,
+    tabs_lib: State<'_, tablib::TabLib>,
     id: String,
+    title: String,
     stems: Vec<String>,
     path: String,
     sections: Vec<Mark>,
     chords: Vec<Mark>,
-) -> CmdResult<()> {
-    let run = || -> Result<()> {
+) -> CmdResult<Option<tablib::LocalTab>> {
+    let run = || -> Result<Option<tablib::LocalTab>> {
         let mut score = tabs::for_export(&state, &scores, &id, sections, chords)?;
         score.tracks.retain(|t| t.stem.as_ref().is_some_and(|s| stems.contains(s)));
         // a tab's drum parts go along with the chosen tracks; transcribed drums when chosen
         score.drums.retain(|t| t.stem.as_ref().is_none_or(|s| stems.contains(s)));
         anyhow::ensure!(!score.tracks.is_empty() || !score.drums.is_empty(), "no guitar, bass or drum notes to write");
-        std::fs::write(&path, score::gp::write(&score))?;
-        Ok(())
+        let bytes = score::gp::write(&score);
+        std::fs::write(&path, &bytes)?;
+        let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("tab.gp5");
+        // the file is saved whatever happens to the library's copy
+        Ok(tabs_lib
+            .put_from_song(&bytes, name, &title, &id)
+            .inspect_err(|e| eprintln!("the exported tab didn't go into the library: {e:#}"))
+            .ok())
     };
     run().map_err(err)
 }

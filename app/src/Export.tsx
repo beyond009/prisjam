@@ -144,8 +144,8 @@ export function ExportSheet({ id, title, stems, controls, notes, marks, onOpenMo
         if (!path) return;
         setBusy(true);
         const { sections, chords } = marks();
-        await api.exportGp5(id, picked, path, sections, chords);
-        onDone(t("Saved the tablature as a Guitar Pro file."));
+        const inLibrary = await api.exportGp5(id, title, picked, path, sections, chords);
+        onDone(inLibrary ? t("Saved the tablature as a Guitar Pro file, and put it in Tabs.") : t("Saved the tablature as a Guitar Pro file."));
       } else if (what === "midi") {
         const paths = picked.length === 1 ? await savePath(`${title} - ${label(picked[0])}`).then((p) => (p ? [p] : null)) : await folderPaths(picked.map(label));
         if (!paths) return;

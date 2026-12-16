@@ -190,6 +190,17 @@ impl TabLib {
         Ok(tab)
     }
 
+    /// A tab exported from a song, put in the library: in place of the one exported from it
+    /// before, under the same id (so the sounds chosen for its parts stay), else added.
+    pub fn put_from_song(&self, bytes: &[u8], name: &str, title: &str, song: &str) -> Result<LocalTab> {
+        let key = format!("song:{song}");
+        let old = self.read_index().into_iter().find(|t| t.site_path.as_deref() == Some(key.as_str()));
+        if let Some(t) = old {
+            self.remove(&t.id)?;
+        }
+        self.add(bytes, name, Some(title), None, None, Some(&key))
+    }
+
     pub fn remove(&self, id: &str) -> Result<()> {
         let _g = self.lock.lock().unwrap();
         let mut index = self.read_index();
@@ -694,6 +705,12 @@ mod tests {
         assert!(lib.add(b"not a tab", "y.gp5", None, None, None, None).is_err());
         lib.remove(&a.id).unwrap();
         assert_eq!(lib.list().len(), 1);
+        // exported from a song twice: one tab, the second in place of the first, under its id
+        let p = lib.put_from_song(&bytes, "Song.gp5", "My song", "song-1").unwrap();
+        assert_eq!(p.title, "My song");
+        let q = lib.put_from_song(&bytes, "Song.gp5", "My song", "song-1").unwrap();
+        assert_eq!(q.id, p.id);
+        assert_eq!(lib.list().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

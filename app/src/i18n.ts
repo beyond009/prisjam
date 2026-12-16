@@ -991,6 +991,7 @@ const ZH: Record<string, string> = {
   "Count in before playing (right-click: one bar or two)": "播放前先数拍（右键：数一小节或两小节）",
   "Show the fretboard": "显示指板",
   "Hide the fretboard": "收起指板",
+  "Saved the tablature as a Guitar Pro file, and put it in Tabs.": "已保存为 Guitar Pro 文件，也放进了谱库。",
   "Staff + tab": "五线谱 + 六线谱",
   "Staff": "五线谱",
   "Tab": "六线谱",

@@ -306,8 +306,10 @@ export const api = {
   /** `null`: as found. */
   tuningSet: (id: string, tuning: Tuned | null) => invoke<void>("tuning_set", { id, tuning }),
   /** Guitar and bass stems as tablature, guitars first; sections and chords as shown. */
-  exportGp5: (id: string, stems: string[], path: string, sections: Mark[], chords: Mark[]) =>
-    invoke<void>("notes_export_gp5", { id, stems, path, sections, chords }),
+  /** Also puts the tab in the tab library (in place of one exported from the song before): the
+   * tab there, or null if it couldn't go in. */
+  exportGp5: (id: string, title: string, stems: string[], path: string, sections: Mark[], chords: Mark[]) =>
+    invoke<LocalTab | null>("notes_export_gp5", { id, title, stems, path, sections, chords }),
   /** Writes each file from the stems at the given gains (WAV, or FLAC by extension); returns
    * how many dB the export was turned down so nothing clips. */
   exportAudio: (id: string, files: { path: string; gains: Record<string, number> }[]) =>
