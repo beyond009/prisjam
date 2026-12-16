@@ -7180,3 +7180,45 @@ button.tablib-by:hover {
 .sp-std .sp-beam {
   stroke-width: 3.2;
 }
+
+/* into the score and back: one button on the stems, the way back before the title */
+.open-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-weight: 650;
+}
+.open-score svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+.open-score svg circle {
+  fill: currentColor;
+}
+.back-to-stems {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  margin-right: -10px;
+  padding: 0 10px 0 6px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.back-to-stems:hover {
+  color: var(--bone);
+}
+.back-to-stems svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

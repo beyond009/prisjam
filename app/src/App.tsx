@@ -1079,6 +1079,15 @@ export default function App() {
             <section className="head">
               <div className="head-text">
                 <div className="title-row">
+                  {page !== null && (
+                    // the score is a place gone into from the stems: the way back, before the title
+                    <button className="quiet back-to-stems" onClick={() => setPage(null)} title={t("Back to the stems (T)")}>
+                      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                        <path d="M8.5 2.5 4 7l4.5 4.5" />
+                      </svg>
+                      {t("Stems")}
+                    </button>
+                  )}
                   <h1>{track.title}</h1>
                   {songAnalysis ? (
                     <SongFacts a={songAnalysis} semitones={practice.semitones} speed={practice.speed} />
@@ -1096,21 +1105,16 @@ export default function App() {
               </div>
               <div className="actions">
                 {running && <button onClick={() => api.cancelSeparate(track.id)}>{t("Stop")}</button>}
-                <div className="views" role="tablist" aria-label={t("View")}>
-                  <button role="tab" aria-selected={page === null} className={page === null ? "on" : ""} onClick={() => setPage(null)} title={t("Stems (T)")}>
-                    {t("Stems")}
+                {page === null && (
+                  <button className="open-score" disabled={!ready} onClick={() => togglePage()} title={t("Read the song as a score (T)")}>
+                    <svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true">
+                      <path d="M1.5 3.5h12M1.5 6h12M1.5 8.5h12M1.5 11h12" />
+                      <circle cx="5" cy="8.5" r="1.6" />
+                      <path d="M6.6 8.5V2.6" />
+                    </svg>
+                    {t("Read the score")}
                   </button>
-                  <button
-                    role="tab"
-                    aria-selected={page !== null}
-                    className={page !== null ? "on" : ""}
-                    disabled={!ready}
-                    onClick={() => page === null && togglePage()}
-                    title={t("The tablature as a page (T)")}
-                  >
-                    {t("Score")}
-                  </button>
-                </div>
+                )}
                 <div className="menu-anchor">
                   <button
                     className="quiet icon menu-button"

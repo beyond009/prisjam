@@ -992,6 +992,8 @@ const ZH: Record<string, string> = {
   "Show the fretboard": "显示指板",
   "Hide the fretboard": "收起指板",
   "Saved the tablature as a Guitar Pro file, and put it in Tabs.": "已保存为 Guitar Pro 文件，也放进了谱库。",
+  "Read the song as a score (T)": "看这首歌的谱子（T）",
+  "Read the score": "看谱",
   "Staff + tab": "五线谱 + 六线谱",
   "Staff": "五线谱",
   "Tab": "六线谱",
