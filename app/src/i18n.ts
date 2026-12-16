@@ -89,6 +89,13 @@ export function t(en: string, vars?: Record<string, string | number>): string {
   return vars ? s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)) : s;
 }
 
+/** If `text` is one of these English strings, in English or in Chinese, that string in the
+ * language now; null otherwise. For names the app gave and saved translated. */
+export function relabel(text: string, english: readonly string[]): string | null {
+  for (const en of english) if (text === en || text === ZH[en]) return t(en);
+  return null;
+}
+
 /** Like t, but {name} placeholders can be elements: tn("Press {k} to mark", { k: <kbd>M</kbd> }). */
 export function tn(en: string, nodes: Record<string, ReactNode>): ReactNode[] {
   const s = keys((current === "zh" && ZH[en]) || en);

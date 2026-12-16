@@ -34,6 +34,7 @@ import {
   clampSpeed,
   nextSectionName,
   readPractice,
+  localSections,
   sameBinding,
   sectionAt,
   sectionRange,
@@ -66,7 +67,7 @@ function loadSettings(): Settings {
 }
 
 export default function App() {
-  useLang();
+  const uiLang = useLang();
   const [tracks, setTracks] = useState<Track[]>([]);
   const [selected, setSelected] = useState<string | null>(() => localStorage.getItem(SELECTED_KEY));
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -222,7 +223,8 @@ export default function App() {
         if (resume) await seekTo(resume);
         follow.current = true;
         setView(reveal(fit(l.duration), resume, l.duration));
-        const pr = readPractice(prefs.practice);
+        const read = readPractice(prefs.practice);
+        const pr = { ...read, sections: localSections(read.sections) };
         setControls(cs);
         setPractice(pr);
         setLoaded(l);
@@ -610,6 +612,13 @@ export default function App() {
   // ---------- practice actions ----------
 
   const updatePractice = useCallback((patch: Partial<Practice>) => setPractice((p) => ({ ...p, ...patch })), []);
+  // the section names the app gave follow the language when it changes (and are saved so)
+  useEffect(() => {
+    setPractice((p) => {
+      const sections = localSections(p.sections);
+      return sections === p.sections ? p : { ...p, sections };
+    });
+  }, [uiLang]);
 
   /** Sets the loop. Once it is final and on, a playhead outside it jumps to its start. */
   const setLoop = useCallback(

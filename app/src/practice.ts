@@ -1,7 +1,7 @@
 // Practice state for one song (loop, sections, speed, pitch, count-in, speed trainer), saved in
 // the song's prefs, plus helpers for snapping times to the beat grid.
 import type { Analysis } from "./api";
-import { t } from "./i18n";
+import { relabel, t } from "./i18n";
 
 export type Loop = { start: number; end: number; on: boolean };
 export type Section = { t: number; label: string };
@@ -38,6 +38,25 @@ export const SPEED_MAX = 1.5;
 export const SPEED_PRESETS = [0.5, 0.6, 0.7, 0.8, 0.9, 1];
 /** English; shown and saved translated (t). */
 export const SECTION_NAMES = ["Intro", "Verse", "Pre-chorus", "Chorus", "Bridge", "Solo", "Breakdown", "Outro"];
+
+/** A section's name in the language now when the app gave it (found sections, "Part A"; the
+ * names offered, "Chorus 2"), whichever language it was saved in; a name typed stays as it is. */
+export function sectionName(label: string): string {
+  const part = /^(?:Part|段落)\s*([A-Z]\d*)$/.exec(label);
+  if (part) return t("Part {letter}", { letter: part[1] });
+  const num = /^(.*?)(\s+\d+)?$/.exec(label)!;
+  const named = relabel(num[1], SECTION_NAMES);
+  return named ? named + (num[2] ?? "") : label;
+}
+
+/** The sections, the names the app gave in the language now; the same array when none changes. */
+export function localSections(sections: Section[]): Section[] {
+  const out = sections.map((s) => {
+    const label = sectionName(s.label);
+    return label === s.label ? s : { ...s, label };
+  });
+  return out.some((s, i) => s !== sections[i]) ? out : sections;
+}
 
 /** Whatever was saved (possibly by an older version), made whole. */
 export function readPractice(raw: unknown): Practice {
