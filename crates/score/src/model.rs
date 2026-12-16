@@ -218,9 +218,73 @@ pub(crate) fn strings(
     take: u32,
     tune: f32,
 ) -> Vec<f32> {
+    strings_in(score, ti, hand, rate, frames, take, tune, crate::sound::pieces(frames, rate))
+}
+
+/// `strings` in `n` pieces at once.
+#[allow(clippy::too_many_arguments)]
+fn strings_in(
+    score: &Score,
+    ti: usize,
+    hand: (ModelInstrument, Pickup, f32),
+    rate: u32,
+    frames: usize,
+    take: u32,
+    tune: f32,
+    n: usize,
+) -> Vec<f32> {
+    let played = played(score, ti, take);
+    let seed = |s: usize| (ti as u32) << 8 | (s as u32) | take << 16;
     let mut out = vec![0f32; frames];
-    for (s, events) in played(score, ti, take).iter().enumerate() {
-        string(events, hand, rate as f64, &mut out, (ti as u32) << 8 | (s as u32) | take << 16, tune);
+    if n <= 1 {
+        for (s, events) in played.iter().enumerate() {
+            string(events, 0, f64::INFINITY, hand, rate as f64, &mut out, 0, frames, seed(s), tune);
+        }
+    } else {
+        // A string that has stopped ringing starts again from rest, so what it plays between two
+        // rests (a phrase) can be played on its own: the phrases are played on every core, those
+        // starting in each stretch of the part together, and added up.
+        let mut stretches: Vec<Vec<(usize, Phrase)>> = vec![Vec::new(); n];
+        for (s, events) in played.iter().enumerate() {
+            for p in phrases(events, rate as f64, frames) {
+                stretches[(p.1 .0 * n / frames).min(n - 1)].push((s, p));
+            }
+        }
+        let sums: Vec<(usize, Vec<f32>)> = std::thread::scope(|sc| {
+            let jobs: Vec<_> = stretches
+                .iter()
+                .filter(|p| !p.is_empty())
+                .map(|p| {
+                    let played = &played;
+                    sc.spawn(move || {
+                        let from = p.iter().map(|x| x.1 .1 .0).min().unwrap_or(0);
+                        let to = p.iter().map(|x| x.1 .1 .1).max().unwrap_or(from);
+                        let mut buf = vec![0f32; to - from];
+                        for (s, (k, _)) in p {
+                            let ev = &played[*s];
+                            let after = ev.get(k.end).map_or(f64::INFINITY, |e| e.start);
+                            string(
+                                &ev[k.clone()],
+                                k.start,
+                                after,
+                                hand,
+                                rate as f64,
+                                &mut buf,
+                                from,
+                                frames,
+                                seed(*s),
+                                tune,
+                            );
+                        }
+                        (from, buf)
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().expect("the strings")).collect()
+        });
+        for (from, buf) in sums {
+            out[from..from + buf.len()].iter_mut().zip(&buf).for_each(|(o, x)| *o += x);
+        }
     }
     let (_, hz, q) = pickup(hand.0, hand.1);
     Filter::LowPass(hz, q).run(&mut out, rate);
@@ -228,8 +292,49 @@ pub(crate) fn strings(
     out
 }
 
+/// What a string plays between two rests: its events, and the frames it sounds in.
+type Phrase = (std::ops::Range<usize>, (usize, usize));
+
+/// A string's events cut where it has stopped ringing, as `string` plays them.
+fn phrases(events: &[Event], rate: f64, total: usize) -> Vec<Phrase> {
+    let mut out = Vec::new();
+    let mut first: Option<(usize, (usize, usize))> = None;
+    for (k, e) in events.iter().enumerate() {
+        let next = events.get(k + 1).map_or(f64::INFINITY, |n| n.start);
+        let from = (e.start * rate).round().max(0.0) as usize;
+        if from >= total {
+            break;
+        }
+        let damp_at = e.end.min(next);
+        let last = (next.min(damp_at + 0.6) * rate).round().min(total as f64) as usize;
+        let (k0, (lo, hi)) = first.get_or_insert((k, (from, from)));
+        (*lo, *hi) = ((*lo).min(from), (*hi).max(last));
+        let rest = (last as f64) < (next * rate).min(total as f64);
+        if rest || k + 1 == events.len() || (next * rate).round().max(0.0) as usize >= total {
+            out.push((*k0..k + 1, (*lo, *hi)));
+            first = None;
+        }
+    }
+    out
+}
+
 /// One string's events into `out` (added). `hand`: the instrument, its pickup and the attack.
-fn string(events: &[Event], hand: (ModelInstrument, Pickup, f32), rate: f64, out: &mut [f32], seed: u32, tune: f32) {
+/// `out` holds the frames from `origin` on; the part is `total` frames long. `k0`: where `events`
+/// start among the string's events (each pick is drawn by its place); `after`: when the event
+/// after them starts.
+#[allow(clippy::too_many_arguments)]
+fn string(
+    events: &[Event],
+    k0: usize,
+    after: f64,
+    hand: (ModelInstrument, Pickup, f32),
+    rate: f64,
+    out: &mut [f32],
+    origin: usize,
+    total: usize,
+    seed: u32,
+    tune: f32,
+) {
     let b = build(hand.0);
     let (pickup_at, _, _) = pickup(hand.0, hand.1);
     let attack = hand.2;
@@ -239,13 +344,14 @@ fn string(events: &[Event], hand: (ModelInstrument, Pickup, f32), rate: f64, out
     let mut ap = [(0f32, 0f32); 2];
     let hz = |p: f32| 440.0 * 2f64.powf((p + tune - 69.0) as f64 / 12.0);
     for (k, e) in events.iter().enumerate() {
-        let next = events.get(k + 1).map_or(f64::INFINITY, |n| n.start);
+        let kk = (k0 + k) as u32;
+        let next = events.get(k + 1).map_or(after, |n| n.start);
         let from = (e.start * rate).round().max(0.0) as usize;
-        if from >= out.len() {
+        if from >= total {
             break;
         }
         let damp_at = e.end.min(next);
-        let last = (next.min(damp_at + 0.6) * rate).round().min(out.len() as f64) as usize;
+        let last = (next.min(damp_at + 0.6) * rate).round().min(total as f64) as usize;
         let damp_n = (damp_at * rate) as usize;
         // the pick: a shaped pulse and some noise, one period long, through the comb of where
         // it strikes; harder picks and harder strokes are brighter
@@ -260,7 +366,7 @@ fn string(events: &[Event], hand: (ModelInstrument, Pickup, f32), rate: f64, out
             // the pick pushes the string and lets go: a smooth decay whose length sets how soft the
             // stroke is (its spectrum falls without notches), with a little scrape of noise
             let tau = (1.0 - bright) * 0.12 * len as f32 + 0.6;
-            let mut noise = seed.wrapping_mul(2_654_435_761) ^ (k as u32).wrapping_mul(40_503) | 1;
+            let mut noise = seed.wrapping_mul(2_654_435_761) ^ kk.wrapping_mul(40_503) | 1;
             let mut nlp = 0f32;
             let kn = 0.08 + 0.85 * bright;
             let noisy = if e.noisy { 1.0 } else { 0.06 + 0.12 * bright };
@@ -273,7 +379,7 @@ fn string(events: &[Event], hand: (ModelInstrument, Pickup, f32), rate: f64, out
                     (-(i as f32) / tau).exp() * (1.0 - noisy) + noisy * nlp
                 })
                 .collect();
-            let at = b.pick_at + 0.03 * (hash01(seed, k as u32, 3) - 0.5);
+            let at = b.pick_at + 0.03 * (hash01(seed, kk, 3) - 0.5);
             let pick = ((len as f32) * at).round().max(1.0) as usize;
             for i in (pick..len).rev() {
                 exc[i] -= exc[i - pick];
@@ -289,7 +395,8 @@ fn string(events: &[Event], hand: (ModelInstrument, Pickup, f32), rate: f64, out
         // the pick stops what was ringing first (quickly, not at once: that would click)
         let damper_n = if e.pluck > 0.0 { ((0.0015 * rate) as usize).min((period * 0.8) as usize) } else { 0 };
         let mut delays = (0.0f64, 0.0f64, f64::NAN);
-        for (j, o) in out.iter_mut().enumerate().take(last).skip(from) {
+        for j in from..last {
+            let o = &mut out[j - origin];
             let t = j as f64 / rate;
             let f = hz(e.pitch_at(t));
             let released = j >= damp_n;
@@ -333,7 +440,7 @@ fn string(events: &[Event], hand: (ModelInstrument, Pickup, f32), rate: f64, out
             // (a pickup is wide, so its notches are shallow)
             *o += v - PICKUP_DEPTH * read(&buf, w, 1.0 + (pickup_at as f64 * n).max(1.0));
         }
-        if (last as f64) < (next * rate).min(out.len() as f64) {
+        if (last as f64) < (next * rate).min(total as f64) {
             buf.iter_mut().for_each(|x| *x = 0.0);
             lp = 0.0;
             ap = [(0.0, 0.0); 2];
@@ -499,6 +606,47 @@ mod tests {
         let b = mono(&bass, &Model::preset("bass-finger").unwrap());
         let hz = pitch(&b[8820..30870], rate, 800, 1500);
         assert!((hz - 41.2).abs() < 41.2 * 0.008, "bass E {hz}");
+    }
+
+    #[test]
+    fn strings_played_in_pieces_sound_as_in_one_go() {
+        // 40 bars of 2 s: single notes, rests, bends and let-ring chords across the cuts
+        let mut s = guitar(Note::new(1, 5));
+        s.bars.clear();
+        s.tracks[0].bars.clear();
+        for b in 0..40usize {
+            let mut m = MasterBar::new(4, 4);
+            m.times = (0..=4).map(|i| b as f64 * 2.0 + i as f64 * 0.5).collect();
+            s.bars.push(m);
+            let beats = (0..4usize)
+                .map(|i| {
+                    let mut notes: Vec<Note> = vec![Note::new(1 + ((b + i) % 6) as u8, ((b * 5 + i) % 12) as u8)];
+                    if i == 2 {
+                        let at = |at: f32, semitones: f32| BendPoint { at, semitones };
+                        notes[0].bend = Some(Bend { points: vec![at(0.0, 0.0), at(0.5, 2.0), at(1.0, 2.0)] });
+                    }
+                    if b % 5 == 3 && i == 1 {
+                        notes.clear();
+                    }
+                    if b % 7 == 6 && i == 3 {
+                        notes = (1..=6).map(|st| Note { let_ring: true, ..Note::new(st, 3) }).collect();
+                    }
+                    Beat { dur: Duration::plain(4), notes, text: None, stroke: None, whammy: None, chord: None }
+                })
+                .collect();
+            s.tracks[0].bars.push(Bar { beats });
+        }
+        let hand = (ModelInstrument::Electric, Pickup::Bridge, 0.6);
+        let rate = 44_100;
+        let frames = rate as usize * 82;
+        let whole = strings_in(&s, 0, hand, rate, frames, 0, 0.0, 1);
+        let cut = strings_in(&s, 0, hand, rate, frames, 0, 0.0, 6);
+        let most = whole.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(most > 0.05, "{most}");
+        // the strings are added up in another order (a rounding apart), which the low cut after
+        // them, with its poles close to the unit circle, brings up to about -90 dB
+        let diff = whole.iter().zip(&cut).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(diff < 1e-4 * most, "{diff} of {most}");
     }
 
     #[test]

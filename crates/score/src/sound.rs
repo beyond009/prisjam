@@ -478,6 +478,42 @@ const ROOM_TIME: f32 = 0.6;
 /// is what makes a part sound hollow.
 /// `amount` scales what comes back from the walls and the room (1 = as the sampled sounds have it).
 pub(crate) fn room(left: &mut [f32], right: &mut [f32], rate: u32, amount: f32) {
+    room_in(left, right, rate, amount, pieces(left.len(), rate))
+}
+
+/// `room` in `n` pieces at once.
+fn room_in(left: &mut [f32], right: &mut [f32], rate: u32, amount: f32, n: usize) {
+    if n <= 1 {
+        return room_alone(left, right, rate, amount);
+    }
+    // in pieces, one per core; each piece first hears the 3 s before it: the room has gone
+    // quiet by then (60 dB down every ROOM_TIME), so the pieces join as one
+    let before = 3 * rate as usize;
+    let len = left.len();
+    let cuts: Vec<usize> = (0..=n).map(|k| k * len / n).collect();
+    let (l0, r0): (&[f32], &[f32]) = (left, right);
+    let done: Vec<[Vec<f32>; 2]> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = cuts
+            .windows(2)
+            .map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let from = a.saturating_sub(before);
+                sc.spawn(move || {
+                    let (mut l, mut r) = (l0[from..b].to_vec(), r0[from..b].to_vec());
+                    room_alone(&mut l, &mut r, rate, amount);
+                    [l.split_off(a - from), r.split_off(a - from)]
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().expect("the room")).collect()
+    });
+    for (k, [l, r]) in done.into_iter().enumerate() {
+        left[cuts[k]..cuts[k + 1]].copy_from_slice(&l);
+        right[cuts[k]..cuts[k + 1]].copy_from_slice(&r);
+    }
+}
+
+fn room_alone(left: &mut [f32], right: &mut [f32], rate: u32, amount: f32) {
     let at = |ms: f32| ((ms * rate as f32 / 1000.0) as usize).max(1);
     let scale = rate as f32 / 44_100.0;
     struct Comb {
@@ -556,50 +592,151 @@ fn render_take(
     take: u32,
     tune: f32,
 ) -> Result<[Vec<f32>; 2]> {
+    render_take_in(score, part, font, preset, rate, frames, take, tune, pieces(frames, rate))
+}
+
+/// `render_take` in `n` pieces at once.
+#[allow(clippy::too_many_arguments)]
+fn render_take_in(
+    score: &Score,
+    part: Part,
+    font: &Arc<SoundFont>,
+    preset: &Preset,
+    rate: u32,
+    frames: usize,
+    take: u32,
+    tune: f32,
+    n: usize,
+) -> Result<[Vec<f32>; 2]> {
     // the synthesizer's own reverb and chorus took most of the time; `room` stands in for them
     let mut settings = SynthesizerSettings::new(rate as i32);
     settings.enable_reverb_and_chorus = false;
-    let mut synth = Synthesizer::new(font, &settings).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    match part {
-        Part::Drums(_) => synth.process_midi_message(9, 0xC0, preset.preset as i32, 0),
-        Part::Track(ti) => {
-            let strings = score.tracks.get(ti).map_or(0, |t| t.strings.len());
-            let mut channels: Vec<u8> = (0..strings).flat_map(|s| string_channels(s, strings)).collect();
-            channels.dedup();
-            for ch in channels {
-                let ch = ch as i32;
-                // bank select (MSB), the program, and the bend range (RPN 0, in semitones)
-                synth.process_midi_message(ch, 0xB0, 0x00, (preset.bank.min(127)) as i32);
-                synth.process_midi_message(ch, 0xC0, preset.preset as i32, 0);
-                synth.process_midi_message(ch, 0xB0, 0x65, 0);
-                synth.process_midi_message(ch, 0xB0, 0x64, 0);
-                synth.process_midi_message(ch, 0xB0, 0x06, BEND_RANGE as i32);
-                synth.process_midi_message(ch, 0xB0, 0x26, 0);
+    let synth = || -> Result<Synthesizer> {
+        let mut synth = Synthesizer::new(font, &settings).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        match part {
+            Part::Drums(_) => synth.process_midi_message(9, 0xC0, preset.preset as i32, 0),
+            Part::Track(ti) => {
+                let strings = score.tracks.get(ti).map_or(0, |t| t.strings.len());
+                let mut channels: Vec<u8> = (0..strings).flat_map(|s| string_channels(s, strings)).collect();
+                channels.dedup();
+                for ch in channels {
+                    let ch = ch as i32;
+                    // bank select (MSB), the program, and the bend range (RPN 0, in semitones)
+                    synth.process_midi_message(ch, 0xB0, 0x00, (preset.bank.min(127)) as i32);
+                    synth.process_midi_message(ch, 0xC0, preset.preset as i32, 0);
+                    synth.process_midi_message(ch, 0xB0, 0x65, 0);
+                    synth.process_midi_message(ch, 0xB0, 0x64, 0);
+                    synth.process_midi_message(ch, 0xB0, 0x06, BEND_RANGE as i32);
+                    synth.process_midi_message(ch, 0xB0, 0x26, 0);
+                }
             }
         }
+        Ok(synth)
+    };
+    let evs = events(score, part, take, tune);
+    let frame = |t: f64| ((t * rate as f64) as usize).min(frames);
+    if n <= 1 {
+        return Ok(play_span(&mut synth()?, &evs, frame, 0, frames));
     }
-    let mut left = vec![0f32; frames];
-    let mut right = vec![0f32; frames];
-    let mut at = 0usize;
+    // A long part is played in pieces, one per core. Each piece starts where every note still
+    // sounding at its start was struck (a note rings for `tail` after it is let go), so it plays
+    // those notes as they were played; the synthesizer works in blocks of 64 frames, and the pieces
+    // start on a block, so every note comes out as it does when the part is played in one go.
+    let tail = rate as usize * if matches!(part, Part::Drums(_)) { 6 } else { 3 };
+    let mut held: std::collections::HashMap<(u8, u8), Vec<usize>> = std::collections::HashMap::new();
+    let mut notes: Vec<(usize, usize)> = Vec::new();
+    for &(t, ch, msg) in &evs {
+        match msg {
+            Msg::On(key, _) => held.entry((ch, key)).or_default().push(frame(t)),
+            Msg::Off(key) => {
+                notes.extend(held.remove(&(ch, key)).unwrap_or_default().into_iter().map(|on| (on, frame(t))))
+            }
+            Msg::Bend(_) => {}
+        }
+    }
+    notes.extend(held.into_values().flatten().map(|on| (on, usize::MAX)));
+    let cuts: Vec<usize> = (0..=n).map(|k| if k == n { frames } else { k * frames / n / BLOCK * BLOCK }).collect();
+    let played: Vec<Result<[Vec<f32>; 2]>> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = cuts
+            .windows(2)
+            .map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let from = notes
+                    .iter()
+                    .filter(|&&(on, off)| on < a && off.saturating_add(tail) > a)
+                    .map(|n| n.0)
+                    .fold(a, usize::min)
+                    / BLOCK
+                    * BLOCK;
+                let (evs, synth) = (&evs, &synth);
+                sc.spawn(move || -> Result<[Vec<f32>; 2]> {
+                    let [l, r] = play_span(&mut synth()?, evs, frame, from, b);
+                    Ok([l[a - from..].to_vec(), r[a - from..].to_vec()])
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("rendering failed")))).collect()
+    });
+    let mut left = Vec::with_capacity(frames);
+    let mut right = Vec::with_capacity(frames);
+    for p in played {
+        let [l, r] = p?;
+        left.extend(l);
+        right.extend(r);
+    }
+    Ok([left, right])
+}
+
+/// The synthesizer renders in blocks of this many frames.
+const BLOCK: usize = 64;
+
+/// How many pieces to play a stretch of `frames` in at once: one per core, none shorter than
+/// ten seconds.
+pub(crate) fn pieces(frames: usize, rate: u32) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    cores.min(frames / (10 * rate as usize).max(1)).max(1)
+}
+
+/// What sounds from frame `from` to `to`, with the events played on `synth`; before `from` it
+/// takes only the bends, so each string's channel is bent as it was there.
+fn play_span(
+    synth: &mut Synthesizer,
+    evs: &[Ev],
+    frame: impl Fn(f64) -> usize,
+    from: usize,
+    to: usize,
+) -> [Vec<f32>; 2] {
+    let mut left = vec![0f32; to - from];
+    let mut right = vec![0f32; to - from];
+    let mut at = from;
     let mut block = |synth: &mut Synthesizer, upto: usize, at: &mut usize| {
         while *at < upto {
             let n = (upto - *at).min(4096);
-            synth.render(&mut left[*at..*at + n], &mut right[*at..*at + n]);
+            synth.render(&mut left[*at - from..*at - from + n], &mut right[*at - from..*at - from + n]);
             *at += n;
         }
     };
-    for (t, ch, msg) in events(score, part, take, tune) {
-        let frame = ((t * rate as f64) as usize).min(frames);
-        block(&mut synth, frame, &mut at);
+    for &(t, ch, msg) in evs {
+        let f = frame(t);
         let ch = ch as i32;
+        if f < from {
+            if let Msg::Bend(v) = msg {
+                synth.process_midi_message(ch, 0xE0, (v & 0x7F) as i32, (v >> 7) as i32);
+            }
+            continue;
+        }
+        if f > to {
+            break;
+        }
+        block(synth, f, &mut at);
         match msg {
             Msg::On(key, vel) => synth.note_on(ch, key as i32, vel as i32),
             Msg::Off(key) => synth.note_off(ch, key as i32),
             Msg::Bend(v) => synth.process_midi_message(ch, 0xE0, (v & 0x7F) as i32, (v >> 7) as i32),
         }
     }
-    block(&mut synth, frames, &mut at);
-    Ok([left, right])
+    block(synth, to, &mut at);
+    [left, right]
 }
 
 #[cfg(test)]
@@ -713,6 +850,55 @@ mod tests {
             let spread = second[2].0 - second[0].0;
             assert!(spread > 0.004 && spread < 0.03, "{spread}");
         }
+    }
+
+    #[test]
+    fn a_long_part_played_in_pieces_sounds_as_in_one_go() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src-tauri/sounds/basic.sf2");
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let font = load(&bytes).unwrap();
+        // 30 bars of 2 s over every string: bends, let-ring chords held across the cuts
+        let mut s = guitar(vec![]);
+        s.bars.clear();
+        s.tracks[0].bars.clear();
+        for b in 0..30usize {
+            let mut m = MasterBar::new(4, 4);
+            m.times = (0..=4).map(|i| b as f64 * 2.0 + i as f64 * 0.5).collect();
+            s.bars.push(m);
+            let beats = (0..4usize)
+                .map(|i| {
+                    let mut notes: Vec<Note> = vec![Note::new(1 + ((b + i) % 6) as u8, ((b * 3 + i) % 12) as u8)];
+                    if i == 1 {
+                        let at = |at: f32, semitones: f32| BendPoint { at, semitones };
+                        notes[0].bend = Some(Bend { points: vec![at(0.0, 0.0), at(0.5, 1.0), at(1.0, 2.0)] });
+                    }
+                    if b % 7 == 6 && i == 3 {
+                        notes = (1..=6).map(|st| Note { let_ring: true, ..Note::new(st, 2) }).collect();
+                    }
+                    Beat { dur: Duration::plain(4), notes, text: None, stroke: None, whammy: None, chord: None }
+                })
+                .collect();
+            s.tracks[0].bars.push(Bar { beats });
+        }
+        let rate = 44_100;
+        let frames = rate as usize * 62;
+        let clean = Preset { bank: 0, preset: 27, name: String::new() };
+        let whole = render_take_in(&s, Part::Track(0), &font, &clean, rate, frames, 0, 0.0, 1).unwrap();
+        let cut = render_take_in(&s, Part::Track(0), &font, &clean, rate, frames, 0, 0.0, 5).unwrap();
+        let most = |x: &[f32]| x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(most(&whole[0]) > 0.05);
+        for c in 0..2 {
+            let diff = whole[c].iter().zip(&cut[c]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert_eq!(whole[c].len(), cut[c].len());
+            assert!(diff < 1e-6, "{diff}");
+        }
+        // and the room, in pieces
+        let [mut l1, mut r1] = whole.clone();
+        let [mut l2, mut r2] = whole;
+        room_in(&mut l1, &mut r1, rate, 1.0, 1);
+        room_in(&mut l2, &mut r2, rate, 1.0, 5);
+        let diff = l1.iter().zip(&l2).chain(r1.iter().zip(&r2)).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(diff < 1e-6, "{diff}");
     }
 
     #[test]

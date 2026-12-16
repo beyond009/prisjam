@@ -395,14 +395,20 @@ pub fn render_rig(score: &Score, part: Part, rig: &Rig, hooks: &Hooks, rate: u32
         Double::Off => false,
     };
     let takes: &[(u32, f32)] = if doubled { &[(0, 0.0), (1, 0.06)] } else { &[(0, 0.0)] };
-    let played: Vec<Vec<f32>> = takes
-        .iter()
-        .map(|&(take, tune)| {
-            let mut x = di(score, ti, rig, take, tune, rate, frames);
-            amp_and_cab(&mut x, rig, hooks, rate);
-            x
-        })
-        .collect();
+    // the takes at once
+    let played: Vec<Vec<f32>> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = takes
+            .iter()
+            .map(|&(take, tune)| {
+                sc.spawn(move || {
+                    let mut x = di(score, ti, rig, take, tune, rate, frames);
+                    amp_and_cab(&mut x, rig, hooks, rate);
+                    x
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().expect("a take")).collect()
+    });
     finish(played, score, rig, rate)
 }
 
