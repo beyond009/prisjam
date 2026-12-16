@@ -25,7 +25,7 @@ import { useScore } from "./useScore";
 import { chordName, parseHarte, spellingFor, tidy, type ChordSpan, type SongChords } from "./chordSymbols";
 import { DEFAULT_CONTROL, Lanes, stemInfo, type StemControl } from "./Lanes";
 import { ExportSheet, type NotesStatus } from "./Export";
-import { Logo } from "./Logo";
+import { Logo, Mark } from "./Logo";
 import { Overview } from "./Overview";
 import { PracticeBar } from "./PracticeBar";
 import {
@@ -1045,7 +1045,7 @@ export default function App() {
         ) : !track ? (
           <div className="empty">
             <div className="drop-zone">
-              <StemBars />
+              <Mark width={96} />
               <h1>{t("Drop a song to start practising")}</h1>
               <p>
                 {t(

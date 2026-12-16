@@ -7,14 +7,14 @@
    pitch). Stem colours stay soft (low saturation, similar lightness) so no part shouts.
    --bone is "the ink" (text, playhead). */
 :root {
-  --ground: #eff0f2;
-  --panel: #e6e8eb;
+  --ground: #efede9;
+  --panel: #e7e4df;
   --raised: #ffffff;
-  --raised-hi: #f6f7f8;
-  --line: #d5d8dd;
-  --bone: #22252b;
-  --muted: #5b6069;
-  --faint: #9196a0;
+  --raised-hi: #f7f6f3;
+  --line: #d9d5ce;
+  --bone: #23262b;
+  --muted: #5d5f64;
+  --faint: #95938f;
   --focus: #9a6418;
   --primary: #9a6418;
   --primary-hover: #a8701f;
@@ -2353,8 +2353,8 @@ button.close:hover svg {
   background: var(--mg);
 }
 .mini-light {
-  --mg: #eff0f2;
-  --ms: #e6e8eb;
+  --mg: #efede9;
+  --ms: #e7e4df;
   --mr: #ffffff;
   --m1: #c27c5f;
   --m2: #4f9486;
@@ -3651,6 +3651,10 @@ button.icon.small svg {
 }
 .rail-logo {
   margin-bottom: 18px;
+}
+.rail-logo .logo {
+  flex-direction: column;
+  gap: 6px;
 }
 .rail-logo .logo-word {
   font-size: 12px;
