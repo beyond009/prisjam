@@ -115,11 +115,10 @@ pub(crate) fn string_events(score: &Score, ti: usize) -> Vec<Vec<Event>> {
     for played in score.timeline() {
         let bar = &score.bars[played.bar];
         let Some(tb) = track.bars.get(played.bar) else { continue };
-        let mut tick = 0;
-        for beat in &tb.beats {
-            let t0 = played.time(bar, tick.min(bar.ticks()));
-            tick += beat.dur.ticks();
-            let t1 = played.time(bar, tick.min(bar.ticks()));
+        // both voices, in time order, so each string's events stay in order
+        for (at, beat) in tb.timed() {
+            let t0 = played.time(bar, at.min(bar.ticks()));
+            let t1 = played.time(bar, (at + beat.dur.ticks()).min(bar.ticks()));
             let strum = strum(beat, t0, t1);
             for n in &beat.notes {
                 let s = n.string as usize;
@@ -307,14 +306,12 @@ pub(crate) fn played(score: &Score, ti: usize, take: u32) -> Vec<Vec<Event>> {
     for played in score.timeline() {
         let bar = &score.bars[played.bar];
         let Some(tb) = track.bars.get(played.bar) else { continue };
-        let mut tick = 0;
-        for beat in &tb.beats {
-            let t0 = played.time(bar, tick.min(bar.ticks()));
+        for (at, beat) in tb.timed() {
+            let t0 = played.time(bar, at.min(bar.ticks()));
             // down on the eighths (on the sixteenths in sixteenth notes), up between them
             let unit = if beat.dur.ticks() >= QUARTER / 2 { QUARTER / 2 } else { QUARTER / 4 };
-            let down = (tick / unit) % 2 == 0;
-            tick += beat.dur.ticks();
-            let t1 = played.time(bar, tick.min(bar.ticks()));
+            let down = (at / unit) % 2 == 0;
+            let t1 = played.time(bar, (at + beat.dur.ticks()).min(bar.ticks()));
             if beat.notes.iter().filter(|n| !n.tie).count() >= 2 {
                 strums.push((t0, t1 - t0, down));
             }
@@ -563,6 +560,7 @@ mod tests {
                 capo: 0,
                 program,
                 bars: vec![Bar {
+                    voice2: Vec::new(),
                     beats: vec![Beat {
                         dur: Duration::plain(1),
                         notes: vec![n],
@@ -585,6 +583,24 @@ mod tests {
             })
             .unwrap();
         rate / best as f64
+    }
+
+    #[test]
+    fn the_second_voice_is_played_too() {
+        // the first voice a whole note on the high E; under it a half rest, then a half on the low E
+        let mut s = one_note(Note::new(1, 5), 27);
+        s.tracks[0].bars[0].voice2 = vec![
+            Beat::rest(Duration::plain(2)),
+            Beat { notes: vec![Note::new(6, 3)], ..Beat::rest(Duration::plain(2)) },
+        ];
+        let ev = string_events(&s, 0);
+        assert_eq!(ev[0].len(), 1);
+        assert_eq!(ev[5].len(), 1);
+        // 120 bpm: the half rest takes a second
+        assert!((ev[5][0].start - ev[0][0].start - 1.0).abs() < 1e-6, "{} {}", ev[5][0].start, ev[0][0].start);
+        // in time order, the first voice first on the same tick
+        let order: Vec<(u32, usize)> = s.tracks[0].bars[0].timed().iter().map(|(t, b)| (*t, b.notes.len())).collect();
+        assert_eq!(order, vec![(0, 1), (0, 0), (WHOLE / 2, 1)]);
     }
 
     #[test]

@@ -2,15 +2,16 @@
 // octave), the accidentals a bar needs, and where they sit on a five-line staff. Guitar and bass
 // are written an octave above how they sound (the treble and bass clefs with an 8 under them), as
 // is usual for both.
-import { ticks, type ScoreNote, type ScoreTrack } from "./score";
+import { ticks, type Beat, type ScoreNote, type ScoreTrack } from "./score";
 
 export type Clef = "treble8" | "bass8";
 /** A note on the staff. `pos`: half spaces down from the top line (0 the top line, 8 the bottom
  * one, below zero above the staff). `acc`: the accidental printed before it (2 double sharp, 1
  * sharp, 0 natural, -1 flat, -2 double flat), or null for none. */
 export type StdNote = { pos: number; acc: number | null; note: ScoreNote; grace?: { pos: number } };
-/** Per bar, per beat of the track, the notes of the beat, top to bottom. */
-export type StdTrack = { clef: Clef; key: number; bars: StdNote[][][] };
+/** Per bar, per beat of the track, the notes of the beat, top to bottom; `bars2` the same for
+ * the second voice (empty bars where there is none). */
+export type StdTrack = { clef: Clef; key: number; bars: StdNote[][][]; bars2: StdNote[][][] };
 
 // letters C D E F G A B: their natural pitch classes
 const NATURAL = [0, 2, 4, 5, 7, 9, 11];
@@ -81,10 +82,12 @@ export function stdTrack(tr: ScoreTrack, fifths: number): StdTrack {
   const clef: Clef = tr.instrument === "bass" ? "bass8" : "treble8";
   const top = TOP[clef];
   const keyA = keyAlter(fifths);
-  const bars = tr.bars.map((bar) => {
+  const bars: StdNote[][][] = [];
+  const bars2: StdNote[][][] = [];
+  for (const bar of tr.bars) {
     // what each step is altered by so far in the bar: the key's, until an accidental changes it
     const now = new Map<number, number>();
-    return bar.beats.map((b) =>
+    const spell1 = (b: Beat): StdNote[] =>
       (b.notes ?? [])
         .filter((n) => n.string >= 1 && n.string <= tr.strings.length)
         .map((n): StdNote => {
@@ -97,10 +100,25 @@ export function stdTrack(tr: ScoreTrack, fifths: number): StdTrack {
           if (n.grace) out.grace = { pos: top - step(written - n.fret + n.grace.fret, fifths)[0] };
           return out;
         })
-        .sort((p, q) => p.pos - q.pos),
-    );
-  });
-  return { clef, key: fifths, bars };
+        .sort((p, q) => p.pos - q.pos);
+    // both voices in time order, the first before the second on the same tick: an accidental in
+    // one holds for the other too
+    const v1: StdNote[][] = [];
+    const v2: StdNote[][] = [];
+    const order: [number, 1 | 2, number, Beat][] = [];
+    for (const [v, beats] of [[1, bar.beats], [2, bar.voice2 ?? []]] as const) {
+      let tick = 0;
+      beats.forEach((b, i) => {
+        order.push([tick, v, i, b]);
+        tick += ticks(b.dur);
+      });
+    }
+    order.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    for (const [, v, i, b] of order) (v === 1 ? v1 : v2)[i] = spell1(b);
+    bars.push(v1);
+    bars2.push(v2);
+  }
+  return { clef, key: fifths, bars, bars2 };
 }
 
 /** Where the key signature's sharps or flats go, in half spaces from the top line. */

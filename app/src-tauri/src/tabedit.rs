@@ -232,6 +232,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let lib = TabLib::open(dir.clone());
         let bar = || score::Bar {
+            voice2: Vec::new(),
             beats: vec![score::Beat {
                 dur: score::Duration::plain(1),
                 notes: vec![],

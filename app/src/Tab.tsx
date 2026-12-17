@@ -6,7 +6,7 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import type { View } from "./view";
 import { cssVar } from "./view";
-import { barAt, barTicks, beatAt, SIXTEENTH, tickAt, timeAt, type Placed, type Score, type ScoreNote } from "./score";
+import { barAt, barTicks, beatAt, placeBeats, SIXTEENTH, tickAt, timeAt, type Placed, type Score, type ScoreNote } from "./score";
 
 /** Stems that can be shown as tablature (as tab_settings in src-tauri/src/lib.rs). */
 export const TAB_STEMS = ["guitar", "guitar-lead", "guitar-rhythm", "bass"];
@@ -65,24 +65,11 @@ export const TabRoll = memo(function TabRoll({ score, track, placed, view, posit
   const tr = score.tracks[track];
   const n = tr?.strings.length ?? 6;
 
+  // the second voice, drawn with the first: its notes only (the rhythm and the marks are the first's)
+  const placed2 = useMemo(() => placeBeats(score, track, 2), [score, track]);
   // when each struck note stops ringing: the end of its beat, or of the last beat tied to it
-  const ringEnd = useMemo(() => {
-    const end = new Map<string, number>();
-    const last = new Map<number, string>();
-    placed.forEach((p, i) => {
-      for (const note of p.b.notes ?? []) {
-        if (note.tie) {
-          const k = last.get(note.string);
-          if (k) end.set(k, p.end);
-        } else {
-          const k = `${i}:${note.string}`;
-          end.set(k, p.end);
-          last.set(note.string, k);
-        }
-      }
-    });
-    return end;
-  }, [placed]);
+  const ringEnd = useMemo(() => ringEnds(placed), [placed]);
+  const ringEnd2 = useMemo(() => ringEnds(placed2), [placed2]);
 
   const geometry = (h: number, dpr: number) => {
     const top = 12 * dpr;
@@ -149,6 +136,17 @@ export const TabRoll = memo(function TabRoll({ score, track, placed, view, posit
           drawStrum(ctx, x0 - 3 * dpr, Math.min(...ys) - size / 2, Math.max(...ys) + size / 2, p.b.stroke.up, dpr);
         }
 
+        drawNotes(p, notes, ringEnd, i);
+      }
+      if (pmFrom !== null) drawPm(ctx, pmFrom, w, y(1) - 8 * dpr, small, muted, dpr);
+      // the second voice's own crowding (its numbers come before the first's later ones)
+      taken.fill(-Infinity);
+      const first2 = Math.max(0, placed2.findIndex((p) => p.end >= view.start));
+      for (let i = first2; i < placed2.length && placed2[i].start <= end; i++) drawNotes(placed2[i], placed2[i].b.notes ?? [], ringEnd2, i);
+
+      // a beat's fret numbers, each with a bar as long as it rings; crowded ones become dots
+      function drawNotes(p: Placed, notes: ScoreNote[], ringEnd: Map<string, number>, i: number) {
+        const x0 = x(p.start);
         for (const note of notes) {
           if (note.tie) continue;
           const sy = y(note.string);
@@ -181,7 +179,6 @@ export const TabRoll = memo(function TabRoll({ score, track, placed, view, posit
           }
         }
       }
-      if (pmFrom !== null) drawPm(ctx, pmFrom, w, y(1) - 8 * dpr, small, muted, dpr);
 
       // the edit cursor
       if (sel && sel.track === track && score.bars[sel.bar]?.times) {
@@ -217,7 +214,7 @@ export const TabRoll = memo(function TabRoll({ score, track, placed, view, posit
     const ro = new ResizeObserver(draw);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [score, tr, track, placed, ringEnd, view.start, view.span, position, color, dim, sel, n]);
+  }, [score, tr, track, placed, placed2, ringEnd, ringEnd2, view.start, view.span, position, color, dim, sel, n]);
 
   const pick = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 || !tr) return;
@@ -244,6 +241,26 @@ export const TabRoll = memo(function TabRoll({ score, track, placed, view, posit
 
   return <canvas className="wave note-roll tab-roll" ref={ref} onPointerDown={pick} />;
 });
+
+/** When each struck note of a list of beats stops ringing, by `index:string`: the end of its beat,
+ * or of the last beat tied to it. */
+function ringEnds(placed: Placed[]): Map<string, number> {
+  const end = new Map<string, number>();
+  const last = new Map<number, string>();
+  placed.forEach((p, i) => {
+    for (const note of p.b.notes ?? []) {
+      if (note.tie) {
+        const k = last.get(note.string);
+        if (k) end.set(k, p.end);
+      } else {
+        const k = `${i}:${note.string}`;
+        end.set(k, p.end);
+        last.set(note.string, k);
+      }
+    }
+  });
+  return end;
+}
 
 /** A strum's arrow from `top` to `bottom` at `x`: pointing up for a down strum (low string first). */
 function drawStrum(ctx: CanvasRenderingContext2D, x: number, top: number, bottom: number, up: boolean, dpr: number) {

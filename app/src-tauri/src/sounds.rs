@@ -529,33 +529,29 @@ fn demo(group: Group) -> (score::Score, Part) {
     match group {
         Group::Drums => {
             let k = |keys: &[u8]| keys.iter().enumerate().map(|(i, &k)| Note::new(i as u8 + 1, k)).collect::<Vec<_>>();
-            let groove = Bar {
-                beats: vec![
-                    beat(8, k(&[36, 49])),
-                    beat(8, k(&[42])),
-                    beat(8, k(&[38, 42])),
-                    beat(8, k(&[42])),
-                    beat(8, k(&[36, 42])),
-                    beat(8, k(&[36, 42])),
-                    beat(8, k(&[38, 42])),
-                    beat(8, k(&[46])),
-                ],
-            };
-            let fill = Bar {
-                beats: vec![
-                    beat(8, k(&[36, 42])),
-                    beat(8, k(&[42])),
-                    beat(8, k(&[38, 42])),
-                    beat(8, k(&[42])),
-                    beat(16, k(&[50])),
-                    beat(16, k(&[50])),
-                    beat(16, k(&[47])),
-                    beat(16, k(&[47])),
-                    beat(16, k(&[43])),
-                    beat(16, k(&[43])),
-                    beat(8, k(&[36, 49])),
-                ],
-            };
+            let groove = Bar::new(vec![
+                beat(8, k(&[36, 49])),
+                beat(8, k(&[42])),
+                beat(8, k(&[38, 42])),
+                beat(8, k(&[42])),
+                beat(8, k(&[36, 42])),
+                beat(8, k(&[36, 42])),
+                beat(8, k(&[38, 42])),
+                beat(8, k(&[46])),
+            ]);
+            let fill = Bar::new(vec![
+                beat(8, k(&[36, 42])),
+                beat(8, k(&[42])),
+                beat(8, k(&[38, 42])),
+                beat(8, k(&[42])),
+                beat(16, k(&[50])),
+                beat(16, k(&[50])),
+                beat(16, k(&[47])),
+                beat(16, k(&[47])),
+                beat(16, k(&[43])),
+                beat(16, k(&[43])),
+                beat(8, k(&[36, 49])),
+            ]);
             score.drums.push(track(Instrument::Drums, vec![], vec![groove, fill]));
             (score, Part::Drums(0))
         }
@@ -563,18 +559,18 @@ fn demo(group: Group) -> (score::Score, Part) {
             let g = notes(&[(6, 3), (5, 2), (4, 0), (3, 0), (2, 0), (1, 3)]);
             let c = notes(&[(5, 3), (4, 2), (3, 0), (2, 1), (1, 0)]);
             let chords =
-                Bar { beats: vec![beat(4, g.clone()), beat(8, g), beat(8, c.clone()), beat(4, c.clone()), beat(4, c)] };
-            let riff = Bar {
-                beats: [(5, 0), (5, 2), (4, 0), (4, 2), (3, 0), (3, 2), (4, 2), (4, 0)]
+                Bar::new(vec![beat(4, g.clone()), beat(8, g), beat(8, c.clone()), beat(4, c.clone()), beat(4, c)]);
+            let riff = Bar::new(
+                [(5, 0), (5, 2), (4, 0), (4, 2), (3, 0), (3, 2), (4, 2), (4, 0)]
                     .iter()
                     .map(|&n| beat(8, notes(&[n])))
                     .collect(),
-            };
+            );
             score.tracks.push(track(Instrument::Guitar, vec![64, 59, 55, 50, 45, 40], vec![chords, riff]));
             (score, Part::Track(0))
         }
         Group::Bass => {
-            let line = |frets: &[(u8, u8)]| Bar { beats: frets.iter().map(|&n| beat(8, notes(&[n]))).collect() };
+            let line = |frets: &[(u8, u8)]| Bar::new(frets.iter().map(|&n| beat(8, notes(&[n]))).collect());
             let a = line(&[(3, 0), (3, 0), (3, 7), (3, 0), (4, 3), (4, 3), (4, 5), (4, 7)]);
             let b = line(&[(3, 3), (3, 3), (3, 5), (3, 3), (2, 0), (2, 2), (3, 5), (3, 2)]);
             score.tracks.push(track(Instrument::Bass, vec![43, 38, 33, 28], vec![a, b]));

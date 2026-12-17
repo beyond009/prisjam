@@ -61,7 +61,9 @@ export type ScoreTrack = {
   frets: number;
   capo?: number;
   program: number;
-  bars: { beats: Beat[] }[];
+  /** Per bar, its beats; `voice2`, a second voice over the same bar (in fingerstyle often the
+   * bass), when the file has one. Edits change the first voice only. */
+  bars: { beats: Beat[]; voice2?: Beat[] }[];
 };
 /** Where a score fetched from a tab site came from: shown with it. */
 export type ScoreSource = { site: string; url: string; artist: string; title: string };
@@ -179,8 +181,9 @@ export function barAt(score: Score, time: number): number {
 /** A beat of a track with its place: bar, index, tick in the bar and times. */
 export type Placed = { bar: number; beat: number; tick: number; start: number; end: number; b: Beat };
 
-/** Every beat of a track, in order, placed in the recording. */
-export function placeBeats(score: Score, track: number): Placed[] {
+/** Every beat of a track, in order, placed in the recording: of its first voice (the one edits
+ * change), or of its second. */
+export function placeBeats(score: Score, track: number, voice: 1 | 2 = 1): Placed[] {
   const out: Placed[] = [];
   const tr = score.tracks[track];
   if (!tr) return out;
@@ -188,7 +191,7 @@ export function placeBeats(score: Score, track: number): Placed[] {
     if (!mb.times) return;
     let tick = 0;
     const len = barTicks(mb);
-    (tr.bars[m]?.beats ?? []).forEach((b, i) => {
+    ((voice === 1 ? tr.bars[m]?.beats : tr.bars[m]?.voice2) ?? []).forEach((b, i) => {
       const t0 = Math.min(tick, len);
       tick += ticks(b.dur);
       out.push({ bar: m, beat: i, tick: t0, start: timeAt(mb, t0), end: timeAt(mb, Math.min(tick, len)), b });

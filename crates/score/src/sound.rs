@@ -201,11 +201,9 @@ fn drum_midi(score: &Score, track: &Track, out: &mut Vec<Ev>) {
     for (pi, played) in score.timeline().into_iter().enumerate() {
         let bar = &score.bars[played.bar];
         let Some(tb) = track.bars.get(played.bar) else { continue };
-        let mut tick = 0;
-        for (bi, beat) in tb.beats.iter().enumerate() {
-            let at = tick;
-            let t0 = played.time(bar, tick.min(bar.ticks()));
-            tick += beat.dur.ticks();
+        // both voices: drum parts often keep the feet in the second
+        for (bi, (at, beat)) in tb.timed().into_iter().enumerate() {
+            let t0 = played.time(bar, at.min(bar.ticks()));
             let seed = (pi as u32) << 8 | bi as u32;
             let t = (t0 + 0.004 * (2.0 * crate::synth::hash01(7, seed, 0) as f64 - 1.0)).max(0.0);
             let in_beat = at % QUARTER;
@@ -798,7 +796,7 @@ mod tests {
                 frets: 22,
                 capo: 0,
                 program: 27,
-                bars: vec![Bar { beats }],
+                bars: vec![Bar::new(beats)],
             }],
             drums: vec![],
             source: None,
@@ -939,7 +937,7 @@ mod tests {
                     Beat { dur: Duration::plain(4), notes, text: None, stroke: None, whammy: None, chord: None }
                 })
                 .collect();
-            s.tracks[0].bars.push(Bar { beats });
+            s.tracks[0].bars.push(Bar::new(beats));
         }
         let rate = 44_100;
         let frames = rate as usize * 62;
@@ -1004,7 +1002,7 @@ mod tests {
             frets: 0,
             capo: 0,
             program: 0,
-            bars: vec![Bar { beats }],
+            bars: vec![Bar::new(beats)],
         }];
         s
     }
@@ -1089,14 +1087,12 @@ mod tests {
                 frets: 0,
                 capo: 0,
                 program: 0,
-                bars: vec![Bar {
-                    beats: vec![
-                        beat(vec![kick.clone()]),
-                        beat(vec![snare.clone()]),
-                        beat(vec![kick]),
-                        beat(vec![snare]),
-                    ],
-                }],
+                bars: vec![Bar::new(vec![
+                    beat(vec![kick.clone()]),
+                    beat(vec![snare.clone()]),
+                    beat(vec![kick]),
+                    beat(vec![snare]),
+                ])],
             }],
             source: None,
         };

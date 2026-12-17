@@ -444,6 +444,7 @@ mod tests {
             bars: pitches
                 .chunks(4)
                 .map(|c| Bar {
+                    voice2: Vec::new(),
                     beats: c
                         .iter()
                         .map(|&p| Beat { notes: vec![Note::new(6, p - 40)], ..Beat::rest(Duration::plain(4)) })

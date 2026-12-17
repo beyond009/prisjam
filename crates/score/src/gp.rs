@@ -3,7 +3,7 @@
 //! (`guitarpro/gp3.py`, `gp4.py`, `gp5.py`), and the reader against real files.
 //!
 //! Drum tracks are kept apart (`Score::drums`), their frets being percussion keys.
-//! What the model has no place for is read past and left out: the second voice,
+//! What the model has no place for is read past and left out: voices past the second,
 //! trills, pick strokes, mix-table changes other than tempo, chord
 //! diagrams (their names are kept as beat text) and page layout.
 
@@ -14,7 +14,8 @@ use anyhow::{bail, ensure, Context, Result};
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Skipped {
-    pub second_voice_beats: usize,
+    /// Beats of the third and fourth voices (GP6 and later), which the model has no place for.
+    pub more_voice_beats: usize,
     pub grace_notes: usize,
 }
 
@@ -103,7 +104,7 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
         v => bail!("not a Guitar Pro 3-5 file (it says {v:?})"),
     };
     let v = r.v;
-    let mut skipped = Skipped::default();
+    let skipped = Skipped::default();
 
     // song information
     let title = r.int_byte_size_string()?;
@@ -301,18 +302,17 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
         for (ti, head) in heads.iter().enumerate() {
             for voice in 0..n_voices {
                 let n_beats = r.count(1024, "beat").with_context(|| format!("bar {}, track {}", m + 1, ti + 1))?;
-                let mut out = Bar::default();
+                let mut beats = Vec::new();
                 for _ in 0..n_beats {
                     let beat = read_beat(&mut r, &head.track, bar)
                         .with_context(|| format!("bar {}, track {}", m + 1, ti + 1))?;
-                    if voice == 0 {
-                        out.beats.extend(beat);
-                    } else if beat.is_some_and(|b| !b.is_rest()) {
-                        skipped.second_voice_beats += 1;
-                    }
+                    beats.extend(beat);
                 }
                 if voice == 0 {
-                    per_track[ti].push(out);
+                    per_track[ti].push(Bar::new(beats));
+                } else if beats.iter().any(|b| !b.is_rest()) {
+                    // a second voice with something in it; one of rests alone is left out
+                    per_track[ti][m].voice2 = beats;
                 }
             }
             if v >= Version::Gp500 && r.p < r.b.len() {
@@ -343,15 +343,18 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Skipped)> {
 
 /// Tied notes carry the fret of the note they continue.
 pub(crate) fn fill_ties(track: &mut Track) {
-    let mut last = [0u8; 8];
+    // each voice ties to its own notes before
+    let mut last = [[0u8; 8]; 2];
     for bar in &mut track.bars {
-        for beat in &mut bar.beats {
-            for n in &mut beat.notes {
-                let s = (n.string as usize).min(7);
-                if n.tie {
-                    n.fret = last[s];
-                } else {
-                    last[s] = n.fret;
+        for (v, voice) in [&mut bar.beats, &mut bar.voice2].into_iter().enumerate() {
+            for beat in voice {
+                for n in &mut beat.notes {
+                    let s = (n.string as usize).min(7);
+                    if n.tie {
+                        n.fret = last[v][s];
+                    } else {
+                        last[v][s] = n.fret;
+                    }
                 }
             }
         }
@@ -1078,13 +1081,25 @@ pub fn write(score: &Score) -> Vec<u8> {
                     }
                 }
             }
-            // second voice: one empty beat
-            w.i32(1);
-            w.u8(0x40);
-            w.u8(0x00);
-            w.i8(0);
-            w.u8(0);
-            w.i16(0);
+            let voice2 = &t.bars.get(m).unwrap_or(&empty).voice2;
+            if voice2.is_empty() {
+                // no second voice: one empty beat
+                w.i32(1);
+                w.u8(0x40);
+                w.u8(0x00);
+                w.i8(0);
+                w.u8(0);
+                w.i16(0);
+            } else {
+                w.i32(voice2.len() as i32);
+                for b in voice2 {
+                    if drums {
+                        write_beat(&mut w, &drum_beat_out(b), None);
+                    } else {
+                        write_beat(&mut w, b, None);
+                    }
+                }
+            }
             w.u8(0); // line break
         }
     }
@@ -1329,7 +1344,7 @@ mod tests {
         dead.dead = true;
         dead.ghost = true;
         dead.velocity = Some(47); // p
-        let g = |beats: Vec<Beat>| Bar { beats };
+        let g = |beats: Vec<Beat>| Bar::new(beats);
         let guitar = Track {
             name: "Guitar".into(),
             instrument: Instrument::Guitar,
@@ -1408,7 +1423,28 @@ mod tests {
                     },
                     Beat::rest(Duration::dotted(2)),
                 ]),
-                g(vec![Beat::rest(Duration::dotted(2))]),
+                // a second voice under the rest: the bass, a quarter then a half
+                Bar {
+                    voice2: vec![
+                        Beat {
+                            dur: q,
+                            notes: vec![Note::new(6, 0)],
+                            text: None,
+                            stroke: None,
+                            whammy: None,
+                            chord: None,
+                        },
+                        Beat {
+                            dur: Duration::plain(2),
+                            notes: vec![Note::new(5, 2)],
+                            text: None,
+                            stroke: None,
+                            whammy: None,
+                            chord: None,
+                        },
+                    ],
+                    ..g(vec![Beat::rest(Duration::dotted(2))])
+                },
                 g(vec![]),
             ],
         };
@@ -1453,7 +1489,7 @@ mod tests {
         assert_eq!(skipped, Skipped::default());
         let mut want = s.clone();
         // an empty bar is written as a whole rest
-        want.tracks[0].bars[3] = Bar { beats: vec![Beat::rest(Duration::plain(1))] };
+        want.tracks[0].bars[3] = Bar::new(vec![Beat::rest(Duration::plain(1))]);
         assert_eq!(back.bars, want.bars);
         assert_eq!(back.tracks[1], want.tracks[1]);
         for (m, (a, b)) in back.tracks[0].bars.iter().zip(&want.tracks[0].bars).enumerate() {
@@ -1474,7 +1510,7 @@ mod tests {
             whammy: None,
             chord: None,
         };
-        let groove = Bar { beats: vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])] };
+        let groove = Bar::new(vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])]);
         s.drums.push(Track {
             name: "Drums".into(),
             instrument: Instrument::Drums,

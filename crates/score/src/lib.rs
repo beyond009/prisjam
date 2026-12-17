@@ -161,9 +161,33 @@ impl Track {
 #[serde(rename_all = "camelCase")]
 pub struct Bar {
     pub beats: Vec<Beat>,
+    /// A second voice, under the first: its own beats over the same bar (in fingerstyle often
+    /// the bass). Empty for most parts. Edits change the first voice only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voice2: Vec<Beat>,
 }
 
 impl Bar {
+    pub fn new(beats: Vec<Beat>) -> Self {
+        Bar { beats, voice2: Vec::new() }
+    }
+
+    /// The beats of both voices with the tick each starts on, in time order (the first voice's
+    /// before the second's on the same tick).
+    pub fn timed(&self) -> Vec<(u32, &Beat)> {
+        let mut out: Vec<(u32, &Beat)> = Vec::with_capacity(self.beats.len() + self.voice2.len());
+        for voice in [&self.beats, &self.voice2] {
+            let mut tick = 0;
+            for b in voice {
+                out.push((tick, b));
+                tick += b.dur.ticks();
+            }
+        }
+        // stable: on the same tick the first voice stays first
+        out.sort_by_key(|(t, _)| *t);
+        out
+    }
+
     /// Ticks the beats add up to (not always the bar's length while it is being edited).
     pub fn ticks(&self) -> u32 {
         self.beats.iter().map(|b| b.dur.ticks()).sum()

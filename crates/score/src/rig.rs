@@ -964,6 +964,7 @@ mod tests {
                 capo: 0,
                 program: 29,
                 bars: vec![Bar {
+                    voice2: Vec::new(),
                     beats: (0..beats)
                         .map(|_| Beat {
                             dur: Duration::plain(beats as u8),

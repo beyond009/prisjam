@@ -27,6 +27,7 @@ const ANCHOR = 7; // a beat's notes sit this far into its slot
 const LINE = 9; // between the lines of the drum staff
 const HALF = LINE / 2; // a step on the drum staff
 const DRUM_BELOW = 22; // under the drum staff: the pedal hi-hat and room
+const DRUM_FEET = 34; // under it with a second voice: its stems and beams, down
 const DRUM_STEMS = 30; // over the drum staff: stems and beams
 const GRACE = 11; // room before a note for its grace note
 const STRUM = 7; // room before a chord for its strum arrow
@@ -56,8 +57,10 @@ const stringName = (p: number) => NAMES[((p % 12) + 12) % 12];
 /** Natural width of a beat's slot: longer notes get more room, but not in proportion. */
 const slot = (tk: number) => 18 + 24 * Math.sqrt(tk / 960);
 
-type BeatBox = { i: number; tick: number; ticks: number; x: number; w: number; b: Beat };
-type BarBox = { m: number; x: number; w: number; lead: number; timeSig: boolean; beats: BeatBox[]; stems?: Map<BeatBox, Stem> };
+/** A beat laid out: `i` its index in its voice, `v` 2 for the second voice. */
+type BeatBox = { i: number; tick: number; ticks: number; x: number; w: number; b: Beat; v?: 2 };
+/** A bar laid out: `beats2` the second voice's beats (empty for most bars). */
+type BarBox = { m: number; x: number; w: number; lead: number; timeSig: boolean; beats: BeatBox[]; beats2: BeatBox[]; stems?: Map<BeatBox, Stem> };
 /** A beat's notes on the staff: the stem's way and its end (half spaces from the top line), and
  * each notehead moved to the other side of the stem (`dx`) when it would touch its neighbour. */
 type Stem = { up: boolean; end: number; heads: { n: StdNote; dx: number }[] };
@@ -105,18 +108,24 @@ function clefRoom(parts: Part[]): number {
  * (away from the note farthest from the middle line), and a flat beam clear of every notehead. */
 function stdStems(bar: BarBox, sd: StdTrack, mb: MasterBar): Map<BeatBox, Stem> {
   const out = new Map<BeatBox, Stem>();
-  const notesOf = (b: BeatBox) => sd.bars[bar.m]?.[b.i] ?? [];
-  const beats = bar.beats.filter((b) => b.i >= 0 && notesOf(b).length);
-  const grouped = new Set<BeatBox>();
-  const groups = beamGroups(bar.beats.filter((b) => b.i >= 0), mb);
-  groups.forEach((g) => g.forEach((b) => grouped.add(b)));
-  for (const b of beats) if (!grouped.has(b)) groups.push([b]);
-  for (const g of groups) {
+  const notesOf = (b: BeatBox) => (b.v ? sd.bars2 : sd.bars)[bar.m]?.[b.i] ?? [];
+  // with a second voice the first has its stems up and the second down, whatever the notes
+  const two = bar.beats2.some((b) => notesOf(b).length);
+  const groups: [BeatBox[], boolean | null][] = [];
+  for (const [voice, way] of [[bar.beats, two ? true : null], [bar.beats2, false]] as const) {
+    const beats = voice.filter((b) => b.i >= 0 && notesOf(b).length);
+    const grouped = new Set<BeatBox>();
+    const gs = beamGroups(voice.filter((b) => b.i >= 0), mb);
+    gs.forEach((g) => g.forEach((b) => grouped.add(b)));
+    for (const b of beats) if (!grouped.has(b)) gs.push([b]);
+    groups.push(...gs.map((g): [BeatBox[], boolean | null] => [g, way]));
+  }
+  for (const [g, way] of groups) {
     const all = g.flatMap((b) => notesOf(b).map((n) => n.pos));
     if (!all.length) continue;
     const lo = Math.max(...all);
     const hi = Math.min(...all);
-    const up = lo - 4 > 4 - hi;
+    const up = way ?? lo - 4 > 4 - hi;
     const levels = Math.max(...g.map((b) => LEVELS(b.b.dur.value)));
     const more = Math.max(0, levels - 2) * 2;
     // the beam slants with the notes nearest it, first to last, by at most one space; flat when
@@ -130,11 +139,12 @@ function stdStems(bar: BarBox, sd: StdTrack, mb: MasterBar): Map<BeatBox, Stem> 
     const rise = d && !beyond ? Math.sign(d) * Math.min(2, Math.ceil(Math.abs(d) / 2)) : 0;
     const span = Math.max(1, last.x - first.x);
     const t = (b: BeatBox) => (b.x - first.x) / span;
-    // the beam's height at the first beat: every stem at least 3½ spaces, and the beam reaching
-    // the middle line half way along
+    // the beam's height at the first beat: every stem at least 3½ spaces, and (one voice) the
+    // beam reaching the middle line half way along
+    const mid = way === null ? [4 - rise / 2] : [];
     const base = up
-      ? Math.min(4 - rise / 2, ...g.map((b) => near(b) - 7 - rise * t(b))) - more
-      : Math.max(4 - rise / 2, ...g.map((b) => near(b) + 7 - rise * t(b))) + more;
+      ? Math.min(...mid, ...g.map((b) => near(b) - 7 - rise * t(b))) - more
+      : Math.max(...mid, ...g.map((b) => near(b) + 7 - rise * t(b))) + more;
     for (const b of g) {
       const end = base + rise * t(b);
       const ns = notesOf(b);
@@ -185,13 +195,25 @@ function layout(score: Score, shown: Part[], width: number): Layout {
       if (!beats.length) beats.push({ i: -1, tick: 0, ticks: len, x: 0, w: 0, b: { dur: { value: 1 }, notes: [] } as Beat });
       return beats;
     });
-    const starts = [...new Set(per.flat().map((b) => b.tick))].sort((a, b) => a - b);
-    const end = Math.max(len, ...per.map((bs) => bs[bs.length - 1].tick + bs[bs.length - 1].ticks));
+    // the second voices, spaced together with the first
+    const per2 = shown.map(({ tr }) => {
+      const beats: BeatBox[] = [];
+      let tick = 0;
+      (tr.bars[m]?.voice2 ?? []).forEach((b, i) => {
+        const tk = ticks(b.dur);
+        beats.push({ i, tick, ticks: tk, x: 0, w: 0, b, v: 2 });
+        tick += tk;
+      });
+      return beats;
+    });
+    const all = per.map((bs, p) => [...bs, ...per2[p]]);
+    const starts = [...new Set(all.flat().map((b) => b.tick))].sort((a, b) => a - b);
+    const end = Math.max(len, ...all.flatMap((bs) => bs.map((b) => b.tick + b.ticks)));
     // a stretch between two starts gets the room the beats over it ask for, each its share
     const seg = starts.map((t0, j) => {
       const t1 = starts[j + 1] ?? end;
       let w = 0;
-      for (const bs of per) {
+      for (const bs of all) {
         for (const b of bs) {
           if (b.tick <= t0 && t0 < b.tick + b.ticks) w = Math.max(w, (slot(b.ticks) * Math.min(t1, b.tick + b.ticks) - slot(b.ticks) * t0) / b.ticks);
         }
@@ -202,12 +224,13 @@ function layout(score: Score, shown: Part[], width: number): Layout {
     let graceLead = 0;
     starts.forEach((t0, j) => {
       let room = 0;
-      per.forEach((bs, p) => {
-        const b = bs.find((x) => x.tick === t0);
-        if (!b) return;
-        const sd = shown[p].std?.bars[m]?.[b.i] ?? [];
-        const cols = sd.length ? Math.max(0, ...accColumns(sd).values()) + (sd.some((n) => n.acc !== null) ? 1 : 0) : 0;
-        room = Math.max(room, (b.b.notes?.some((n) => n.grace) ? GRACE + (shown[p].std ? 4 : 0) : 0) + (b.b.stroke && b.b.notes?.length ? STRUM : 0) + cols * ACC);
+      all.forEach((bs, p) => {
+        for (const b of bs) {
+          if (b.tick !== t0) continue;
+          const sd = (b.v ? shown[p].std?.bars2 : shown[p].std?.bars)?.[m]?.[b.i] ?? [];
+          const cols = sd.length ? Math.max(0, ...accColumns(sd).values()) + (sd.some((n) => n.acc !== null) ? 1 : 0) : 0;
+          room = Math.max(room, (b.b.notes?.some((n) => n.grace) ? GRACE + (shown[p].std ? 4 : 0) : 0) + (b.b.stroke && b.b.notes?.length ? STRUM : 0) + cols * ACC);
+        }
       });
       if (!room) return;
       if (j > 0) seg[j - 1] += room;
@@ -222,7 +245,7 @@ function layout(score: Score, shown: Part[], width: number): Layout {
     const lead = (timeSig ? TIMESIG : 0) + (mb.repeatOpen ? REPEAT : 0) + graceLead;
     const content = acc;
     const fixed = lead + PAD_L + PAD_R + (mb.repeatClose ? REPEAT : 0);
-    return { m, timeSig, per, starts, segX, lead, content, fixed };
+    return { m, timeSig, per, per2, starts, segX, lead, content, fixed };
   });
   // systems: fill greedily, then stretch the beats to the width
   const systems: System[] = [];
@@ -244,12 +267,12 @@ function layout(score: Score, shown: Part[], width: number): Layout {
         return j < 0 ? r.content : r.segX[j];
       };
       const w = base + r.content * k + PAD_R + (score.bars[r.m].repeatClose ? REPEAT : 0);
+      const place = (b: BeatBox): BeatBox => {
+        const x0 = at(b.tick);
+        return { ...b, x: base + x0 * k, w: (at(b.tick + b.ticks) - x0) * k };
+      };
       r.per.forEach((bs, p) => {
-        const beats = bs.map((b) => {
-          const x0 = at(b.tick);
-          return { ...b, x: base + x0 * k, w: (at(b.tick + b.ticks) - x0) * k };
-        });
-        barsOf[p].push({ m: r.m, x, w, lead: r.lead, timeSig: r.timeSig, beats });
+        barsOf[p].push({ m: r.m, x, w, lead: r.lead, timeSig: r.timeSig, beats: bs.map(place), beats2: r.per2[p].map(place) });
       });
       x += w;
     }
@@ -258,7 +281,7 @@ function layout(score: Score, shown: Part[], width: number): Layout {
       const bars = barsOf[p];
       const drums = isDrums(part.tr);
       const head = p === 0;
-      const notes = bars.flatMap((b) => b.beats.flatMap((x) => x.b.notes ?? []));
+      const notes = bars.flatMap((b) => [...b.beats, ...b.beats2].flatMap((x) => x.b.notes ?? []));
       const names = head && (systems.length === 0 || bars.some((b) => !!score.bars[b.m].section));
       const chords = bars.some((b) => b.beats.some((x) => !!x.b.text));
       const alt = head && bars.some((b) => !!score.bars[b.m].alternate);
@@ -269,7 +292,8 @@ function layout(score: Score, shown: Part[], width: number): Layout {
       const tabRows = 22 + (pm ? 10 : 0) + (ring ? 10 : 0) + (whammy ? WHAMMY : 0);
       let top = rows + tabRows + (drums ? DRUM_STEMS - 10 : 0);
       let staff = drums ? 4 * LINE : (part.tr.strings.length - 1) * S;
-      let below = drums ? DRUM_BELOW : BELOW;
+      const feet = drums && bars.some((b) => b.beats2.some((x) => x.b.notes?.length));
+      let below = drums ? (feet ? DRUM_FEET : DRUM_BELOW) : BELOW;
       let std: Staff["std"];
       let box: [number, number];
       const tab = !drums && part.tab;
@@ -625,14 +649,18 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
     else if (m >= 0 && playBar) [bar_, tick] = [m, tickAt(playBar, position)];
     else return null;
     const m_ = bar_;
-    let now: ScoreNote[] = [];
-    let at = 0;
-    for (const b of tr.bars[m_]?.beats ?? []) {
-      const len = ticks(b.dur);
-      if (tick >= at && tick < at + len) now = b.notes ?? [];
-      at += len;
+    // both voices: the beat of each that holds the tick
+    const voices = [tr.bars[m_]?.beats ?? [], tr.bars[m_]?.voice2 ?? []];
+    const now: ScoreNote[] = [];
+    for (const beats of voices) {
+      let at = 0;
+      for (const b of beats) {
+        const len = ticks(b.dur);
+        if (tick >= at && tick < at + len) now.push(...(b.notes ?? []));
+        at += len;
+      }
     }
-    const bar = (tr.bars[m_]?.beats ?? []).flatMap((b) => b.notes ?? []);
+    const bar = voices.flat().flatMap((b) => b.notes ?? []);
     return { now, bar };
   }, [tr, drums, m, playBar, position, picked?.bar, picked?.tick]);
 
@@ -1008,7 +1036,7 @@ const TabSystem = function TabSystem(props: SysProps) {
   if (!s.std) out.push(...heading(props, x0, top));
 
   // every note of the system, for hammer-on and slide lines to the next note on the string
-  type At = { x: number; bar: number; beat: number; n: ScoreNote };
+  type At = { x: number; bar: number; beat: string; n: ScoreNote };
   const byString = new Map<number, At[]>();
 
   s.bars.forEach((bar) => {
@@ -1019,11 +1047,12 @@ const TabSystem = function TabSystem(props: SysProps) {
     // beats
     const pm: [number, number][] = [];
     const ring: [number, number][] = [];
-    bar.beats.forEach((b) => {
+    [...bar.beats, ...bar.beats2].forEach((b) => {
       const x = bx + b.x + ANCHOR;
-      if (b.b.text && !s.std) {
+      const bk = `${bar.m}.${b.v ? "v" : ""}${b.i}`;
+      if (b.b.text && !s.std && !b.v) {
         out.push(
-          <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
+          <text key={`tx${bk}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
             {b.b.text}
           </text>,
         );
@@ -1036,7 +1065,7 @@ const TabSystem = function TabSystem(props: SysProps) {
         const d = wb.points.map((p, k) => `${k ? "L" : "M"}${x + p.at * len} ${wy(p.semitones)}`).join(" ");
         const deepest = wb.points.reduce((m, p) => (Math.abs(p.semitones) > Math.abs(m) ? p.semitones : m), 0);
         out.push(
-          <g key={`wb${bar.m}.${b.i}`} className="sp-whammy">
+          <g key={`wb${bk}`} className="sp-whammy">
             <title>{t("Whammy bar")}</title>
             <line className="base" x1={x} x2={x + len} y1={whammyY} y2={whammyY} />
             <path d={d} />
@@ -1058,7 +1087,7 @@ const TabSystem = function TabSystem(props: SysProps) {
         const tip = up ? bot : top;
         const d = up ? -1 : 1;
         out.push(
-          <path key={`sk${bar.m}.${b.i}`} className="sp-strum" d={`M${ax} ${top} L${ax} ${bot} M${ax - 2.5} ${tip + d * 4} L${ax} ${tip} L${ax + 2.5} ${tip + d * 4}`}>
+          <path key={`sk${bk}`} className="sp-strum" d={`M${ax} ${top} L${ax} ${bot} M${ax - 2.5} ${tip + d * 4} L${ax} ${tip} L${ax + 2.5} ${tip + d * 4}`}>
             <title>{up ? t("Up strum") : t("Down strum")}</title>
           </path>,
         );
@@ -1068,10 +1097,10 @@ const TabSystem = function TabSystem(props: SysProps) {
         const y = yOf(note.string);
         const txt = fretText(note);
         const w = 5.4 * txt.length + 3;
-        out.push(<rect key={`nb${bar.m}.${b.i}.${note.string}`} className="sp-notebg" x={x - w / 2} y={y - 6} width={w} height={12} />);
+        out.push(<rect key={`nb${bk}.${note.string}`} className="sp-notebg" x={x - w / 2} y={y - 6} width={w} height={12} />);
         out.push(
           <text
-            key={`n${bar.m}.${b.i}.${note.string}`}
+            key={`n${bk}.${note.string}`}
             className={`sp-fret${note.tie ? " tie" : ""}${note.ghost ? " ghost" : ""}`}
             x={x}
             y={y}
@@ -1086,7 +1115,7 @@ const TabSystem = function TabSystem(props: SysProps) {
           const g = note.grace;
           const gt = g.dead ? "x" : String(g.fret);
           const gx = x - w / 2 - 2 - 2.6 * gt.length;
-          const gk = `${bar.m}.${b.i}.${note.string}`;
+          const gk = `${bk}.${note.string}`;
           out.push(
             <rect key={`gb${gk}`} className="sp-notebg" x={gx - 2.6 * gt.length - 1} y={y - 5} width={5.2 * gt.length + 2} height={10} />,
             <text key={`g${gk}`} className="sp-grace" x={gx} y={y} dominantBaseline="central" textAnchor="middle">
@@ -1101,7 +1130,7 @@ const TabSystem = function TabSystem(props: SysProps) {
           }
         }
         const list = byString.get(note.string) ?? [];
-        list.push({ x, bar: bar.m, beat: b.i, n: note });
+        list.push({ x, bar: bar.m, beat: bk, n: note });
         byString.set(note.string, list);
         // over the strings: bends, vibrato, accents
         const row = overY;
@@ -1111,9 +1140,9 @@ const TabSystem = function TabSystem(props: SysProps) {
           const fromY = y - 4;
           const toY = row + 1;
           out.push(
-            <path key={`bd${bar.m}.${b.i}.${note.string}`} className="sp-bend" d={`M${x + 5} ${fromY} Q${x + 11} ${fromY} ${x + 11} ${toY + 4}`} />,
-            <path key={`ba${bar.m}.${b.i}.${note.string}`} className="sp-arrow" d={`M${x + 8.5} ${toY + 5} L${x + 11} ${toY} L${x + 13.5} ${toY + 5} Z`} />,
-            <text key={`bt${bar.m}.${b.i}.${note.string}`} className="sp-small" x={x + 11} y={toY - 3} textAnchor="middle">
+            <path key={`bd${bk}.${note.string}`} className="sp-bend" d={`M${x + 5} ${fromY} Q${x + 11} ${fromY} ${x + 11} ${toY + 4}`} />,
+            <path key={`ba${bk}.${note.string}`} className="sp-arrow" d={`M${x + 8.5} ${toY + 5} L${x + 11} ${toY} L${x + 13.5} ${toY + 5} Z`} />,
+            <text key={`bt${bk}.${note.string}`} className="sp-small" x={x + 11} y={toY - 3} textAnchor="middle">
               {bendText(peak) + (last < peak - 0.3 ? "↓" : "")}
             </text>,
           );
@@ -1122,26 +1151,26 @@ const TabSystem = function TabSystem(props: SysProps) {
           const len = Math.max(10, b.w - 6);
           let d = `M${x - 3} ${row}`;
           for (let k = 0; k * 6 < len; k++) d += ` q1.5 -3 3 0 q1.5 3 3 0`;
-          out.push(<path key={`v${bar.m}.${b.i}.${note.string}`} className="sp-vibrato" d={d} />);
+          out.push(<path key={`v${bk}.${note.string}`} className="sp-vibrato" d={d} />);
         }
         if (note.palmMute) pm.push([x, x + b.w]);
         if (note.letRing) ring.push([x, x + b.w]);
       }
       if (b.b.notes?.some((x) => x.accent) && !s.std) {
         out.push(
-          <text key={`ac${bar.m}.${b.i}`} className="sp-small" x={x} y={overY - 2} textAnchor="middle">
+          <text key={`ac${bk}`} className="sp-small" x={x} y={overY - 2} textAnchor="middle">
             {">"}
           </text>,
         );
       }
-      if (b.b.notes?.some((x) => x.staccato) && !s.std) out.push(<circle key={`st${bar.m}.${b.i}`} className="sp-dot" cx={x} cy={bottom + 3.5} r={1.3} />);
+      if (b.b.notes?.some((x) => x.staccato) && !s.std) out.push(<circle key={`st${bk}`} className="sp-dot" cx={x} cy={bottom + 3.5} r={1.3} />);
       // tremolo picking: slashes across the stem, one for eighths, two for 16ths, three for 32nds
       const trem = b.b.notes?.find((x) => x.tremolo)?.tremolo;
       if (trem && !s.std) {
         const k = trem >= 32 ? 3 : trem >= 16 ? 2 : 1;
         for (let j = 0; j < k; j++) {
           const ty = bottom + 13 + j * 4;
-          out.push(<line key={`tr${bar.m}.${b.i}.${j}`} className="sp-tremolo" x1={x - 3.5} x2={x + 3.5} y1={ty + 1.5} y2={ty - 1.5} />);
+          out.push(<line key={`tr${bk}.${j}`} className="sp-tremolo" x1={x - 3.5} x2={x + 3.5} y1={ty + 1.5} y2={ty - 1.5} />);
         }
       }
     });
@@ -1150,7 +1179,9 @@ const TabSystem = function TabSystem(props: SysProps) {
     if (!s.std) out.push(...rhythm(`r${bar.m}`, bar, mb, { from: () => bottom + 7, end: () => bottom + 27, up: () => false, restY: bottom + 17, short: true }));
   });
 
-  // hammer-ons and slides: to the next note on the same string in this system
+  // hammer-ons and slides: to the next note on the same string in this system (the voices in
+  // time order)
+  byString.forEach((list) => list.sort((p, q) => p.x - q.x));
   byString.forEach((list, str) => {
     const y = yOf(str);
     list.forEach((a, k) => {
@@ -1212,10 +1243,11 @@ function StdSystem(props: SysProps) {
     const mb = score.bars[bar.m];
     out.push(...barFrame(s, score, bar, props.first, x0, top, STAFF, altY, true));
     const stems = bar.stems ?? new Map<BeatBox, Stem>();
-    bar.beats.forEach((b) => {
+    const two = bar.beats2.some((b) => stems.has(b));
+    [...bar.beats, ...bar.beats2].forEach((b) => {
       const x = bar.x + b.x + ANCHOR;
-      const k = `${bar.m}.${b.i}`;
-      if (b.b.text) {
+      const k = `${bar.m}.${b.v ? "v" : ""}${b.i}`;
+      if (b.b.text && !b.v) {
         out.push(
           <text key={`tx${k}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
             {b.b.text}
@@ -1291,21 +1323,23 @@ function StdSystem(props: SysProps) {
         if (b.b.notes?.some((q) => q.letRing)) ring.push([x, x + b.w]);
       }
     });
-    out.push(
-      ...rhythm(`r${bar.m}`, bar, mb, {
-        from: (b) => {
-          const st = stems.get(b);
-          if (!st) return top + STAFF / 2;
-          const ps = st.heads.map((h) => h.n.pos);
-          return yOf(st.up ? Math.max(...ps) : Math.min(...ps));
-        },
-        end: (b) => yOf(stems.get(b)?.end ?? 4),
-        up: (b) => stems.get(b)?.up ?? true,
-        x: (b) => (stems.get(b)?.up ?? true ? HEAD - 0.6 : -HEAD + 0.6),
-        restY: top + STAFF / 2,
-        noDots: true,
-      }),
-    );
+    // the rhythm of each voice; with two, the first's rests go up a space and the second's down
+    // to the lowest
+    const voiceStems = (up: boolean, restY: number): Stems => ({
+      from: (b) => {
+        const st = stems.get(b);
+        if (!st) return top + STAFF / 2;
+        const ps = st.heads.map((h) => h.n.pos);
+        return yOf(st.up ? Math.max(...ps) : Math.min(...ps));
+      },
+      end: (b) => yOf(stems.get(b)?.end ?? 4),
+      up: (b) => stems.get(b)?.up ?? up,
+      x: (b) => (stems.get(b)?.up ?? up ? HEAD - 0.6 : -HEAD + 0.6),
+      restY,
+      noDots: true,
+    });
+    out.push(...rhythm(`r${bar.m}`, bar, mb, voiceStems(true, top + STAFF / 2 - (two ? LINE : 0))));
+    if (two) out.push(...rhythm(`r${bar.m}v`, { ...bar, beats: bar.beats2 }, mb, voiceStems(false, top + STAFF / 2 + 1.5 * LINE)));
   });
   if (!s.tab) {
     const below = top + STAFF + Math.max(20, s.below - (s.pm ? 12 : 0) - (s.ring ? 12 : 0)) - 6;
@@ -1313,7 +1347,9 @@ function StdSystem(props: SysProps) {
     out.push(...runs("lr", ring, "let ring", below + (s.pm ? 12 : 0)));
   }
 
-  // ties to the same note before, and slurs from hammer-ons and pull-offs to the next note
+  // ties to the same note before, and slurs from hammer-ons and pull-offs to the next note (the
+  // voices in time order)
+  byString.forEach((list) => list.sort((p, q) => p.x - q.x));
   byString.forEach((list) => {
     list.forEach((a, i) => {
       const prev = list[i - 1];
@@ -1455,12 +1491,16 @@ function DrumSystem(props: SysProps) {
   s.bars.forEach((bar) => {
     const mb = score.bars[bar.m];
     out.push(...barFrame(s, score, bar, props.first, x0, top, staff, altY, true));
-    const lowest = new Map<BeatBox, number>();
-    bar.beats.forEach((b) => {
+    // where each beat's stem starts: the lowest head (stems up), or in the second voice the
+    // highest (stems down)
+    const from = new Map<BeatBox, number>();
+    const two = bar.beats2.some((b) => b.b.notes?.length);
+    [...bar.beats, ...bar.beats2].forEach((b) => {
       const x = bar.x + b.x + ANCHOR;
-      if (b.b.text) {
+      const bk = `${bar.m}.${b.v ? "v" : ""}${b.i}`;
+      if (b.b.text && !b.v) {
         out.push(
-          <text key={`tx${bar.m}.${b.i}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
+          <text key={`tx${bk}`} className="sp-chord" x={x} y={s.y + 14 + (s.names ? 24 : 0)} textAnchor="middle">
             {b.b.text}
           </text>,
         );
@@ -1469,7 +1509,7 @@ function DrumSystem(props: SysProps) {
       if (!notes.length) return;
       // noteheads left of the stem; two on neighbouring steps would overlap, so the upper goes right
       const steps = [...new Set(notes.map((n) => drumPlace(n.fret)[0]))].sort((p, q) => q - p);
-      lowest.set(b, yOf(steps[0]));
+      from.set(b, yOf(b.v ? steps[steps.length - 1] : steps[0]));
       const shifted = new Set<number>();
       steps.forEach((st, k) => {
         if (k > 0 && steps[k - 1] - st === 1 && !shifted.has(steps[k - 1])) shifted.add(st);
@@ -1481,21 +1521,25 @@ function DrumSystem(props: SysProps) {
         drawn.add(step);
         const cx = x - 3.6 + (shifted.has(step) ? 7.2 : 0);
         const cy = yOf(step);
-        const k = `n${bar.m}.${b.i}.${step}`;
+        const k = `n${bk}.${step}`;
         // ledger lines above and below the staff
         for (let l = -2; l >= step; l -= 2) out.push(<line key={`${k}la${l}`} className="sp-ledger" x1={cx - 6} x2={cx + 6} y1={yOf(l)} y2={yOf(l)} />);
         for (let l = 10; l <= step; l += 2) out.push(<line key={`${k}lb${l}`} className="sp-ledger" x1={cx - 6} x2={cx + 6} y1={yOf(l)} y2={yOf(l)} />);
         out.push(drumHead(k, head, cx, cy, n.ghost ?? false, b.b.dur.value <= 2));
         if (n.accent) {
           out.push(
-            <text key={`${k}ac`} className="sp-small" x={x} y={beamY - 6} textAnchor="middle">
+            <text key={`${k}ac`} className="sp-small" x={x} y={b.v ? bottom + DRUM_FEET - 6 : beamY - 6} textAnchor="middle">
               {">"}
             </text>,
           );
         }
       }
     });
-    out.push(...rhythm(`r${bar.m}`, bar, mb, { from: (b) => lowest.get(b) ?? bottom, end: () => beamY, up: () => true, restY: top + staff / 2 }));
+    out.push(...rhythm(`r${bar.m}`, bar, mb, { from: (b) => from.get(b) ?? bottom, end: () => beamY, up: () => true, restY: top + staff / 2 - (two ? LINE : 0) }));
+    if (two) {
+      const feetY = bottom + DRUM_FEET - 16;
+      out.push(...rhythm(`r${bar.m}v`, { ...bar, beats: bar.beats2 }, mb, { from: (b) => from.get(b) ?? top, end: () => feetY, up: () => false, restY: bottom }));
+    }
   });
   return <g>{out}</g>;
 }

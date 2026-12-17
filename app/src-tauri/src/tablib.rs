@@ -686,7 +686,7 @@ mod tests {
                 frets: 24,
                 capo: 0,
                 program: 27,
-                bars: vec![score::Bar { beats: vec![score::Beat::rest(score::Duration::plain(1))] }],
+                bars: vec![score::Bar::new(vec![score::Beat::rest(score::Duration::plain(1))])],
             }],
             drums: Vec::new(),
             source: None,
@@ -753,7 +753,7 @@ mod voice_tests {
             frets: 24,
             capo: 0,
             program: 27,
-            bars: vec![score::Bar { beats: vec![score::Beat::rest(score::Duration::plain(1))] }],
+            bars: vec![score::Bar::new(vec![score::Beat::rest(score::Duration::plain(1))])],
         };
         let s = score::Score {
             title: "Riff".into(),

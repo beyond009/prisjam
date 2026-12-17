@@ -564,7 +564,7 @@ mod tests {
                 frets: 22,
                 capo: 0,
                 program: 27,
-                bars: vec![Bar { beats: b }],
+                bars: vec![Bar::new(b)],
             }],
         }
     }
@@ -634,7 +634,7 @@ mod tests {
                     Beat { dur: Duration::plain(4), notes, text: None, stroke: None, whammy: None, chord: None }
                 })
                 .collect();
-            s.tracks[0].bars.push(Bar { beats });
+            s.tracks[0].bars.push(Bar::new(beats));
         }
         let hand = (ModelInstrument::Electric, Pickup::Bridge, 0.6);
         let rate = 44_100;

@@ -618,7 +618,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             let ticks = bar.ticks();
             score.bars.splice(*i..*i, std::iter::repeat_n(bar, *count));
             for t in all_tracks(score) {
-                let empty = Bar { beats: beats_of(ticks, &[], None) };
+                let empty = Bar::new(beats_of(ticks, &[], None));
                 let at = (*i).min(t.bars.len());
                 t.bars.splice(at..at, std::iter::repeat_n(empty, *count));
             }
@@ -662,6 +662,9 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             for t in all_tracks(score) {
                 for b in t.bars.iter_mut().take(end).skip(*bar) {
                     refit(&mut b.beats, ticks);
+                    if !b.voice2.is_empty() {
+                        refit(&mut b.voice2, ticks);
+                    }
                 }
             }
         }
@@ -907,7 +910,7 @@ pub fn apply(score: &mut Score, edit: &Edit) -> Result<Option<Cursor>> {
             check(*instrument != Instrument::Drums, "Only guitar and bass tracks can be added here.", &[])?;
             check((4..=8).contains(&strings.len()), "A track has 4 to 8 strings.", &[])?;
             check(strings.iter().all(|p| (16..=88).contains(p)), "A string's pitch is out of range.", &[])?;
-            let bars = score.bars.iter().map(|b| Bar { beats: beats_of(b.ticks(), &[], None) }).collect();
+            let bars = score.bars.iter().map(|b| Bar::new(beats_of(b.ticks(), &[], None))).collect();
             let name = name.trim();
             score.tracks.push(Track {
                 name: if name.is_empty() { format!("Track {}", score.tracks.len() + 1) } else { name.to_string() },
@@ -1157,7 +1160,7 @@ mod tests {
                 frets: 22,
                 capo: 0,
                 program: 27,
-                bars: vec![Bar { beats }],
+                bars: vec![Bar::new(beats)],
             }],
         }
     }
@@ -1259,7 +1262,7 @@ mod tests {
     fn bars(n: usize, beats: impl Fn(usize) -> Vec<Beat>) -> Score {
         let mut s = score(beats(0));
         s.bars = vec![MasterBar::new(4, 4); n];
-        s.tracks[0].bars = (0..n).map(|i| Bar { beats: beats(i) }).collect();
+        s.tracks[0].bars = (0..n).map(|i| Bar::new(beats(i))).collect();
         s
     }
     fn frets(s: &Score, bar: usize) -> Shape {

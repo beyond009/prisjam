@@ -119,3 +119,24 @@ test("the key signature's places", () => {
   assert.deepEqual(keyPlaces("bass8", 1), [2]);
   assert.deepEqual(keyPlaces("bass8", 0), []);
 });
+
+test("the second voice is spelled in time with the first: an accidental holds across both", () => {
+  // first voice: F# F# F F (high E string); second voice: a rest, then F# on beat 2, where the
+  // first voice's sharp still holds, and F# on beat 3, after the first voice's natural there
+  const tr = track([[[[1, 2]], [[1, 2]], [[1, 1]], [[1, 1]]]]);
+  tr.bars[0].voice2 = [
+    { dur: { value: 4 }, notes: [] },
+    { dur: { value: 4 }, notes: [{ string: 1, fret: 2 }] },
+    { dur: { value: 2 }, notes: [{ string: 1, fret: 2 }] },
+  ];
+  const sd = stdTrack(tr, 0);
+  // the second's F# on beat 2 needs none, the one on beat 3 (after the first voice's natural on
+  // the same tick) needs its sharp again, and then the first voice's F on beat 4 its natural
+  assert.deepEqual(placed(sd), [[[[0, 1]], [[0, null]], [[0, 0]], [[0, 0]]]]);
+  assert.deepEqual(sd.bars2[0].map((b) => b.map((n) => [n.pos, n.acc])), [[], [[0, null]], [[0, 1]]]);
+});
+
+test("a part with no second voice has empty ones", () => {
+  const sd = stdTrack(track([[[[1, 0]]], [[[1, 0]]]]), 0);
+  assert.deepEqual(sd.bars2, [[], []]);
+});

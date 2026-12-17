@@ -2,7 +2,7 @@
 //! with `Content/score.gpif`; a .gpx is Guitar Pro's own little file system ("BCFS"), usually
 //! compressed ("BCFZ"), with `score.gpif` among its files. The XML keeps every kind of thing in its
 //! own list (master bars, bars, voices, beats, notes, rhythms) and links them by id; this follows
-//! the links into the same `Score` the GP3-5 reader makes: voice 1 only, drums apart, grace
+//! the links into the same `Score` the GP3-5 reader makes: the first two voices, drums apart, grace
 //! beats folded into the notes they lead into.
 //!
 //! The container formats were worked out by others (TuxGuitar, alphaTab); this is our own reading.
@@ -292,10 +292,11 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
                 for (k, vid) in voices.iter().enumerate() {
                     let Some(vx) = voices_xml.get(vid) else { continue };
                     let beat_ids = ids(text(*vx, "Beats"));
-                    if k > 0 {
-                        skipped.second_voice_beats += beat_ids.len();
+                    if k > 1 {
+                        skipped.more_voice_beats += beat_ids.len();
                         continue;
                     }
+                    let mut out = Vec::new();
                     // grace beats, waiting for the beat they lead into
                     let mut graces: Vec<(Note, Grace)> = Vec::new();
                     for bid in beat_ids {
@@ -324,9 +325,15 @@ fn parse(xml: &str) -> Result<(Score, Skipped)> {
                                 None => skipped.grace_notes += 1,
                             }
                         }
-                        bar.beats.push(b);
+                        out.push(b);
                     }
                     skipped.grace_notes += graces.len();
+                    if k == 0 {
+                        bar.beats = out;
+                    } else if out.iter().any(|b| !b.is_rest()) {
+                        // a second voice with something in it; one of rests alone is left out
+                        bar.voice2 = out;
+                    }
                 }
             }
             if bar.beats.is_empty() {
@@ -772,7 +779,7 @@ mod tests {
   <Beat id="1"><Rhythm ref="1"/><Notes>2</Notes><Chord>0</Chord></Beat>
   <Beat id="2"><Rhythm ref="2"/><Notes>3</Notes><Tremolo>1/4</Tremolo></Beat>
   <Beat id="3"><Rhythm ref="3"/></Beat>
-  <Beat id="4"><Rhythm ref="3"/></Beat>
+  <Beat id="4"><Rhythm ref="3"/><Notes>5</Notes></Beat>
   <Beat id="5"><GraceNotes>BeforeBeat</GraceNotes><Rhythm ref="4"/><Notes>4</Notes></Beat>
  </Beats>
  <Notes>
@@ -786,6 +793,7 @@ mod tests {
    <Property name="Slide"><Flags>2</Flags></Property><Property name="HarmonicType"><HType>Natural</HType></Property></Properties></Note>
   <Note id="4"><Properties><Property name="String"><String>1</String></Property><Property name="Fret"><Fret>3</Fret></Property>
    <Property name="HopoOrigin"><Enable/></Property></Properties></Note>
+  <Note id="5"><Properties><Property name="String"><String>3</String></Property><Property name="Fret"><Fret>2</Fret></Property></Properties></Note>
  </Notes>
  <Rhythms>
   <Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm>
@@ -801,7 +809,15 @@ mod tests {
         let (s, skipped) = parse(XML).unwrap();
         assert_eq!((s.title.as_str(), s.artist.as_str(), s.tempo), ("Song", "Band", 96.0));
         assert_eq!(s.drums.len(), 1);
-        assert_eq!(skipped.second_voice_beats, 1);
+        assert_eq!(skipped.more_voice_beats, 0);
+        // the second voice of bar 2: a dotted half on the D string (GPIF string 3, from the low E)
+        let v2 = &s.tracks[0].bars[1].voice2;
+        assert_eq!(v2.len(), 1);
+        assert_eq!(
+            (v2[0].notes[0].string, v2[0].notes[0].fret, v2[0].dur),
+            (3, 2, Duration { value: 2, dots: 1, tuplet: None })
+        );
+        assert!(s.tracks[0].bars[0].voice2.is_empty());
         assert_eq!(s.bars.len(), 2);
         assert!(s.bars[0].repeat_open);
         assert_eq!(s.bars[0].section.as_deref(), Some("Intro"));

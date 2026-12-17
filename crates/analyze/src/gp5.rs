@@ -137,6 +137,7 @@ pub fn to_score(song: &Song) -> score::Score {
             program: t.program,
             bars: (0..grid.bars.len())
                 .map(|m| score::Bar {
+                    voice2: Vec::new(),
                     beats: bar_beats(t.tab, grid, m, if ti == 0 { &cuts } else { &[] })
                         .into_iter()
                         .map(|b| score::Beat {
