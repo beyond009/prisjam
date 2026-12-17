@@ -56,11 +56,11 @@ dependencies = [
 
 [[package]]
 name = "analyze"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "audio-io",
- "infer 0.1.5",
+ "infer 0.1.6",
  "nalgebra",
  "ort",
  "rayon",
@@ -169,7 +169,7 @@ checksum = "1254ebf6529f3763c491acfb5ab6e960809e3c75a38584cc664f8c5667fb7107"
 
 [[package]]
 name = "audio-io"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "flacenc",
@@ -513,12 +513,12 @@ dependencies = [
 
 [[package]]
 name = "cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "analyze",
  "anyhow",
  "audio-io",
- "infer 0.1.5",
+ "infer 0.1.6",
  "playback",
  "score",
  "separate",
@@ -2150,7 +2150,7 @@ dependencies = [
 
 [[package]]
 name = "infer"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "ort",
@@ -3399,7 +3399,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "playback"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "audio-io",
@@ -3490,14 +3490,14 @@ dependencies = [
 
 [[package]]
 name = "prisjam-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "analyze",
  "anyhow",
  "audio-io",
  "getrandom 0.3.4",
  "hound",
- "infer 0.1.5",
+ "infer 0.1.6",
  "midir",
  "nam-rs",
  "playback",
@@ -3919,7 +3919,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "score"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "realfft",
@@ -3982,11 +3982,11 @@ dependencies = [
 
 [[package]]
 name = "separate"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "audio-io",
- "infer 0.1.5",
+ "infer 0.1.6",
  "ort",
  "rayon",
  "realfft",
