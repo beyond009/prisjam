@@ -149,7 +149,11 @@ jobs:
           if (-not $exe) { throw "no app exe installed in $dir" }
           # WebView2 opens a DevTools port, for the look inside below
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
-          $p = Start-Process $exe.FullName -PassThru
+          # started directly, not through the shell, so it surely has that variable
+          $si = New-Object System.Diagnostics.ProcessStartInfo $exe.FullName
+          $si.UseShellExecute = $false
+          $si.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=9222'
+          $p = [System.Diagnostics.Process]::Start($si)
           Start-Sleep -Seconds 15
           if ($p.HasExited) { throw ("{0} exited at start with code 0x{1:X8}" -f $exe.Name, $p.ExitCode) }
           Write-Host "$($exe.Name) is running after 15 s"
@@ -159,8 +163,11 @@ jobs:
           $probe = $LASTEXITCODE
           if ($probe -ne 0) {
             # what the WebView2 processes were started with, and what listens
-            Get-CimInstance Win32_Process -Filter "Name like 'msedgewebview2%' or Name like 'prisjam%'" |
-              ForEach-Object { "{0} {1}: {2}" -f $_.ProcessId, $_.Name, $_.CommandLine.Substring(0, [Math]::Min(400, $_.CommandLine.Length)) }
+            Write-Host "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS here: $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+            Get-CimInstance Win32_Process -Filter "Name like 'msedgewebview2%'" |
+              Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { "browser process: $($_.CommandLine)" }
+            Get-ChildItem (Join-Path $env:LOCALAPPDATA 'dev.prisjam.app\EBWebView') -Filter DevToolsActivePort -Recurse -ErrorAction SilentlyContinue |
+              ForEach-Object { "$($_.FullName): $(Get-Content $_.FullName -Raw)" }
             Get-NetTCPConnection -State Listen | Where-Object OwningProcess -in (Get-Process msedgewebview2, prisjam-app -ErrorAction SilentlyContinue).Id |
               Format-Table LocalAddress, LocalPort, OwningProcess -AutoSize
           }
