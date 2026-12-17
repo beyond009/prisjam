@@ -7180,6 +7180,13 @@ button.tablib-by:hover {
 .sp-std .sp-beam {
   stroke-width: 3.2;
 }
+/* a tuplet not beamed as one group: a bracket with its number in a gap */
+.sp-tuplet {
+  fill: none;
+  stroke: var(--bone);
+  stroke-width: 0.9;
+  opacity: 0.8;
+}
 
 /* into the score and back: one button on the stems, the way back before the title */
 .open-score {

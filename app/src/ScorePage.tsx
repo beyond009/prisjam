@@ -118,8 +118,24 @@ function stdStems(bar: BarBox, sd: StdTrack, mb: MasterBar): Map<BeatBox, Stem> 
     const up = lo - 4 > 4 - hi;
     const levels = Math.max(...g.map((b) => LEVELS(b.b.dur.value)));
     const more = Math.max(0, levels - 2) * 2;
-    const end = up ? Math.min(4, ...g.map((b) => Math.min(...notesOf(b).map((n) => n.pos)) - 7)) - more : Math.max(4, ...g.map((b) => Math.max(...notesOf(b).map((n) => n.pos)) + 7)) + more;
+    // the beam slants with the notes nearest it, first to last, by at most one space; flat when
+    // a note between them reaches past both (or one) ends
+    const near = (b: BeatBox) => (up ? Math.min : Math.max)(...notesOf(b).map((n) => n.pos));
+    const first = g[0];
+    const last = g[g.length - 1];
+    const d = g.length > 1 ? near(last) - near(first) : 0;
+    const inner = g.slice(1, -1).map(near);
+    const beyond = inner.some((p) => (up ? p < Math.min(near(first), near(last)) : p > Math.max(near(first), near(last))));
+    const rise = d && !beyond ? Math.sign(d) * Math.min(2, Math.ceil(Math.abs(d) / 2)) : 0;
+    const span = Math.max(1, last.x - first.x);
+    const t = (b: BeatBox) => (b.x - first.x) / span;
+    // the beam's height at the first beat: every stem at least 3½ spaces, and the beam reaching
+    // the middle line half way along
+    const base = up
+      ? Math.min(4 - rise / 2, ...g.map((b) => near(b) - 7 - rise * t(b))) - more
+      : Math.max(4 - rise / 2, ...g.map((b) => near(b) + 7 - rise * t(b))) + more;
     for (const b of g) {
+      const end = base + rise * t(b);
       const ns = notesOf(b);
       // seconds: the upper of two on neighbouring steps goes right of an up stem, the lower left of a down one
       const heads = ns.map((n) => ({ n, dx: 0 }));
@@ -1572,7 +1588,7 @@ const LEVELS = (value: number) => Math.max(0, Math.round(Math.log2(value / 4)));
 type Stems = {
   /** Where a beat's stem starts. */
   from: (b: BeatBox) => number;
-  /** Where its stem ends, at the beams (the same for every beat of a beamed group). */
+  /** Where its stem ends, at the beam (a straight line through a beamed group's stems). */
   end: (b: BeatBox) => number;
   up: (b: BeatBox) => boolean;
   /** The middle of a rest. */
@@ -1606,6 +1622,14 @@ function beamGroups(beats: BeatBox[], mb: MasterBar): BeatBox[][] {
   }
   if (cur.length) groups.push(cur);
   return groups;
+}
+
+/** The beam over a group: its height at an x, through the first and last stems' ends. */
+function beamLine(g: BeatBox[], xOf: (b: BeatBox) => number, end: (b: BeatBox) => number): (x: number) => number {
+  const [a, z] = [g[0], g[g.length - 1]];
+  const [xa, xz] = [xOf(a), xOf(z)];
+  const [ya, yz] = [end(a), end(z)];
+  return (x) => (xz === xa ? ya : ya + ((yz - ya) * (x - xa)) / (xz - xa));
 }
 
 /** Stems, beams, flags, dots, tuplets and rests. */
@@ -1647,21 +1671,21 @@ function rhythm(key: string, bar: BarBox, mb: MasterBar, st: Stems): React.React
   groups.forEach((g, gi) => {
     if (g.length < 2) return;
     const k = `${key}.g${gi}`;
-    const end = st.end(g[0]);
     const dir = st.up(g[0]) ? -1 : 1;
-    out.push(<line key={`${k}p`} className="sp-beam" x1={xOf(g[0])} x2={xOf(g[g.length - 1])} y1={end} y2={end} />);
+    const beam = beamLine(g, xOf, st.end);
+    out.push(<line key={`${k}p`} className="sp-beam" x1={xOf(g[0])} x2={xOf(g[g.length - 1])} y1={beam(xOf(g[0]))} y2={beam(xOf(g[g.length - 1]))} />);
     const maxL = Math.max(...g.map((b) => LEVELS(b.b.dur.value)));
     for (let l = 1; l < maxL; l++) {
-      const y = end - dir * l * 4.5;
+      const y = (x: number) => beam(x) - dir * l * 4.5;
       g.forEach((b, i) => {
         if (LEVELS(b.b.dur.value) <= l) return;
         const next = g[i + 1];
         const prev = g[i - 1];
         if (next && LEVELS(next.b.dur.value) > l) {
-          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(next)} y1={y} y2={y} />);
+          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(next)} y1={y(xOf(b))} y2={y(xOf(next))} />);
         } else if (!(prev && LEVELS(prev.b.dur.value) > l)) {
-          const side = next ? 1 : -1;
-          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={xOf(b) + side * 6} y1={y} y2={y} />);
+          const x2 = xOf(b) + (next ? 1 : -1) * 6;
+          out.push(<line key={`${k}l${l}.${i}`} className="sp-beam" x1={xOf(b)} x2={x2} y1={y(xOf(b))} y2={y(x2)} />);
         }
       });
     }
@@ -1671,19 +1695,43 @@ function rhythm(key: string, bar: BarBox, mb: MasterBar, st: Stems): React.React
   const flushRun = () => {
     if (run.length) {
       const tup = run[0].b.dur.tuplet!;
-      const x = (xOf(run[0]) + xOf(run[run.length - 1])) / 2;
-      const up = st.up(run[0]);
-      out.push(
-        <text key={`${key}t${run[0].i}`} className="sp-tiny" x={x} y={up ? st.end(run[0]) - 4 : st.end(run[0]) + 9} textAnchor="middle">
-          {tup[0]}
-        </text>,
-      );
+      const [a, z] = [run[0], run[run.length - 1]];
+      const x = (xOf(a) + xOf(z)) / 2;
+      // the side most stems point to
+      const up = run.filter((b) => st.up(b)).length * 2 >= run.length;
+      const dir = up ? -1 : 1;
+      // beamed as one group: the number over the beam; otherwise a bracket beyond the stems
+      const g = inGroup.get(a);
+      const beamed = !!g && g.length === run.length && run.every((b) => inGroup.get(b) === g);
+      if (beamed) {
+        const beam = beamLine(g!, xOf, st.end);
+        out.push(
+          <text key={`${key}t${a.i}`} className="sp-tiny" x={x} y={beam(x) + (up ? -4 : 9)} textAnchor="middle">
+            {tup[0]}
+          </text>,
+        );
+      } else {
+        // past each stem on that side, or past the notehead of one pointing away
+        const ends = run.map((b) => (!isNote(b) ? st.restY + dir * 8 : b.b.dur.value >= 2 && st.up(b) === up ? st.end(b) : st.from(b) + dir * 5));
+        const y = up ? Math.min(...ends) - 6 : Math.max(...ends) + 6;
+        const [x0, x1] = [xOf(a) - 4, xOf(z) + 4];
+        const gap = 5;
+        out.push(
+          <g key={`${key}t${a.i}`}>
+            <path className="sp-tuplet" d={`M${x0} ${y - dir * 3}V${y}H${x - gap}M${x + gap} ${y}H${x1}V${y - dir * 3}`} />
+            <text className="sp-tiny" x={x} y={y + 3} textAnchor="middle">
+              {tup[0]}
+            </text>
+          </g>,
+        );
+      }
     }
     run = [];
   };
   for (const b of beats) {
     const tu = b.b.dur.tuplet;
-    if (tu && run.length && run[0].b.dur.tuplet![0] === tu[0] && run.reduce((s, x) => s + x.ticks, 0) < (tu[1] * 3840) / b.b.dur.value - 1) run.push(b);
+    // a run lasts as long as its first beat's tuplet takes: three triplet eighths, then the next
+    if (tu && run.length && run[0].b.dur.tuplet![0] === tu[0] && run.reduce((s, x) => s + x.ticks, 0) < (tu[1] * 3840) / run[0].b.dur.value - 1) run.push(b);
     else {
       flushRun();
       if (tu) run.push(b);

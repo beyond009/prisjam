@@ -1,4 +1,4 @@
-# Fast checks that need no Rust build: formatting, the UI's types and its Chinese translations.
+# Fast checks that need no Rust build: formatting, the UI's types, its Chinese translations and its unit tests.
 name: checks
 
 on:
@@ -45,6 +45,9 @@ jobs:
 
       - name: Every UI string has a Chinese translation
         run: node tools/ci/check_i18n.mjs
+
+      - name: UI unit tests
+        run: node --import ./tools/ci/ts-resolve.mjs --test tools/ci/*.test.mjs
 
       - name: CI scripts
         run: python3 -m py_compile tools/ci/*.py
