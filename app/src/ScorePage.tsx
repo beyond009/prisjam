@@ -3,6 +3,7 @@
 // sections and chord names. The playhead follows the recording; clicking picks a note to edit
 // (the keyboard editing of useScore applies), and the page can be printed.
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { t, useLang } from "./i18n";
 import { barAt, barTicks, SIXTEENTH, tickAt, ticks, type Beat, type MasterBar, type Score, type ScoreNote, type ScoreTrack } from "./score";
 import type { Sel } from "./Tab";
@@ -494,6 +495,84 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
   }
   const at = lay && m >= 0 ? lay.where.get(m) : undefined;
   const sys = at ? at[0] : -1;
+
+  // Only the lines near the window are drawn, a window's height above and below it; the rest
+  // keep their room, empty, so a long song opens, zooms and changes notation quickly. Printing
+  // draws them all.
+  const [near, setNear] = useState<[number, number]>([0, 8]);
+  const [printing, setPrinting] = useState(0);
+  const layRef = useRef(lay);
+  layRef.current = lay;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const measure = useRef(() => {});
+  measure.current = () => {
+    const el = wrap.current;
+    const l = layRef.current;
+    const sheet = el?.querySelector<HTMLElement>(".score-page-sheet");
+    if (!el || !l || !sheet) return;
+    const z = zoomRef.current;
+    // the window, in the sheet's own units
+    const top = (el.getBoundingClientRect().top - sheet.getBoundingClientRect().top) / z;
+    const h = el.clientHeight / z;
+    const [lo, hi] = [top - h, top + 2 * h];
+    let a = l.systems.findIndex((x) => x.y + x.h >= lo);
+    if (a < 0) a = l.systems.length;
+    let b = a;
+    while (b + 1 < l.systems.length && l.systems[b + 1].y <= hi) b++;
+    setNear((v) => (v[0] === a && v[1] === b ? v : [a, b]));
+  };
+  useLayoutEffect(() => measure.current(), [lay, zoom]);
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    let raf = 0;
+    const later = () => {
+      if (!raf)
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          measure.current();
+        });
+    };
+    el.addEventListener("scroll", later, { passive: true });
+    const ro = new ResizeObserver(later);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", later);
+      ro.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+  // printing: every line, until the print is done (or, where the page hears nothing of it, the
+  // first scroll or click after it)
+  useEffect(() => {
+    const before = () => flushSync(() => setPrinting(Date.now()));
+    const after = () => setPrinting(0);
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
+    return () => {
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
+    };
+  }, []);
+  useEffect(() => {
+    const el = wrap.current;
+    if (!printing || !el) return;
+    const done = () => {
+      if (Date.now() - printing > 1500) setPrinting(0);
+    };
+    el.addEventListener("wheel", done, { passive: true });
+    el.addEventListener("pointerdown", done);
+    return () => {
+      el.removeEventListener("wheel", done);
+      el.removeEventListener("pointerdown", done);
+    };
+  }, [printing]);
+  const print = () => {
+    flushSync(() => setPrinting(Date.now()));
+    onPrint();
+  };
+
   // keep the playing system in view
   useEffect(() => {
     const el = wrap.current;
@@ -604,7 +683,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
               {t("Parts")}
             </button>
           </div>
-          <button className="quiet" onClick={onPrint} title={t("Print the page, or save it as a PDF")}>
+          <button className="quiet" onClick={print} title={t("Print the page, or save it as a PDF")}>
             {t("Print…")}
           </button>
         </div>
@@ -620,6 +699,8 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
           {lay && tr && (
             <div className="score-page-sheet" style={{ height: lay.height * zoom }}>
               {lay.systems.map((s, si) => {
+                // a line far from the window keeps its room, empty
+                const drawn = !!printing || (si >= near[0] && si <= near[1]);
                 return (
                   <svg
                     key={si}
@@ -629,7 +710,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                     viewBox={`0 ${s.y} ${width / zoom} ${s.h}`}
                     onPointerDown={(e) => pick(e, si)}
                   >
-                    {several && (
+                    {drawn && several && (
                       // the staves of a line, held together on the left
                       <line
                         className="sp-brace"
@@ -639,7 +720,8 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                         y2={s.staves[s.staves.length - 1].y + s.staves[s.staves.length - 1].box[1]}
                       />
                     )}
-                    {s.staves.map((st) => (
+                    {drawn &&
+                      s.staves.map((st) => (
                       <SystemView key={st.ti} s={st} score={score} tr={st.tr} staff={st.staff} width={width / zoom} first={si === 0} focus={several && st.ti === ti} />
                     ))}
                   </svg>
