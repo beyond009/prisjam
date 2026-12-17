@@ -265,6 +265,7 @@ export const api = {
   tabsiteImport: (id: string, hit: TabHit) => invoke<TabImported>("tabsite_import", { id, hit }),
   /** The system print dialog for the window (printing or saving the score page as a PDF). */
   printPage: () => invoke<void>("print_page"),
+  openRelease: (url: string) => invoke<void>("open_release", { url }),
   tabsiteFind: (query: string) => invoke<TabFound>("tabsite_find", { query }),
   tabsiteHome: () => invoke<TabHome>("tabsite_home"),
   tabsiteArtist: (path: string) => invoke<TabHit[]>("tabsite_artist", { path }),

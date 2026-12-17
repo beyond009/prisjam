@@ -301,7 +301,7 @@ fn check_key(url: &str) -> Result<()> {
     }
 }
 
-fn open_browser(url: &str) -> Result<()> {
+pub(crate) fn open_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(url).status();
     #[cfg(target_os = "windows")]

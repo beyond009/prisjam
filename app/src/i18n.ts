@@ -68,6 +68,22 @@ window.addEventListener("languagechange", () => getLangPref() === "system" && ap
 
 export const lang = (): Lang => current;
 
+const OFFERED = "prisjam.langOffered";
+
+/** The other of Chinese and English, when Prisjam follows the computer's first language but the
+ * computer has that one too (English first and Chinese second, say): offered once, in itself. */
+export function langOffer(): Lang | null {
+  if (getLangPref() !== "system" || localStorage.getItem(OFFERED)) return null;
+  const other: Lang = current === "zh" ? "en" : "zh";
+  return osLocales.some((l) => l.toLowerCase().startsWith(other)) ? other : null;
+}
+
+/** The offer answered: switch to `to`, or (null) keep following the computer. Not asked again. */
+export function answerLangOffer(to: Lang | null) {
+  localStorage.setItem(OFFERED, "1");
+  if (to) setLangPref(to);
+}
+
 /** Re-renders the calling component when the language changes; returns it. */
 export function useLang(): Lang {
   return useSyncExternalStore(
@@ -918,6 +934,14 @@ const ZH: Record<string, string> = {
   "Show in folder": "在文件夹中显示",
   "Double-click to open": "双击打开",
   Later: "稍后",
+  "A new version of Prisjam": "Prisjam 有新版本",
+  "Prisjam {version} is out.": "Prisjam {version} 已发布。",
+  "You have {version}.": "你现在用的是 {version}。",
+  "Installed with Homebrew? Run": "用 Homebrew 安装的话，运行",
+  "Skip this version": "跳过这个版本",
+  "Tell me about new versions": "有新版本时提醒我",
+  "Now and then Prisjam looks on GitHub for a newer release. Nothing is installed by itself.": "Prisjam 会不时去 GitHub 看看有没有新版本，不会自己安装任何东西。",
+  "This is {version}.": "当前版本 {version}。",
   "Back to the start (Home)": "回到开头（Home）",
   "Back to the start": "回到开头",
   "Pick a tab to see its parts and open it.": "选一份谱子，查看声部并打开。",

@@ -511,6 +511,9 @@ export function installDevMock() {
       case "player_seek":
         position = a.seconds as number;
         return;
+      case "plugin:app|version":
+        // none, so no update check; set "prisjam.mockVersion" to try the notice
+        return localStorage.getItem("prisjam.mockVersion");
       default:
         return null;
     }

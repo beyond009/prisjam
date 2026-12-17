@@ -6,6 +6,7 @@ import { ModelsGroup, type Models } from "./Models";
 import { SoundsGroup, type Sounds } from "./Sounds";
 import { getAppearance, setAppearance, type Appearance } from "./theme";
 import { getLangPref, IS_MAC, setLangPref, t, useLang, type LangPref } from "./i18n";
+import { appVersion, setUpdateChecks, updateChecksOn } from "./updates";
 import { AppearanceIcon, CloseIcon, ModelIcon, PedalIcon, Segmented, Sheet, SoundIcon, StemsIcon, Switch } from "./ui";
 
 export type Settings = {
@@ -57,6 +58,11 @@ export function SettingsSheet({ settings, onChange, midi, models, sounds, initia
   const [midiSeen, setMidiSeen] = useState(midi?.n ?? 0);
   const [appearance, setAppearanceState] = useState<Appearance>(getAppearance);
   const [langPref, setLangPrefState] = useState<LangPref>(getLangPref);
+  const [updates, setUpdatesState] = useState(updateChecksOn);
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    appVersion().then(setVersion);
+  }, []);
   useLang();
 
   const bind = (action: PedalAction, b: Binding | undefined) => {
@@ -176,6 +182,23 @@ export function SettingsSheet({ settings, onChange, midi, models, sounds, initia
                   onChange={(p) => {
                     setLangPref(p as LangPref);
                     setLangPrefState(p as LangPref);
+                  }}
+                />
+              </div>
+              <div className="row">
+                <div className="row-text">
+                  <b>{t("Tell me about new versions")}</b>
+                  <span>
+                    {t("Now and then Prisjam looks on GitHub for a newer release. Nothing is installed by itself.")}
+                    {version && ` ${t("This is {version}.", { version })}`}
+                  </span>
+                </div>
+                <Switch
+                  label={t("Tell me about new versions")}
+                  checked={updates}
+                  onChange={(on) => {
+                    setUpdateChecks(on);
+                    setUpdatesState(on);
                   }}
                 />
               </div>

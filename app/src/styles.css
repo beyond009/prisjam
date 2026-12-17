@@ -7229,3 +7229,40 @@ button.tablib-by:hover {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+/* notices that stay until answered: the language offer, a new version */
+.notice {
+  position: fixed;
+  right: 24px;
+  bottom: 104px;
+  z-index: 30;
+  width: min(380px, calc(100vw - 48px));
+  padding: 14px 16px 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--bone);
+  border: 1px solid var(--line);
+  box-shadow: 0 14px 40px var(--shadow);
+  animation: toast-in 0.2s var(--ease);
+}
+.notice p {
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+.notice .notice-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.notice code {
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bone) 8%, transparent);
+  user-select: all;
+}
+.notice-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}

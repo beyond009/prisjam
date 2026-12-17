@@ -50,6 +50,7 @@ import { useSounds } from "./Sounds";
 import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, FoldIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
 import { keys as keyNames, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
+import { Notices } from "./Notices";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
 
 const AUDIO_EXTS = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "aif", "aiff", "mp4"];
@@ -1432,6 +1433,7 @@ export default function App() {
         )}
       </main>
 
+      <Notices />
       {showKeys && <ShortcutSheet onClose={() => setShowKeys(false)} />}
       {showExport && track && loaded && loaded.trackId === track.id && (
         <ExportSheet

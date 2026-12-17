@@ -655,6 +655,18 @@ fn stem_tab(
     Ok(analyze::Tab::new(notes, grid, instrument, tuning))
 }
 
+/// Opens a page of Prisjam's releases on GitHub in the browser (a newer version to download).
+#[tauri::command]
+fn open_release(url: String) -> CmdResult<()> {
+    const RELEASES: &str = "https://github.com/beyond009/prisjam/releases";
+    let ok = url.strip_prefix(RELEASES).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        && !url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\');
+    if !ok {
+        return Err("not a page of Prisjam's releases".into());
+    }
+    tone3000::open_browser(&url).map_err(|e| e.to_string())
+}
+
 /// Opens the system print dialog for the window (the score page; "Save as PDF" is in it).
 #[tauri::command]
 fn print_page(window: tauri::WebviewWindow) -> CmdResult<()> {
@@ -1234,6 +1246,7 @@ pub fn run() {
             tone3000::tone3000_open,
             tone3000::tone3000_pick,
             print_page,
+            open_release,
             find_sections,
             player_load,
             player_play,
