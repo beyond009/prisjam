@@ -29,12 +29,15 @@ export function findBrowser() {
 export async function pageTarget(port, ms = 20000) {
   const until = Date.now() + ms;
   for (;;) {
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-      const p = list.find((x) => x.type === "page" && x.webSocketDebuggerUrl);
-      if (p) return p;
-    } catch {
-      // not listening yet
+    // Chromium listens on 127.0.0.1; some builds on [::1] only
+    for (const host of ["127.0.0.1", "[::1]"]) {
+      try {
+        const list = await (await fetch(`http://${host}:${port}/json`)).json();
+        const p = list.find((x) => x.type === "page" && x.webSocketDebuggerUrl);
+        if (p) return p;
+      } catch {
+        // not listening yet
+      }
     }
     if (Date.now() > until) throw new Error(`nothing to debug on port ${port}`);
     await sleep(250);

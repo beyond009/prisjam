@@ -157,6 +157,13 @@ jobs:
           $version = node -p "require('./app/src-tauri/tauri.conf.json').version"
           node tools/ci/app_probe.mjs 9222 $version smoke/tab.gp5 app-probe
           $probe = $LASTEXITCODE
+          if ($probe -ne 0) {
+            # what the WebView2 processes were started with, and what listens
+            Get-CimInstance Win32_Process -Filter "Name like 'msedgewebview2%' or Name like 'prisjam%'" |
+              ForEach-Object { "{0} {1}: {2}" -f $_.ProcessId, $_.Name, $_.CommandLine.Substring(0, [Math]::Min(400, $_.CommandLine.Length)) }
+            Get-NetTCPConnection -State Listen | Where-Object OwningProcess -in (Get-Process msedgewebview2, prisjam-app -ErrorAction SilentlyContinue).Id |
+              Format-Table LocalAddress, LocalPort, OwningProcess -AutoSize
+          }
           Stop-Process -Id $p.Id -Force
           if ($probe -ne 0) { throw "the look inside the installed app failed" }
 
