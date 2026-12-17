@@ -658,13 +658,17 @@ fn stem_tab(
 /// Opens a page of Prisjam's releases on GitHub in the browser (a newer version to download).
 #[tauri::command]
 fn open_release(url: String) -> CmdResult<()> {
-    const RELEASES: &str = "https://github.com/beyond009/prisjam/releases";
-    let ok = url.strip_prefix(RELEASES).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        && !url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\');
-    if !ok {
+    if !is_release_page(&url) {
         return Err("not a page of Prisjam's releases".into());
     }
     tone3000::open_browser(&url).map_err(|e| e.to_string())
+}
+
+/// A page under Prisjam's releases on GitHub, and nothing a shell could read more into.
+fn is_release_page(url: &str) -> bool {
+    const RELEASES: &str = "https://github.com/beyond009/prisjam/releases";
+    url.strip_prefix(RELEASES).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        && !url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\' || c.is_control())
 }
 
 /// Opens the system print dialog for the window (the score page; "Save as PDF" is in it).
@@ -1265,4 +1269,21 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running the app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_release_page;
+
+    #[test]
+    fn only_prisjam_release_pages_are_opened() {
+        assert!(is_release_page("https://github.com/beyond009/prisjam/releases"));
+        assert!(is_release_page("https://github.com/beyond009/prisjam/releases/tag/v0.1.6"));
+        assert!(!is_release_page("https://github.com/beyond009/prisjam/releases-evil"));
+        assert!(!is_release_page("https://github.com/someone/else/releases/tag/v1"));
+        assert!(!is_release_page("http://github.com/beyond009/prisjam/releases"));
+        assert!(!is_release_page("https://github.com/beyond009/prisjam/releases/x y"));
+        assert!(!is_release_page("https://github.com/beyond009/prisjam/releases/\"x"));
+        assert!(!is_release_page("file:///etc/passwd"));
+    }
 }

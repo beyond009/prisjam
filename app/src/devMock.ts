@@ -329,6 +329,18 @@ export function installDevMock() {
         mockTabs.unshift(lt);
         return lt;
       }
+      case "tablib_add_files": {
+        // each file a tab of the mock score, named after the file
+        const added = (a.paths as string[]).map((path) => {
+          const name = path.split(/[\\/]/).pop() ?? "x.gp5";
+          const lt = { id: `file-${name}`, file: name, title: name.replace(/\.\w+$/, ""), artist: "", kind: "gp5", tracks: ["Guitar"], bars: 64, addedAt: Date.now() / 1000 };
+          mockTabs.unshift(lt);
+          return lt;
+        });
+        return { added, failed: [] };
+      }
+      case "system_locales":
+        return [...navigator.languages];
       case "tablib_score":
         return { ...mockScore("a"), title: "Mock tab" };
       case "tablib_load": {

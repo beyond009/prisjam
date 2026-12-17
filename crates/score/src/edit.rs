@@ -1328,6 +1328,27 @@ mod tests {
     }
 
     #[test]
+    fn the_second_voice_goes_with_its_bar_and_is_refitted() {
+        let mut s = bars(2, |_| vec![q(1), q(2), q(3), q(4)]);
+        let half = |fret| Beat { notes: vec![Note::new(6, fret)], ..Beat::rest(Duration::plain(2)) };
+        s.tracks[0].bars[0].voice2 = vec![half(0), half(3)];
+        // a bar put before it moves it along; the new bar has none
+        apply(&mut s, &Edit::InsertBars { at: 0, count: 1 }).unwrap();
+        assert!(s.tracks[0].bars[0].voice2.is_empty());
+        assert_eq!(s.tracks[0].bars[1].voice2, vec![half(0), half(3)]);
+        // into 3/4: the second half note keeps what fits of it
+        apply(&mut s, &Edit::SetTimeSignature { bar: 0, num: 3, den: 4 }).unwrap();
+        let v2 = &s.tracks[0].bars[1].voice2;
+        assert_eq!(v2.iter().map(|b| b.dur.ticks()).sum::<u32>(), s.bars[1].ticks());
+        assert_eq!(v2[0], half(0));
+        assert_eq!(v2[1].notes[0].fret, 3);
+        lengths_hold(&s);
+        // deleting the bar takes it away
+        apply(&mut s, &Edit::DeleteBars { from: 1, count: 1 }).unwrap();
+        assert!(s.tracks[0].bars.iter().all(|b| b.voice2.is_empty()));
+    }
+
+    #[test]
     fn transposing_moves_strings_where_it_must() {
         let mut s = score(vec![
             Beat {

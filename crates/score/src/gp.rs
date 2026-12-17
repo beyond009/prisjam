@@ -1510,7 +1510,9 @@ mod tests {
             whammy: None,
             chord: None,
         };
-        let groove = Bar::new(vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])]);
+        let mut groove = Bar::new(vec![hit(&[36, 42]), hit(&[38, 42]), hit(&[36, 42, 49]), hit(&[38, 46])]);
+        // the feet in the second voice: the kick on 1 and 3
+        groove.voice2 = vec![hit(&[36]), Beat::rest(Duration::plain(4)), hit(&[36]), Beat::rest(Duration::plain(4))];
         s.drums.push(Track {
             name: "Drums".into(),
             instrument: Instrument::Drums,
@@ -1530,6 +1532,10 @@ mod tests {
             |b: &Bar| b.beats.iter().map(|x| x.notes.iter().map(|n| n.fret).collect::<Vec<_>>()).collect::<Vec<_>>();
         assert_eq!(keys(&d.bars[0]), keys(&groove));
         assert_eq!(keys(&d.bars[1]), keys(&groove));
+        let feet =
+            |b: &Bar| b.voice2.iter().map(|x| x.notes.iter().map(|n| n.fret).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(feet(&d.bars[0]), vec![vec![36], vec![], vec![36], vec![]]);
+        assert!(d.bars[2].voice2.is_empty());
         assert!(d.bars[2].beats.iter().all(|b| b.notes.is_empty()));
     }
 }

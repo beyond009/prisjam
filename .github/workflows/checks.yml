@@ -1,4 +1,5 @@
-# Fast checks that need no Rust build: formatting, the UI's types, its Chinese translations and its unit tests.
+# Fast checks that need no Rust build: formatting, the UI's types, its Chinese translations, its unit
+# tests and a walk through it in Chrome.
 name: checks
 
 on:
@@ -48,6 +49,18 @@ jobs:
 
       - name: UI unit tests
         run: node --import ./tools/ci/ts-resolve.mjs --test tools/ci/*.test.mjs
+
+      # the page with its mock backend, walked in Chrome: the score page, notices, no errors
+      - name: UI smoke test (Chrome)
+        run: |
+          (cd app && NODE_ENV=development pnpm exec vite build --mode development --outDir dist-smoke)
+          node tools/ci/ui_smoke.mjs app/dist-smoke ui-smoke
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-smoke-linux
+          path: ui-smoke/
 
       - name: CI scripts
         run: python3 -m py_compile tools/ci/*.py

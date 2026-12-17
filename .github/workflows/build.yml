@@ -56,6 +56,21 @@ jobs:
           pnpm install --frozen-lockfile --registry https://registry.npmjs.org
           pnpm build
 
+      # the UI on this platform's browser engine (Edge on Windows, like the app's WebView2), with
+      # its mock backend: the score page, notices, no errors; screenshots to look at
+      - name: UI tests and smoke test
+        shell: bash
+        run: |
+          node --import ./tools/ci/ts-resolve.mjs --test tools/ci/*.test.mjs
+          (cd app && NODE_ENV=development pnpm exec vite build --mode development --outDir dist-smoke)
+          node tools/ci/ui_smoke.mjs app/dist-smoke ui-smoke
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-smoke-${{ matrix.name }}
+          path: ui-smoke/
+
       - name: Clippy
         run: cargo clippy --release --workspace --all-targets -- -D warnings
 
@@ -132,11 +147,24 @@ jobs:
           Get-ChildItem $dir -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
           $exe = Get-ChildItem $dir -Filter *.exe | Where-Object Name -notlike 'uninstall*' | Select-Object -First 1
           if (-not $exe) { throw "no app exe installed in $dir" }
+          # WebView2 opens a DevTools port, for the look inside below
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
           $p = Start-Process $exe.FullName -PassThru
           Start-Sleep -Seconds 15
           if ($p.HasExited) { throw ("{0} exited at start with code 0x{1:X8}" -f $exe.Name, $p.ExitCode) }
           Write-Host "$($exe.Name) is running after 15 s"
+          # inside the running app: the page, the backend, a tab's score page, Settings
+          $version = node -p "require('./app/src-tauri/tauri.conf.json').version"
+          node tools/ci/app_probe.mjs 9222 $version smoke/tab.gp5 app-probe
+          $probe = $LASTEXITCODE
           Stop-Process -Id $p.Id -Force
+          if ($probe -ne 0) { throw "the look inside the installed app failed" }
+
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Windows'
+        with:
+          name: app-probe-windows
+          path: app-probe/
 
       - name: Build the app bundle (macOS, unsigned)
         if: runner.os == 'macOS'
