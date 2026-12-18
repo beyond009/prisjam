@@ -110,8 +110,7 @@ fn exe_dir() -> Result<PathBuf> {
 /// An NVIDIA display driver is installed (it brings nvcuda.dll).
 fn nvidia_driver() -> bool {
     cfg!(windows)
-        && std::env::var_os("SystemRoot")
-            .is_some_and(|r| Path::new(&r).join("System32").join("nvcuda.dll").is_file())
+        && std::env::var_os("SystemRoot").is_some_and(|r| Path::new(&r).join("System32").join("nvcuda.dll").is_file())
 }
 
 fn state(dir: &Path) -> PackState {
@@ -217,7 +216,8 @@ pub fn download(data: &Path, source: &Source, mut progress: impl FnMut(u64, u64)
     ensure!(!dir.join("removing").exists(), "restart Prisjam to finish removing the old CUDA pack first");
     let downloads = dir.join("downloads");
     std::fs::create_dir_all(&downloads)?;
-    let parts: Vec<(&Part, bool)> = std::iter::once((&ORT_ARCHIVE, false)).chain(WHEELS.iter().map(|w| (w, true))).collect();
+    let parts: Vec<(&Part, bool)> =
+        std::iter::once((&ORT_ARCHIVE, false)).chain(WHEELS.iter().map(|w| (w, true))).collect();
     let fetched: u64 = parts.iter().map(|(p, _)| p.size).sum();
     // unpacking is slow enough to show: count it as a tenth of the bar
     let total = fetched + fetched / 10;
@@ -229,7 +229,16 @@ pub fn download(data: &Path, source: &Source, mut progress: impl FnMut(u64, u64)
         // a part fetched before an earlier attempt was cancelled is kept
         if !(dest.is_file() && models::sha256_file(&dest)? == part.sha256) {
             let urls = urls(part, *wheel, source);
-            models::fetch(&agent, &urls, part.name, part.size, part.sha256, &dest, |got| progress(done + got, total), cancel)?;
+            models::fetch(
+                &agent,
+                &urls,
+                part.name,
+                part.size,
+                part.sha256,
+                &dest,
+                |got| progress(done + got, total),
+                cancel,
+            )?;
         }
         done += part.size;
         progress(done, total);
@@ -370,7 +379,9 @@ mod tests {
             u[0],
             "https://files.pythonhosted.org/packages/37/8c/a1a67a5279c74ee8c81645b7525f20fe9a7470015d5af6c6a0146a9b6977/nvidia_cuda_runtime-13.5.76-py3-none-win_amd64.whl"
         );
-        assert!(urls(&WHEELS[0], true, &Source::Mirror)[0].starts_with("https://pypi.tuna.tsinghua.edu.cn/packages/37/8c/"));
+        assert!(
+            urls(&WHEELS[0], true, &Source::Mirror)[0].starts_with("https://pypi.tuna.tsinghua.edu.cn/packages/37/8c/")
+        );
         assert_eq!(urls(&ORT_ARCHIVE, false, &Source::Mirror), vec![ORT_ARCHIVE.path.to_string()]);
         let custom = Source::Custom { url: "https://example.com/pack/".into() };
         assert_eq!(urls(&WHEELS[1], true, &custom), vec![format!("https://example.com/pack/{}", WHEELS[1].name)]);
@@ -399,8 +410,10 @@ mod tests {
         assert_eq!(size(out.join("lib/cublasLt64_13.dll")), 462_043_760);
         assert_eq!(size(out.join("lib/cudnn_engines_precompiled64_9.dll")), 220_987_504);
         assert!(!out.join("lib/nvblas64_13.dll").exists());
-        let mut names: Vec<_> =
-            std::fs::read_dir(out.join("lib")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut names: Vec<_> = std::fs::read_dir(out.join("lib"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
         names.sort();
         eprintln!("{names:?}");
         assert_eq!(names.len(), 14);

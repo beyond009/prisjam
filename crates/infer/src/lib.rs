@@ -5,9 +5,9 @@
 //! which overrode the execution provider we pick: on an M3 Max the CPU session returned
 //! all-zero/NaN outputs for HTDemucs and took 15 s to load. See spikes/demucs-ort/README.md.
 
-use anyhow::{bail, Result};
 #[cfg(windows)]
 use anyhow::{anyhow, ensure, Context};
+use anyhow::{bail, Result};
 use ort::ep;
 use ort::session::Session;
 use std::collections::HashSet;
@@ -120,8 +120,14 @@ pub fn cuda_libraries() -> Option<PathBuf> {
 /// NVIDIA's libraries in load order: dependencies before what needs them. Every other DLL in the
 /// folder (more of cuDNN, which loads its parts itself) is loaded after these.
 #[cfg(windows)]
-const CUDA_DLLS: &[&str] =
-    &["cudart64_13.dll", "cublasLt64_13.dll", "cublas64_13.dll", "cufft64_12.dll", "cudnn_graph64_9.dll", "cudnn64_9.dll"];
+const CUDA_DLLS: &[&str] = &[
+    "cudart64_13.dll",
+    "cublasLt64_13.dll",
+    "cublas64_13.dll",
+    "cufft64_12.dll",
+    "cudnn_graph64_9.dll",
+    "cudnn64_9.dll",
+];
 
 /// Makes NVIDIA's libraries findable by ONNX Runtime's CUDA provider: the folder joins the DLL
 /// search path and each library is loaded up front, so a missing or broken one is reported here
@@ -223,9 +229,9 @@ fn open_on(model: &Path, device: Device, cache_dir: Option<&Path>) -> Result<Ses
         }
         // the discrete GPU of a laptop that also has an integrated one
         #[cfg(windows)]
-        Device::DirectMl => {
-            ep::DirectML::default().with_performance_preference(ep::directml::PerformancePreference::HighPerformance).build()
-        }
+        Device::DirectMl => ep::DirectML::default()
+            .with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
+            .build(),
         #[cfg(windows)]
         Device::Cuda => {
             prepare_cuda()?;
