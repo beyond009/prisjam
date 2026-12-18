@@ -283,6 +283,8 @@ export const api = {
   /** The system print dialog for the window (printing or saving the score page as a PDF). */
   printPage: () => invoke<void>("print_page"),
   openRelease: (url: string) => invoke<void>("open_release", { url }),
+  /** A new GitHub issue in the browser, the template and environment filled in (and the error, if one). */
+  reportBug: (error: string | null, zh: boolean, device: Device) => invoke<void>("report_bug", { error, zh, device }),
   tabsiteFind: (query: string) => invoke<TabFound>("tabsite_find", { query }),
   tabsiteHome: () => invoke<TabHome>("tabsite_home"),
   tabsiteArtist: (path: string) => invoke<TabHit[]>("tabsite_artist", { path }),

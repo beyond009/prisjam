@@ -2,6 +2,7 @@
 //! progress is pushed to the UI as `separate-progress` events.
 
 mod export;
+mod feedback;
 mod gpu_pack;
 mod library;
 mod midi;
@@ -695,6 +696,17 @@ fn open_release(url: String) -> CmdResult<()> {
     tone3000::open_browser(&url).map_err(|e| e.to_string())
 }
 
+/// Opens a new GitHub issue for Prisjam in the browser, with a template in the person's language,
+/// the error they saw (if any) and the versions, system and where models run already filled in.
+/// Async: it asks the system for its version, which shouldn't hold up the window.
+#[tauri::command]
+async fn report_bug(app: tauri::AppHandle, error: Option<String>, zh: bool, device: String) -> CmdResult<()> {
+    let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let lang = if zh { "zh" } else { "en" };
+    let url = feedback::issue_url(zh, error.as_deref(), &feedback::environment(&data, &device, lang));
+    tone3000::open_browser(&url).map_err(|e| e.to_string())
+}
+
 /// A page under Prisjam's releases on GitHub, and nothing a shell could read more into.
 fn is_release_page(url: &str) -> bool {
     const RELEASES: &str = "https://github.com/beyond009/prisjam/releases";
@@ -1366,6 +1378,7 @@ pub fn run() {
             tone3000::tone3000_pick,
             print_page,
             open_release,
+            report_bug,
             find_sections,
             player_load,
             player_play,

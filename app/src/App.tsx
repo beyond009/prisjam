@@ -47,8 +47,8 @@ import {
 import { DEFAULT_SETTINGS, modelSource, SettingsSheet, type Settings, type SettingsTab } from "./Settings";
 import { NeedsModelBanner, splitterMissing, useModels } from "./Models";
 import { useSounds } from "./Sounds";
-import { CloseIcon, ExportIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, FoldIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
-import { keys as keyNames, t, tn, useLang } from "./i18n";
+import { CloseIcon, ExportIcon, FeedbackIcon, GearIcon, MinusIcon, MoreIcon, PauseIcon, PlayIcon, PlusIcon, Popover, SearchIcon, Sheet, SongsIcon, TabsIcon, FoldIcon, SparkleIcon, SplitIcon, StemBars, TrashIcon } from "./ui";
+import { keys as keyNames, lang, t, tn, useLang } from "./i18n";
 import { useTransport } from "./useTransport";
 import { Notices } from "./Notices";
 import { MIN_SPAN, fit, isZoomed, reveal, zoomAt, type View } from "./view";
@@ -79,6 +79,8 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
+  /** A new issue on GitHub in the browser; nothing is sent until the person submits it there. */
+  const reportBug = (message: string | null) => api.reportBug(message, lang() === "zh", settings.device).catch((e) => setError(errorText(e)));
   const openSettings = (tab?: SettingsTab) => {
     setSettingsTab(tab);
     setShowSettings(true);
@@ -980,6 +982,10 @@ export default function App() {
           <span>{t("Tabs")}</span>
         </button>
         <div className="rail-spacer" />
+        <button onClick={() => reportBug(null)} title={t("Opens a new issue on GitHub, with your Prisjam version and system filled in")}>
+          <FeedbackIcon />
+          <span>{t("Feedback")}</span>
+        </button>
         <button
           onClick={() => openSettings(splitterMissing(models) ? "models" : undefined)}
           title={splitterMissing(models) ? t("The stem splitter isn't downloaded yet") : undefined}
@@ -1040,6 +1046,9 @@ export default function App() {
         {error && (
           <div className="error" role="alert">
             <span>{error}</span>
+            <button onClick={() => reportBug(error)} title={t("Opens a new issue on GitHub with this message, your Prisjam version and system filled in")}>
+              {t("Report")}
+            </button>
             <button onClick={() => setError(null)}>{t("Dismiss")}</button>
           </div>
         )}

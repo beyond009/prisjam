@@ -113,6 +113,17 @@ export const LoopIcon = () => (
     />
   </svg>
 );
+/** A speech bubble with an exclamation mark: report a problem. */
+export const FeedbackIcon = () => (
+  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <path
+      d="M3.5 2h9A1.5 1.5 0 0 1 14 3.5v6.5a1.5 1.5 0 0 1-1.5 1.5H8.2L5 14v-2.5H3.5A1.5 1.5 0 0 1 2 10V3.5A1.5 1.5 0 0 1 3.5 2zm3.75 2.2v3.6h1.5V4.2zm0 4.6v1.5h1.5V8.8z"
+      fill="currentColor"
+      fillRule="evenodd"
+    />
+  </svg>
+);
+
 export const GearIcon = () => (
   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
     <path
