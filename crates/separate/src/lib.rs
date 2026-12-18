@@ -46,6 +46,8 @@ pub struct Stem {
 pub struct Separator {
     meta: ModelMeta,
     session: Session,
+    /// Where it opened: one of the requested device's candidates.
+    device: Device,
     stft: Stft,
 }
 
@@ -58,8 +60,13 @@ impl Separator {
         )?;
         ensure!(meta.samplerate == SAMPLE_RATE, "model sample rate {}", meta.samplerate);
         ensure!(meta.hop * 4 == meta.nfft && meta.freqs == meta.nfft / 2, "unexpected STFT params");
-        let session = infer::session(model, device, cache_dir)?;
-        Ok(Self { stft: Stft::new(meta.nfft, meta.hop), meta, session })
+        let (session, device) = infer::open(model, device, cache_dir)?;
+        Ok(Self { stft: Stft::new(meta.nfft, meta.hop), meta, session, device })
+    }
+
+    /// The device the model runs on (for `Auto`, the one it picked).
+    pub fn device(&self) -> Device {
+        self.device
     }
 
     pub fn meta(&self) -> &ModelMeta {
@@ -167,7 +174,8 @@ impl Separator {
         let (xts, xt) = outputs["xt"].try_extract_tensor::<f32>()?;
         ensure!(xs.iter().copied().eq([1, s_n as i64, 4, fq as i64, t as i64]), "x shape {xs:?}");
         ensure!(xts.iter().copied().eq([1, s_n as i64, 2, l as i64]), "xt shape {xts:?}");
-        ensure!(x.iter().take(4096).all(|v| v.is_finite()), "model produced non-finite output");
+        // all of it: a GPU that goes wrong may do so anywhere, and the caller then retries elsewhere
+        ensure!(x.iter().chain(xt).all(|v| v.is_finite()), "model produced non-finite output");
 
         let stft = &self.stft;
         let chans: Vec<Vec<f32>> = (0..s_n * 2)

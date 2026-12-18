@@ -1,6 +1,6 @@
 [package]
 name = "infer"
-description = "ONNX Runtime sessions with explicit device selection (CPU / CoreML / DirectML)."
+description = "ONNX Runtime sessions with explicit device selection (CPU / CoreML / DirectML / CUDA)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,5 +16,8 @@ zip = { version = "4", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { workspace = true, features = ["coreml"] }
 
+# "cuda" makes ort-sys link the ONNX Runtime build that can also load the CUDA provider (pyke's
+# cuda13+directml build). The provider DLL and NVIDIA's libraries are not shipped with the app:
+# the CUDA pack (app/src-tauri/src/gpu_pack.rs) downloads them.
 [target.'cfg(windows)'.dependencies]
-ort = { workspace = true, features = ["directml"] }
+ort = { workspace = true, features = ["directml", "cuda", "preload-dylibs"] }

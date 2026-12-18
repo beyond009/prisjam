@@ -53,6 +53,23 @@ export type Progress = {
   total: number;
 };
 export type Device = "auto" | "cpu";
+/** Where models actually run (infer::Device). */
+export type RunDevice = "auto" | "cpu" | "coreml-gpu" | "coreml-ane" | "direct-ml" | "cuda";
+/** The GPU, and the CUDA pack for NVIDIA cards on Windows (app/src-tauri/src/gpu_pack.rs). */
+export type GpuStatus = {
+  /** Windows with an NVIDIA driver: the CUDA pack can be offered */
+  nvidia: boolean;
+  pack: "missing" | "installed" | "outdated" | "removing";
+  /** download size in bytes */
+  size: number;
+  /** where "auto" runs models now */
+  autoDevice: RunDevice;
+  /** accelerators that failed since Prisjam started: auto skips them until it restarts */
+  failed: RunDevice[];
+  downloading: boolean;
+};
+/** The CUDA pack's id in model-progress events and for cancelModel. */
+export const CUDA_PACK = "cuda-pack";
 export type ModelFile = { name: string; size: number; sha256: string };
 /** A model the app can use (app/src-tauri/models.json) and whether it is installed. */
 export type ModelStatus = {
@@ -143,6 +160,9 @@ export const api = {
   cancelModel: (id: string) => invoke<void>("model_cancel", { id }),
   importModel: (id: string, path: string) => invoke<ModelStatus[]>("model_import", { id, path }),
   removeModel: (id: string) => invoke<ModelStatus[]>("model_remove", { id }),
+  gpuStatus: () => invoke<GpuStatus>("gpu_status"),
+  gpuPackDownload: (source: ModelSource) => invoke<GpuStatus>("gpu_pack_download", { source }),
+  gpuPackRemove: () => invoke<GpuStatus>("gpu_pack_remove"),
   onModelProgress: (cb: (p: ModelProgress) => void): Promise<UnlistenFn> =>
     listen<ModelProgress>("model-progress", (e) => cb(e.payload)),
   onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>

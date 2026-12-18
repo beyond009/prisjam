@@ -42,6 +42,8 @@ fn two() -> usize {
 pub struct Roformer {
     meta: RoformerMeta,
     session: Session,
+    /// Where it opened: one of the requested device's candidates.
+    device: Device,
     stft: TorchStft,
 }
 
@@ -56,8 +58,13 @@ impl Roformer {
         ensure!(meta.num_bands_per_freq.len() == stft.bins(), "band table does not match n_fft");
         ensure!(meta.frames == 1 + meta.chunk / meta.hop, "frames do not match chunk");
         ensure!(meta.freq_indices.iter().all(|&i| i < 2 * stft.bins()), "band index out of range");
-        let session = infer::session(model, device, cache_dir)?;
-        Ok(Self { meta, session, stft })
+        let (session, device) = infer::open(model, device, cache_dir)?;
+        Ok(Self { meta, session, stft, device })
+    }
+
+    /// The device the model runs on (for `Auto`, the one it picked).
+    pub fn device(&self) -> Device {
+        self.device
     }
 
     pub fn meta(&self) -> &RoformerMeta {
@@ -172,7 +179,8 @@ impl Roformer {
         let s_n = self.meta.stems.len();
         let k_n = self.meta.freq_indices.len();
         ensure!(ms.iter().copied().eq([1, s_n as i64, k_n as i64, t as i64, 2]), "mask shape {ms:?}");
-        ensure!(mask.iter().take(4096).all(|v| v.is_finite()), "model produced non-finite output");
+        // all of it: a GPU that goes wrong may do so anywhere, and the caller then retries elsewhere
+        ensure!(mask.iter().all(|v| v.is_finite()), "model produced non-finite output");
 
         let fi = &self.meta.freq_indices;
         let nbf = &self.meta.num_bands_per_freq;

@@ -190,20 +190,7 @@ pub fn download(
     );
     let bases = bases(source)?;
     std::fs::create_dir_all(dir)?;
-    let agent = ureq::Agent::new_with_config(
-        ureq::config::Config::builder()
-            .proxy(ureq::Proxy::try_from_env())
-            .max_redirects(5) // Hugging Face redirects to its CDN
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::NativeTls)
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_body(None)
-            .build(),
-    );
+    let agent = agent();
     let fetched = e.files.iter().filter(|f| !f.built);
     let total: u64 = fetched.clone().map(|f| f.size).sum::<u64>() + e.upstream.as_ref().map_or(0, |u| u.size);
     let mut done = 0u64;
@@ -264,10 +251,28 @@ pub fn download(
     Ok(())
 }
 
+/// An HTTP client for big downloads: the system's proxy and certificates, no time limit on the body.
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .proxy(ureq::Proxy::try_from_env())
+            .max_redirects(5) // Hugging Face redirects to its CDN
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_body(None)
+            .build(),
+    )
+}
+
 /// Fetches `urls` in turn until one answers, into `dest` through a `.part` file, checking the
 /// size and SHA-256. `progress(bytes so far)`.
 #[allow(clippy::too_many_arguments)]
-fn fetch(
+pub(crate) fn fetch(
     agent: &ureq::Agent,
     urls: &[String],
     name: &str,

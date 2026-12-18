@@ -1,8 +1,8 @@
 //! Developer CLI for the engines.
 //!
-//!   prisjam separate INPUT [--out DIR] [--model models/htdemucs_6s.onnx] [--device auto|cpu|gpu|ane]
+//!   prisjam separate INPUT [--out DIR] [--model models/htdemucs_6s.onnx] [--device auto|cpu|gpu|ane|dml|cuda]
 //!   prisjam decode INPUT OUT.wav        (decode + resample to 44.1 kHz stereo, for checking the decoder)
-//!   prisjam split-lead GUITAR OUT_DIR [--model models/guitar_lead.onnx] [--device auto|cpu|gpu|ane]
+//!   prisjam split-lead GUITAR OUT_DIR [--model models/guitar_lead.onnx] [--device auto|cpu|gpu|ane|dml|cuda]
 //!                                      (lead / rhythm from a guitar stem; .flac stems are read at app headroom)
 //!   prisjam roformer INPUT OUT_DIR --model M.onnx [--device ...]  (any exported RoFormer)
 //!   prisjam chords INPUT|DIR [OUT.lab|OUT_DIR] [--model models/chords_lvc.onnx] [--device cpu|gpu]
@@ -830,7 +830,7 @@ fn main() -> Result<()> {
             player.load(inputs)?;
             eprintln!("{} stems: read {:.2?}, peaks {:.2?} ({n}), player {:.2?}", names.len(), t1, t2 - t1, t.elapsed() - t2);
         }
-        _ => bail!("usage: prisjam separate INPUT [--out DIR] [--model M] [--device auto|cpu|gpu|ane] | prisjam decode INPUT OUT.wav"),
+        _ => bail!("usage: prisjam separate INPUT [--out DIR] [--model M] [--device auto|cpu|gpu|ane|dml|cuda] | prisjam decode INPUT OUT.wav"),
     }
     Ok(())
 }

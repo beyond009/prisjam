@@ -2,6 +2,7 @@
 //! progress is pushed to the UI as `separate-progress` events.
 
 mod export;
+mod gpu_pack;
 mod library;
 mod midi;
 mod models;
@@ -35,6 +36,13 @@ impl Specialist {
         })
     }
 
+    fn device(&self) -> infer::Device {
+        match self {
+            Self::Demucs(s) => s.device(),
+            Self::Roformer(r) => r.device(),
+        }
+    }
+
     fn run(
         &mut self,
         stem: &str,
@@ -61,8 +69,19 @@ fn specialists(state: &AppState) -> Vec<(&'static str, &'static str)> {
 
 struct WarmSeparator {
     model: PathBuf,
-    device: infer::Device,
     sep: separate::Separator,
+}
+
+/// True when a job that failed on `ran_on` should run again elsewhere: `Auto` chose that
+/// accelerator and the user didn't cancel. Marks the accelerator broken, so reopening the model
+/// for `Auto` picks the next device (in the end the CPU).
+fn retry_elsewhere(requested: infer::Device, ran_on: infer::Device, e: &anyhow::Error, cancel: &AtomicBool) -> bool {
+    if requested != infer::Device::Auto || ran_on == infer::Device::Cpu || cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    eprintln!("{ran_on:?} failed, trying the next device: {e:#}");
+    infer::mark_broken(ran_on);
+    true
 }
 
 struct AppState {
@@ -76,9 +95,9 @@ struct AppState {
     player: Mutex<Option<playback::Player>>,
     loaded: Mutex<Option<String>>, // track id in the player
     /// Specialist models by name (see SPECIALISTS), used right after the main model.
-    specialists: Mutex<HashMap<String, (infer::Device, Specialist)>>,
+    specialists: Mutex<HashMap<String, Specialist>>,
     /// Loaded on first use: most songs never need it.
-    lead_splitter: Mutex<Option<(infer::Device, separate::Roformer)>>,
+    lead_splitter: Mutex<Option<separate::Roformer>>,
     /// Chord recogniser, loaded on first use (CPU, ~0.1 s).
     chords: Mutex<Option<analyze::ChordRecognizer>>,
     /// Note transcriber (Basic Pitch), loaded on first use (CPU, tiny).
@@ -267,22 +286,28 @@ fn run_separation(app: &tauri::AppHandle, id: &str, device: Option<&str>, cancel
             state.separator.lock().unwrap()
         }
     };
-    let warm = matches!(&*guard, Some(w) if w.model == model && w.device.resolve() == device.resolve());
-    if !warm {
-        emit("loading-model", 0, 0);
-        *guard = None; // free the old one first
-        let cache = state.cache_dir.join("coreml").join(DEFAULT_MODEL);
-        let sep = separate::Separator::open(&model, device, Some(&cache))?;
-        *guard = Some(WarmSeparator { model: model.clone(), device, sep });
-    }
     // progress: each model gets an equal share of the bar
     const UNIT: usize = 1000;
     let specs = specialists(&state);
     let passes = 1 + specs.len();
     let share = |i: usize| move |d: usize, n: usize| emit("separating", i * UNIT + d * UNIT / n.max(1), passes * UNIT);
-    let w = guard.as_mut().unwrap();
-    let mut stems = w.sep.separate(&mix, share(0), cancel)?;
-    let mut model_name = w.sep.meta().name.clone();
+    let mut stems = loop {
+        let warm = matches!(&*guard, Some(w) if w.model == model && w.sep.device() == device.resolve());
+        if !warm {
+            emit("loading-model", 0, 0);
+            *guard = None; // free the old one first
+            let cache = state.cache_dir.join("coreml").join(DEFAULT_MODEL);
+            let sep = separate::Separator::open(&model, device, Some(&cache))?;
+            *guard = Some(WarmSeparator { model: model.clone(), sep });
+        }
+        let w = guard.as_mut().unwrap();
+        match w.sep.separate(&mix, share(0), cancel) {
+            Ok(stems) => break stems,
+            Err(e) if retry_elsewhere(device, w.sep.device(), &e, cancel) => *guard = None,
+            Err(e) => return Err(e),
+        }
+    };
+    let mut model_name = guard.as_ref().unwrap().sep.meta().name.clone();
     drop(guard);
 
     for (i, (stem, model)) in specs.iter().enumerate() {
@@ -331,14 +356,20 @@ fn run_guitar_split(app: &tauri::AppHandle, id: &str, device: Option<&str>, canc
             state.lead_splitter.lock().unwrap()
         }
     };
-    if !matches!(&*guard, Some((d, _)) if d.resolve() == device.resolve()) {
-        emit("loading-model", 0, 0);
-        *guard = None;
-        let cache = state.cache_dir.join("coreml").join(GUITAR_LEAD_MODEL);
-        *guard = Some((device, separate::Roformer::open(&model, device, Some(&cache))?));
-    }
-    let (_, r) = guard.as_mut().unwrap();
-    let lead = r.separate(&guitar, |d, n| emit("separating", d, n), cancel)?.remove(0).channels;
+    let lead = loop {
+        if !matches!(&*guard, Some(r) if r.device() == device.resolve()) {
+            emit("loading-model", 0, 0);
+            *guard = None;
+            let cache = state.cache_dir.join("coreml").join(GUITAR_LEAD_MODEL);
+            *guard = Some(separate::Roformer::open(&model, device, Some(&cache))?);
+        }
+        let r = guard.as_mut().unwrap();
+        match r.separate(&guitar, |d, n| emit("separating", d, n), cancel) {
+            Ok(mut stems) => break stems.remove(0).channels,
+            Err(e) if retry_elsewhere(device, r.device(), &e, cancel) => *guard = None,
+            Err(e) => return Err(e),
+        }
+    };
     drop(guard);
 
     emit("writing", 0, 0);
@@ -669,19 +700,27 @@ fn run_specialist(
     mix: &[Vec<f32>; 2],
     device: infer::Device,
     cancel: &AtomicBool,
-    progress: impl FnMut(usize, usize),
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<[Vec<f32>; 2]> {
     let state = app.state::<AppState>();
     let _use = state.model_use();
     let path = state.models_dir.join(format!("{model}.onnx"));
     anyhow::ensure!(path.exists(), "{}", missing(model));
     let mut all = state.specialists.lock().unwrap();
-    if !matches!(all.get(model), Some((d, _)) if d.resolve() == device.resolve()) {
-        all.remove(model);
-        let cache = state.cache_dir.join("coreml").join(model);
-        all.insert(model.to_string(), (device, Specialist::open(model, &path, device, &cache)?));
+    loop {
+        if !matches!(all.get(model), Some(s) if s.device() == device.resolve()) {
+            all.remove(model);
+            let cache = state.cache_dir.join("coreml").join(model);
+            all.insert(model.to_string(), Specialist::open(model, &path, device, &cache)?);
+        }
+        let s = all.get_mut(model).unwrap();
+        match s.run(stem, mix, &mut progress, cancel) {
+            Err(e) if retry_elsewhere(device, s.device(), &e, cancel) => {
+                all.remove(model);
+            }
+            res => return res,
+        }
     }
-    all.get_mut(model).unwrap().1.run(stem, mix, progress, cancel)
 }
 
 /// Redoes one stem ("bass" or "guitar") of an already split song with its specialist. Lead and
@@ -783,6 +822,78 @@ fn model_cancel(state: State<'_, AppState>, id: String) {
     if let Some(c) = state.cancels.lock().unwrap().get(&format!("model:{id}")) {
         c.store(true, Ordering::Relaxed);
     }
+}
+
+/// Whether the GPU is used, and the CUDA pack (Windows with an NVIDIA GPU).
+#[tauri::command]
+fn gpu_status(app: tauri::AppHandle) -> CmdResult<gpu_pack::GpuStatus> {
+    let mut s = gpu_pack::status(&app.path().app_local_data_dir().map_err(|e| e.to_string())?);
+    s.downloading = app.state::<AppState>().cancels.lock().unwrap().contains_key(&format!("model:{}", gpu_pack::ID));
+    Ok(s)
+}
+
+/// Drops every loaded separation model, so the next job opens its model on the device `Auto`
+/// now picks. Waits for running jobs.
+fn reload_models(state: &AppState) {
+    *state.separator.lock().unwrap() = None;
+    state.specialists.lock().unwrap().clear();
+    *state.lead_splitter.lock().unwrap() = None;
+}
+
+/// Downloads and installs the CUDA pack, with "model-progress" events under gpu_pack::ID;
+/// model_cancel with that id stops it.
+#[tauri::command]
+async fn gpu_pack_download(app: tauri::AppHandle, source: Option<models::Source>) -> CmdResult<gpu_pack::GpuStatus> {
+    let source = source.unwrap_or_default();
+    let key = format!("model:{}", gpu_pack::ID);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<AppState>();
+        let mut cancels = state.cancels.lock().unwrap();
+        if cancels.contains_key(&key) {
+            return Err("the CUDA pack is already downloading".into());
+        }
+        cancels.insert(key.clone(), cancel.clone());
+    }
+    let app2 = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let data = app2.path().app_local_data_dir()?;
+        let mut last = u64::MAX;
+        gpu_pack::download(
+            &data,
+            &source,
+            |done, total| {
+                let pct = done * 100 / total.max(1);
+                if pct != last {
+                    last = pct;
+                    let id = gpu_pack::ID.to_string();
+                    let _ = app2.emit("model-progress", ModelProgress { id, done, total });
+                }
+            },
+            &cancel,
+        )?;
+        reload_models(&app2.state::<AppState>());
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string());
+    app.state::<AppState>().cancels.lock().unwrap().remove(&key);
+    res?.map_err(err)?;
+    gpu_status(app)
+}
+
+#[tauri::command]
+async fn gpu_pack_remove(app: tauri::AppHandle) -> CmdResult<gpu_pack::GpuStatus> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        reload_models(&app2.state::<AppState>());
+        gpu_pack::remove(&app2.path().app_local_data_dir()?)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)?;
+    gpu_status(app)
 }
 
 /// Adds a model from an .onnx file (with its .json beside it) the user converted themselves.
@@ -985,7 +1096,7 @@ fn preload_separator(app: tauri::AppHandle) {
         match separate::Separator::open(&model, device, Some(&cache)) {
             Ok(sep) => {
                 eprintln!("preloaded {DEFAULT_MODEL} in {:.1}s", t.elapsed().as_secs_f32());
-                *guard = Some(WarmSeparator { model, device, sep });
+                *guard = Some(WarmSeparator { model, sep });
             }
             Err(e) => eprintln!("preload failed (will retry on first separation): {e:#}"),
         }
@@ -1005,6 +1116,7 @@ pub fn run() {
             midi::spawn(app.handle().clone());
             let data = app.path().app_data_dir()?;
             let cache = app.path().app_cache_dir()?;
+            gpu_pack::activate(&app.path().app_local_data_dir()?);
             app.manage(AppState {
                 library: Library::open(data.join("library"))?,
                 models_dir: models_dir(&data),
@@ -1044,6 +1156,9 @@ pub fn run() {
             model_cancel,
             model_import,
             model_remove,
+            gpu_status,
+            gpu_pack_download,
+            gpu_pack_remove,
             split_guitar,
             improve_stem,
             analysis_get,

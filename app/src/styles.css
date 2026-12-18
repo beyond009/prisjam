@@ -2071,6 +2071,13 @@ button.close:hover svg {
   font-size: 12.5px;
   line-height: 1.4;
 }
+/* what happened, under a row's description: a fallback, an error */
+.row-text .row-note {
+  color: var(--bone);
+}
+.row-text .row-note.bad {
+  color: var(--danger-text);
+}
 
 /* segmented control */
 .segmented {
