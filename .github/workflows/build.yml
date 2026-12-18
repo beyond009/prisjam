@@ -124,8 +124,10 @@ jobs:
       # as a link into its download cache; tauri-build copies resources to target/release too, so
       # the resource must come from elsewhere (a resource inside target/release is copied onto
       # itself and fails with "file in use"). Only the installer build sees this config.
-      # ort also leaves the CUDA and TensorRT provider DLLs there (95 MB). The MSI bundler takes
-      # every DLL beside the exe, so they are removed first: the CUDA pack downloads its own.
+      # ort also leaves the CUDA and TensorRT provider DLLs there (95 MB), and does again when
+      # tauri build compiles. The MSI bundler takes every DLL beside the exe, so the config's
+      # beforeBundleCommand removes them: the CUDA pack downloads its own. The size check below
+      # catches them coming back.
       - name: Build the installers (Windows)
         if: runner.os == 'Windows'
         working-directory: app
@@ -135,8 +137,12 @@ jobs:
           cp -L ../target/release/DirectML.dll src-tauri/dlls/DirectML.dll
           rm ../target/release/DirectML.dll
           cp src-tauri/dlls/DirectML.dll ../target/release/DirectML.dll
-          rm -f ../target/release/onnxruntime_providers_*.dll
           pnpm tauri build --config src-tauri/tauri.bundle.windows.json
+          ls -l ../target/release/bundle/msi/*.msi ../target/release/bundle/nsis/*-setup.exe
+          for f in ../target/release/bundle/msi/*.msi; do
+            size=$(stat -c %s "$f")
+            if [ "$size" -gt 60000000 ]; then echo "$f is $size bytes: did a provider DLL get in?"; exit 1; fi
+          done
 
       # The exe imports DLLs (onnxruntime, DirectML) that must ship in the installer: a missing one
       # only shows when the installed app starts, as exit code 0xC0000135.
