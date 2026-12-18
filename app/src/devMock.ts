@@ -105,6 +105,8 @@ export function installDevMock() {
     model("beat_this", "Beats and key", 88, { installed: true, purpose: "Finds the beats, bars, tempo and key, for the bar numbers, loops and count-in.", author: "Foscarin, Schlüter, Widmer / JKU Linz (Beat This!)", license: "MIT (code and published weights)" }),
   ];
   const cancelled = new Set<string>();
+  // an NVIDIA card without the CUDA pack (the pack row shows on the Mac too, for checking the layout)
+  const gpu = { nvidia: true, pack: "missing", size: 1_049_517_440, autoDevice: "direct-ml", failed: [] as string[], downloading: false };
   // made-up notes: a bar each of E, C, G, D, bass on the beat, guitar alternating notes and chords
   const mockNotes = (id: unknown) => {
     const tr = tracks.find((x) => x.id === id)!;
@@ -472,6 +474,24 @@ export function installDevMock() {
         return null;
       case "models_list":
         return models;
+      case "gpu_status":
+        return { ...gpu };
+      case "gpu_pack_download":
+        return (async () => {
+          cancelled.delete("cuda-pack");
+          for (let i = 0; i <= 50; i++) {
+            if (cancelled.has("cuda-pack")) throw "cancelled";
+            await emit("model-progress", { id: "cuda-pack", done: (gpu.size * i) / 50, total: gpu.size });
+            await new Promise((r) => setTimeout(r, 80));
+          }
+          gpu.pack = "installed";
+          gpu.autoDevice = "cuda";
+          return { ...gpu };
+        })();
+      case "gpu_pack_remove":
+        gpu.pack = "missing";
+        gpu.autoDevice = "direct-ml";
+        return { ...gpu };
       case "model_download":
         return (async () => {
           const m = models.find((x) => x.id === a.id)!;

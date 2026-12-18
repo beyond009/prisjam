@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import type { Device, MidiInput, ModelSource } from "./api";
 import { DEFAULT_BINDINGS, PEDAL_ACTIONS, bindingText, sameBinding, type Binding, type PedalAction } from "./practice";
+import { GpuRows } from "./Gpu";
 import { ModelsGroup, type Models } from "./Models";
 import { SoundsGroup, type Sounds } from "./Sounds";
 import { getAppearance, setAppearance, type Appearance } from "./theme";
@@ -208,24 +209,7 @@ export function SettingsSheet({ settings, onChange, midi, models, sounds, initia
 
         {tab === "splitting" && (
           <div className="rows">
-            {/* only the Mac has a GPU path that is checked against the CPU; Windows splits on the CPU for now */}
-            {IS_MAC && (
-            <div className="row">
-              <div className="row-text">
-                <b>{t("Split songs on")}</b>
-                <span>{t("The graphics chip is several times faster. Use the processor if splitting fails.")}</span>
-              </div>
-              <Segmented
-                label={t("Split songs on")}
-                value={settings.device}
-                options={[
-                  ["auto", t("Graphics chip")],
-                  ["cpu", t("Processor")],
-                ]}
-                onChange={(device) => onChange({ ...settings, device: device as Device })}
-              />
-            </div>
-            )}
+            <GpuRows device={settings.device} onDevice={(device) => onChange({ ...settings, device })} source={modelSource(settings)} />
             <div className="row">
               <div className="row-text">
                 <b>{t("Split new songs right away")}</b>

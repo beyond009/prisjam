@@ -300,7 +300,7 @@ const STALL: Duration = Duration::from_secs(60);
 /// checking the size and SHA-256. An address that doesn't answer, breaks off or stalls half way
 /// gives way to the next. `progress(bytes so far)`.
 #[allow(clippy::too_many_arguments)]
-fn fetch(
+pub(crate) fn fetch(
     agent: &ureq::Agent,
     urls: &[String],
     name: &str,

@@ -32,6 +32,9 @@ separate.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+# the CUDA pack: NVIDIA's wheels (zip, deflate) and pyke's ONNX Runtime archive (tar in raw LZMA2)
+zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std"] }
 sys-locale = "0.3"
 # model downloads; native TLS as ort uses, so no second TLS stack
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
