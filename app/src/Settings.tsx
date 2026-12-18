@@ -6,7 +6,7 @@ import { GpuRows } from "./Gpu";
 import { ModelsGroup, type Models } from "./Models";
 import { SoundsGroup, type Sounds } from "./Sounds";
 import { getAppearance, setAppearance, type Appearance } from "./theme";
-import { getLangPref, IS_MAC, setLangPref, t, useLang, type LangPref } from "./i18n";
+import { getLangPref, setLangPref, t, useLang, type LangPref } from "./i18n";
 import { appVersion, setUpdateChecks, updateChecksOn } from "./updates";
 import { AppearanceIcon, CloseIcon, ModelIcon, PedalIcon, Segmented, Sheet, SoundIcon, StemsIcon, Switch } from "./ui";
 
