@@ -179,14 +179,15 @@ export function useTabEdit({ id, onScore, onError }: Options) {
   }, [score, sel, span, run]);
   const clear = useCallback(() => range && run({ op: "clearRange", range }), [range, run]);
   const transpose = useCallback(
-    (semitones: number) => {
+    (semitones: number, only?: Range) => {
       const id = live.current.id;
-      if (!id || !range) return;
-      api.tabeditEdit(id, { op: "transpose", range, semitones }).then(
-        (v) => take(v, range.track),
+      const r = only ?? range;
+      if (!id || !r) return;
+      api.tabeditEdit(id, { op: "transpose", range: r, semitones }).then(
+        (v) => take(v, r.track),
         (e) => {
           live.current.onError(errorText(e));
-          if (semitones < 0) setOfferTune({ track: range.track, by: semitones });
+          if (semitones < 0) setOfferTune({ track: r.track, by: semitones });
         },
       );
     },
@@ -210,6 +211,7 @@ export function useTabEdit({ id, onScore, onError }: Options) {
     placedOf: (ti) => placed[ti] ?? ([] as Placed[]),
     run,
     history,
+    extend: (s) => select(s, true),
     before: (e) => {
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
@@ -225,7 +227,11 @@ export function useTabEdit({ id, onScore, onError }: Options) {
       }
       if (span && (e.key === "Delete" || e.key === "Backspace")) return clear(), true;
       if (span && e.key === "Escape") return setAnchor(null), true;
-      if (span && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown") && e.altKey) return transpose(e.key === "ArrowUp" ? 1 : -1), true;
+      // a semitone up or down, as Guitar Pro: the picked beats, or the one picked
+      if (!mod && e.altKey && e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && score && sel) {
+        const one = { track: sel.track, from: spotAt(score, sel), to: spotAt(score, sel) };
+        return transpose(e.key === "ArrowUp" ? 1 : -1, span ? undefined : one), true;
+      }
       return false;
     },
   });
@@ -294,14 +300,14 @@ const EFFECTS: [Effect, string, string, string][] = [
   ["bend", "Bend", "Bend", "B"],
   ["vibrato", "Vibrato", "Vibrato", "V"],
   ["palmMute", "P.M.", "Palm mute", "P"],
-  ["letRing", "Ring", "Let ring", "R"],
+  ["letRing", "Ring", "Let ring", "I"],
   ["dead", "Dead", "Dead note", "X"],
-  ["ghost", "Ghost", "Ghost note", "G"],
-  ["accent", "Accent", "Accent", "A"],
-  ["staccato", "Staccato", "Staccato", "K"],
-  ["harmonic", "Harmonic", "Harmonic", "N"],
-  ["tremolo", "Trem.", "Tremolo picking", "M"],
-  ["tie", "Tie", "Tie", "T"],
+  ["ghost", "Ghost", "Ghost note", "O"],
+  ["accent", "Accent", "Accent", ";"],
+  ["staccato", "Staccato", "Staccato", "!"],
+  ["harmonic", "Harmonic", "Harmonic", "Y"],
+  ["tremolo", "Trem.", "Tremolo picking", '"'],
+  ["tie", "Tie", "Tie", "L"],
 ];
 
 const hasEffect = (n: ScoreNote | undefined, e: Effect) => !!n && (e === "bend" ? !!n.bend : e === "slide" ? !!n.slide : e === "harmonic" ? !!n.harmonic : !!n[e]);
@@ -458,6 +464,7 @@ const Group = ({ label, children, className }: { label?: string; children: React
 );
 
 // English text, translated where shown
+// The keys are Guitar Pro 8's, where it has one. English text, translated where shown.
 const SHORTCUTS: [string, [string, string][]][] = [
   [
     "Notes",
@@ -466,8 +473,11 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["↑ ↓", "Move to another string"],
       ["⌥↑ ⌥↓", "Move the note to another string"],
       ["← →", "Previous or next note"],
-      ["⇧← ⇧→", "A sixteenth at a time"],
-      ["Delete", "Remove the note (⇧ the whole beat)"],
+      ["⌥← ⌥→", "A sixteenth at a time"],
+      ["⌘← ⌘→", "Previous or next bar"],
+      ["Home End", "Start of the bar, last bar"],
+      ["⌫", "Remove the note (⇧ the whole beat)"],
+      ["R", "Make the beat a rest"],
     ],
   ],
   [
@@ -476,27 +486,27 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["+ −", "Shorter or longer"],
       [".", "Dotted"],
       ["/", "Triplet, or back to a plain note"],
-      [";", "Split the beat in two"],
+      [",", "Split the beat in two"],
     ],
   ],
   [
     "Techniques",
     [
       ["H S B V", "Hammer-on, slide, bend, vibrato"],
-      ["P R X G", "Palm mute, let ring, dead note, ghost note"],
-      ["A K N T", "Accent, staccato, harmonic, tie"],
-      ["M", "Tremolo picking"],
-      ["D U", "Strum down or up"],
-      ["W", "Whammy bar dip"],
+      ["P I X O", "Palm mute, let ring, dead note, ghost note"],
+      ['; ! Y L', "Accent, staccato, harmonic, tie"],
+      ['"', "Tremolo picking"],
+      ["⌘D ⌘U", "Strum down or up"],
+      ["⌥V", "Whammy bar dip"],
     ],
   ],
   [
     "Picking and history",
     [
-      ["⇧ click", "Pick a range"],
+      ["⇧← ⇧→  ⇧ click", "Pick a range"],
       ["⌘A", "Pick the whole part"],
       ["⌘C ⌘X ⌘V", "Copy, cut, paste"],
-      ["⌥↑ ⌥↓", "Transpose a range"],
+      ["⌥⇧↑ ⌥⇧↓", "Transpose a semitone"],
       ["⌘Z ⇧⌘Z", "Undo, redo"],
       ["Esc", "Let go"],
     ],
