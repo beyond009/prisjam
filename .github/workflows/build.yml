@@ -124,6 +124,8 @@ jobs:
       # as a link into its download cache; tauri-build copies resources to target/release too, so
       # the resource must come from elsewhere (a resource inside target/release is copied onto
       # itself and fails with "file in use"). Only the installer build sees this config.
+      # ort also leaves the CUDA and TensorRT provider DLLs there (95 MB). The MSI bundler takes
+      # every DLL beside the exe, so they are removed first: the CUDA pack downloads its own.
       - name: Build the installers (Windows)
         if: runner.os == 'Windows'
         working-directory: app
@@ -133,6 +135,7 @@ jobs:
           cp -L ../target/release/DirectML.dll src-tauri/dlls/DirectML.dll
           rm ../target/release/DirectML.dll
           cp src-tauri/dlls/DirectML.dll ../target/release/DirectML.dll
+          rm -f ../target/release/onnxruntime_providers_*.dll
           pnpm tauri build --config src-tauri/tauri.bundle.windows.json
 
       # The exe imports DLLs (onnxruntime, DirectML) that must ship in the installer: a missing one
