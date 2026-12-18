@@ -644,19 +644,26 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
     if (t0 !== undefined) transport.seek(t0);
   };
   const clicking = () => setMetronome(!metronome);
-  const keys = useRef({ changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel, clicking });
-  keys.current = { changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, picking: !!ed.sel, clicking };
+  const keys = useRef({ changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, playing: transport.status.playing, picking: !!ed.sel, clicking });
+  keys.current = { changeSpeed, seekBar, speed, toggle: transport.toggle, seek: transport.seek, playing: transport.status.playing, picking: !!ed.sel, clicking };
 
   // while a tab is open: space plays, arrows step bars, Home goes back, , and . change speed, K clicks
   useEffect(() => {
     if (!viewing || !played) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || el.closest("input, select, textarea, [role=dialog]")) return;
+      if (e.altKey || el.closest("input, select, textarea, [role=dialog]")) return;
       const k = keys.current;
+      const mod = e.metaKey || e.ctrlKey;
       // while a place on the tab is picked, the other keys edit it
       if (k.picking && e.code !== "Space") return;
-      if (e.code === "Space") k.toggle();
+      // ⇧Space (Ctrl+Space on Windows, as Guitar Pro): from the beginning
+      if (e.code === "Space" && (e.shiftKey || e.ctrlKey) && !e.metaKey) {
+        k.seek(0);
+        if (!k.playing) k.toggle();
+      } else if (mod && e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      else if (e.code === "Space") k.toggle();
+      // ← → and, as Guitar Pro's rewind and fast forward, ⌘← ⌘→
       else if (e.key === "ArrowLeft") k.seekBar(-1);
       else if (e.key === "ArrowRight") k.seekBar(1);
       else if (e.key === "Home") k.seek(0);

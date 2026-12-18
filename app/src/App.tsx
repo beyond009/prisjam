@@ -832,8 +832,8 @@ export default function App() {
     if (narrowRef.current) return setDrawer((d) => !d);
     storeListHidden(!listGoneRef.current);
   };
-  const keys = useRef({ mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList, showExport });
-  keys.current = { mode, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList, showExport };
+  const keys = useRef({ mode, playing: status.playing, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList, showExport });
+  keys.current = { mode, playing: status.playing, togglePage, openExport, togglePlay, seek, zoom, showWhole, setControl, controls, dur, addSongs, now, restart, toggleLoop, loopPoint, addSection, jumpSection, changeSpeed, changePitch, toggleCountIn, runAction, boundAction, showSettings, toggleList, showExport };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -869,7 +869,12 @@ export default function App() {
       }
 
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if (e.code === "Space") {
+      if (e.code === "Space" && e.shiftKey && k.dur) {
+        // from the beginning, as Guitar Pro
+        e.preventDefault();
+        k.seek(0);
+        if (!k.playing) k.togglePlay();
+      } else if (e.code === "Space") {
         e.preventDefault(); // never "click" the focused button
         k.togglePlay();
       } else if (key === "?") {
@@ -899,7 +904,7 @@ export default function App() {
         k.zoom(2);
       } else if (key === "f") {
         k.showWhole();
-      } else if (key === "l") {
+      } else if (key === "l" || key === "F9") {
         k.toggleLoop();
       } else if (key === "i" || key === "o") {
         k.loopPoint(key === "i" ? "start" : "end");
@@ -1720,6 +1725,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     "Playing",
     [
       ["Space", "Play or pause"],
+      ["⇧Space", "Play from the beginning"],
       ["Enter", "Back to the start of the loop or section"],
       ["← →", "Back or forward 5 seconds (with Shift, 1 second)"],
       ["Home", "Back to the start of the song"],
@@ -1728,7 +1734,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
   [
     "Practising",
     [
-      ["L", "Loop on or off"],
+      ["L  F9", "Loop on or off"],
       ["I  O", "Loop starts here, loop ends here"],
       ["M", "Mark a section at the playhead"],
       ["[  ]", "Previous or next section"],
@@ -1758,6 +1764,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["+  −", "Longer or shorter note value"],
       [".  /", "Dotted, triplet"],
       ["H P X B V S", "Hammer-on, palm mute, dead note, bend, vibrato, slide"],
+      ["I O L R", "Let ring, ghost note, tie, rest"],
       ["⌫", "Remove the note"],
       ["⌘Z", "Undo (with Shift, redo)"],
     ],
