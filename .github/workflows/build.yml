@@ -186,12 +186,20 @@ jobs:
           name: app-probe-windows
           path: app-probe/
 
-      - name: Build the app bundle (macOS, unsigned)
+      # Signed ad hoc ("signingIdentity": "-"), not with a Developer ID. A bundle with only the
+      # linker's signature fails Gatekeeper's check of its resources, so a downloaded copy "is
+      # damaged" and only Terminal opens it; signed whole, it is just from an unknown developer,
+      # which System Settings → Privacy & Security → Open Anyway lets through.
+      - name: Build the app bundle and disk image (macOS, signed ad hoc)
         if: runner.os == 'macOS'
         working-directory: app
         run: |
-          pnpm tauri build --bundles app
+          pnpm tauri build --bundles app,dmg
+          codesign --verify --deep --strict --verbose=2 ../target/release/bundle/macos/Prisjam.app
+          codesign -dv ../target/release/bundle/macos/Prisjam.app 2>&1 | grep -q 'Sealed Resources version=2'
           ditto -c -k --keepParent ../target/release/bundle/macos/Prisjam.app ../target/release/bundle/Prisjam-macos-arm64.zip
+          cp ../target/release/bundle/dmg/Prisjam_*_aarch64.dmg ../target/release/bundle/
+          cp ../scripts/install-macos.sh ../target/release/bundle/
 
       - name: Launch (macOS)
         if: runner.os == 'macOS'
@@ -217,6 +225,8 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
             target/release/bundle/*.zip
+            target/release/bundle/*.dmg
+            target/release/bundle/install-macos.sh
 
   # Same song, same models: stems, beats and chords should match across platforms.
   compare:

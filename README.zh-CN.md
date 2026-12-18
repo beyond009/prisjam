@@ -65,13 +65,35 @@
 
 ## 下载
 
-**macOS（Apple Silicon）**和 **Windows（x64）**的测试版在 [Releases](https://github.com/beyond009/prisjam/releases/latest) 页面。安装包还没有签名，打开方法见发布说明。Linux 还没试过。
+**macOS（Apple Silicon）**和 **Windows（x64）**的测试版在 [Releases](https://github.com/beyond009/prisjam/releases/latest) 页面。Linux 还没试过。
 
-Mac 上也可以用 Homebrew 安装，之后能直接升级，打开时也不会被拦：
+### macOS
 
-```sh
-brew install --cask beyond009/tap/prisjam
-```
+Prisjam 支持 Apple 芯片的 Mac（M1 及以后）。三种安装方式任选一种：
+
+- **Homebrew**，之后可以直接升级：
+
+  ```sh
+  brew install --cask beyond009/tap/prisjam
+  ```
+
+- **在终端里粘贴一行**，不需要 Homebrew。它会下载最新版，用 GitHub 给出的 SHA-256 校验，装进“应用程序”并打开；以后再运行一次就是升级。
+
+  ```sh
+  curl -fsSL https://github.com/beyond009/prisjam/releases/latest/download/install-macos.sh | bash
+  ```
+
+  在中国大陆下载慢的话，可以加一个 GitHub 下载镜像：`curl -fsSL … | PRISJAM_MIRROR=https://ghfast.top/ bash`。校验值仍然从 GitHub 获取，镜像换不了文件。
+
+- **磁盘映像**。下载 `Prisjam_<版本>_aarch64.dmg`，打开后把 Prisjam 拖到“应用程序”。App 还没有用 Apple 开发者账号签名，所以第一次打开时 macOS 会说无法验证 Prisjam：先点**完成**，再打开**系统设置 → 隐私与安全性**，滚到下方提到 Prisjam 被阻止的那一行，点**仍要打开**。只需要做一次。
+
+  macOS 14 及更早的版本，在“应用程序”里右键点 Prisjam，选**打开**即可。
+
+### Windows
+
+运行 `Prisjam_<版本>_x64-setup.exe`。如果 SmartScreen 拦截，点**更多信息 → 仍要运行**。
+
+### 第一次启动
 
 第一次启动时 App 会提示下载分轨模型（115 MB）；其他模型是可选的，在 设置 → 模型 里。在中国大陆，设置 → 模型 → 下载来源 可以把模型下载切换到 hf-mirror.com。
 

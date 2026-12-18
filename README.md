@@ -87,14 +87,41 @@ response. Five captures and two cabinets come with the app, and you can find mor
 ## Download
 
 Test builds for **macOS (Apple Silicon)** and **Windows (x64)** are on the
-[Releases](https://github.com/beyond009/prisjam/releases/latest) page. They are not signed yet; the
-release notes say how to open them. Linux has not been tried.
+[Releases](https://github.com/beyond009/prisjam/releases/latest) page. Linux has not been tried.
 
-On a Mac, Homebrew can install it and keep it up to date, and opens it without the warning:
+### macOS
 
-```sh
-brew install --cask beyond009/tap/prisjam
-```
+Prisjam runs on Macs with Apple Silicon (M1 and later). Pick one of three ways:
+
+- **Homebrew**, which also keeps it up to date:
+
+  ```sh
+  brew install --cask beyond009/tap/prisjam
+  ```
+
+- **One line in Terminal**, without Homebrew. It downloads the latest release, checks it against
+  the SHA-256 GitHub lists, puts Prisjam in Applications and opens it; run it again to update.
+
+  ```sh
+  curl -fsSL https://github.com/beyond009/prisjam/releases/latest/download/install-macos.sh | bash
+  ```
+
+  If the download is slow from mainland China, put a GitHub download mirror in front:
+  `curl -fsSL … | PRISJAM_MIRROR=https://ghfast.top/ bash`. The checksum still comes from GitHub.
+
+- **The disk image.** Download `Prisjam_<version>_aarch64.dmg`, open it and drag Prisjam onto
+  Applications. The app is not yet signed by an Apple developer account, so the first time macOS
+  says it can't verify Prisjam: choose **Done**, then open **System Settings → Privacy & Security**,
+  scroll down to the line saying Prisjam was blocked and choose **Open Anyway**. macOS asks only once.
+
+  On macOS 14 and earlier, right-click Prisjam in Applications and choose **Open** instead.
+
+### Windows
+
+Run `Prisjam_<version>_x64-setup.exe`. If SmartScreen warns about it, choose **More info → Run
+anyway**.
+
+### First start
 
 On first start the app asks to download its stem splitter (115 MB). The other models are optional
 and live in Settings → Models. From mainland China, Settings → Models → Download from can switch
