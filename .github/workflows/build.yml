@@ -126,7 +126,7 @@ jobs:
       # itself and fails with "file in use"). Only the installer build sees this config.
       # ort also leaves the CUDA and TensorRT provider DLLs there (95 MB), and does again when
       # tauri build compiles. The MSI bundler takes every DLL beside the exe, so the config's
-      # beforeBundleCommand removes them: the CUDA pack downloads its own. The size check below
+      # beforeBundleCommand (src-tauri/windows/drop-provider-dlls.mjs) removes them: the CUDA pack downloads its own. The size check below
       # catches them coming back.
       - name: Build the installers (Windows)
         if: runner.os == 'Windows'
