@@ -1,5 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBundleCommand": "node -e \"const fs=require('fs'),d='../target/release';for(const f of fs.readdirSync(d))if(/^onnxruntime_providers_.*[.]dll$/.test(f)){fs.rmSync(d+'/'+f);console.log('left out of the installers:',f)}\""
+  },
   "bundle": {
     "resources": {
       "dlls/DirectML.dll": "DirectML.dll"
