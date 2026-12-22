@@ -10,6 +10,7 @@ import { TabRoll, hasTab } from "./Tab";
 import type { useScore } from "./useScore";
 import { t, useLang } from "./i18n";
 import { useThemeVersion } from "./theme";
+import type { SubscribePosition } from "./useTransport";
 import { cssVar, tickStep, zoomAt, clampView, type View } from "./view";
 
 export type StemControl = StemPref;
@@ -45,6 +46,8 @@ type Props = {
   analysis: Analysis | null;
   controls: StemControl[];
   position: number;
+  onPosition: SubscribePosition;
+  now: () => number;
   view: View;
   /** `manual` is true when the person scrolled or zoomed (stops auto-follow). */
   onView: (v: View, manual: boolean) => void;
@@ -87,16 +90,29 @@ type ScoreUi = ReturnType<typeof useScore>;
 export function Lanes(props: Props & { score: ScoreUi }) {
   useThemeVersion(); // stem colours are read from the theme on each render
   useLang();
-  const { loaded, analysis, controls, position, view, onView, onControl, onSeek, loop, onLoop, sections } = props;
+  const { loaded, analysis, controls, position, onPosition, now, view, onView, onControl, onSeek, loop, onLoop, sections } = props;
   const anySolo = controls.some((c) => c.solo);
   const rulerRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const playheadRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   const dur = loaded.duration;
 
   // latest values for the native wheel listener
-  const live = useRef({ view, dur, onView, position, loop });
-  live.current = { view, dur, onView, position, loop };
+  const live = useRef({ view, dur, onView, now, loop });
+  live.current = { view, dur, onView, now, loop };
+
+  useEffect(() => {
+    const sync = (pos: number) => {
+      const el = playheadRef.current;
+      if (!el) return;
+      const visible = pos >= view.start && pos <= view.start + view.span;
+      el.style.display = visible ? "" : "none";
+      if (visible) el.style.left = `${((pos - view.start) / view.span) * 100}%`;
+    };
+    sync(now());
+    return onPosition(sync);
+  }, [onPosition, now, view.start, view.span]);
 
   useEffect(() => {
     const el = rulerRef.current;
@@ -118,12 +134,12 @@ export function Lanes(props: Props & { score: ScoreUi }) {
     const el = rootRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      const { view, dur, onView, position } = live.current;
+      const { view, dur, onView, now } = live.current;
       const r = rulerRef.current!.getBoundingClientRect();
       const overWaves = e.clientX >= r.left;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const anchor = overWaves ? view.start + ((e.clientX - r.left) / r.width) * view.span : position;
+        const anchor = overWaves ? view.start + ((e.clientX - r.left) / r.width) * view.span : now();
         onView(zoomAt(view, Math.exp(e.deltaY * 0.01), anchor, dur), true);
       } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) {
         e.preventDefault();
@@ -191,7 +207,6 @@ export function Lanes(props: Props & { score: ScoreUi }) {
   const ticks: number[] = [];
   for (let t = Math.ceil(view.start / step) * step; t <= view.start + view.span + 1e-6; t += step) ticks.push(t);
   const at = (t: number) => `${((t - view.start) / view.span) * 100}%`;
-  const inView = position >= view.start && position <= view.start + view.span;
 
   return (
     <div className={`timeline${analysis ? " has-bars" : ""}`} ref={rootRef}>
@@ -364,7 +379,8 @@ export function Lanes(props: Props & { score: ScoreUi }) {
                       track={ti}
                       placed={sc.placed[name] ?? []}
                       view={view}
-                      position={position}
+                      onPosition={onPosition}
+                      now={now}
                       color={color}
                       dim={!audible}
                       sel={sc.sel}
@@ -373,7 +389,7 @@ export function Lanes(props: Props & { score: ScoreUi }) {
                     {(sc.sel?.track === ti || sc.view?.edited) && <TabTools score={sc} editing={sc.sel?.track === ti} />}
                   </>
                 ) : showNotes ? (
-                  <NoteRoll notes={stemNotes} view={view} position={position} color={color} dim={!audible} drums={name === "drums"} />
+                  <NoteRoll notes={stemNotes} view={view} onPosition={onPosition} now={now} color={color} dim={!audible} drums={name === "drums"} />
                 ) : (
                   <Wave
                     peaks={loaded.peaks[i]}
@@ -398,7 +414,7 @@ export function Lanes(props: Props & { score: ScoreUi }) {
           />
         )}
         {hover !== null && <div className="hover-line" style={{ left: at(hover) }} />}
-        {inView && <div className="playhead" style={{ left: at(position) }} />}
+        <div className="playhead" ref={playheadRef} />
       </div>
     </div>
   );

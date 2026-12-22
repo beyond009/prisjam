@@ -822,6 +822,8 @@ export function TabLibrary({ songs, onUsed, onError, takePlayer, sounds, onManag
           shown={shown}
           onShown={setShown}
           position={played ? transport.position : -1}
+          onPosition={played ? transport.onPosition : undefined}
+          now={played ? transport.now : undefined}
           playing={transport.status.playing}
           sel={ed.sel}
           range={ed.span}

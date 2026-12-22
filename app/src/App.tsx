@@ -81,10 +81,10 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
   /** A new issue on GitHub in the browser; nothing is sent until the person submits it there. */
   const reportBug = (message: string | null) => api.reportBug(message, lang() === "zh", settings.device).catch((e) => setError(errorText(e)));
-  const openSettings = (tab?: SettingsTab) => {
+  const openSettings = useCallback((tab?: SettingsTab) => {
     setSettingsTab(tab);
     setShowSettings(true);
-  };
+  }, []);
   const [showKeys, setShowKeys] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showExport, setShowExport] = useState(false);
@@ -137,7 +137,7 @@ export default function App() {
   const [practice, setPractice] = useState<Practice>(DEFAULT_PRACTICE);
   const [midi, setMidi] = useState<{ n: number; m: MidiInput } | null>(null);
 
-  const { status, position, seek: seekTo, play, pause, now, reset, setSpeed, setLimit } = useTransport(!!loaded);
+  const { status, position, onPosition, seek: seekTo, play, pause, now, reset, setSpeed, setLimit } = useTransport(!!loaded);
   const follow = useRef(true);
 
   const track = useMemo(() => tracks.find((t) => t.id === selected) ?? null, [tracks, selected]);
@@ -595,8 +595,11 @@ export default function App() {
 
   // keep the playhead on screen while playing, unless the person has scrolled away
   useEffect(() => {
-    if (status.playing && follow.current && dur) setView((v) => reveal(v, position, dur));
-  }, [position, status.playing, dur]);
+    if (!status.playing || !dur) return;
+    return onPosition((pos) => {
+      if (follow.current) setView((v) => reveal(v, pos, dur));
+    });
+  }, [status.playing, dur, onPosition]);
 
   const zoom = useCallback(
     (factor: number) => {
@@ -955,6 +958,47 @@ export default function App() {
     return () => void un.then((f) => f());
   }, []);
 
+  const openModels = useCallback(() => openSettings("models"), [openSettings]);
+  const handleSections = useCallback((sections: Practice["sections"]) => updatePractice({ sections }), [updatePractice]);
+  const handleCapo = useCallback((capo: number) => updatePractice({ capo }), [updatePractice]);
+  const notesByStem = useMemo(
+    () => Object.fromEntries(Object.entries(songNotes?.n?.stems ?? {}).map(([k, v]) => [k, v.notes])),
+    [songNotes?.n],
+  );
+  const chordsProp = useMemo(
+    () => ({
+      spans: songChords?.c?.spans ?? null,
+      edited: !!songChords?.c?.edited,
+      status: (songChords?.working
+        ? "working"
+        : songChords?.c
+          ? "ready"
+          : !hasChordModel
+            ? "no-model"
+            : songChords?.failed
+              ? "failed"
+              : "working") as "ready" | "working" | "no-model" | "failed",
+      semitones: practice.semitones,
+      capo: practice.capo,
+      onCapo: handleCapo,
+      onChange: (spans: ChordSpan[]) => loadedId && saveChords(loadedId, spans),
+      onRedo: () => loadedId && workOutChords(loadedId, () => live.current.loaded?.trackId !== loadedId),
+      onOpenModels: openModels,
+    }),
+    [songChords, hasChordModel, practice.semitones, practice.capo, handleCapo, loadedId, saveChords, workOutChords, openModels],
+  );
+  const notesProp = useMemo(
+    () => ({
+      byStem: notesByStem,
+      status: notesStatus,
+      shown: notesShown,
+      tabShown,
+      onToggle: toggleNotes,
+      onOpenModels: openModels,
+    }),
+    [notesByStem, notesStatus, notesShown, tabShown, toggleNotes, openModels],
+  );
+
   // ---------- render ----------
 
   const zoomed = dur ? isZoomed(view, dur) : false;
@@ -1261,6 +1305,8 @@ export default function App() {
                     track={page}
                     onTrack={setPage}
                     position={position}
+                    onPosition={onPosition}
+                    now={now}
                     playing={status.playing}
                     sel={scoreUi.sel}
                     onSelect={(s) => {
@@ -1321,6 +1367,8 @@ export default function App() {
                 analysis={songAnalysis}
                 controls={controls}
                 position={position}
+                onPosition={onPosition}
+                now={now}
                 view={view}
                 onView={changeView}
                 onControl={setControl}
@@ -1328,38 +1376,13 @@ export default function App() {
                 loop={practice.loop}
                 onLoop={setLoop}
                 sections={practice.sections}
-                onSections={(sections) => updatePractice({ sections })}
+                onSections={handleSections}
                 onAddSection={addSection}
                 onFindSections={songAnalysis ? findSectionsAgain : null}
                 findingSections={findingSections === loaded.trackId}
-                chords={{
-                  spans: songChords?.c?.spans ?? null,
-                  edited: !!songChords?.c?.edited,
-                  status: songChords?.working
-                    ? "working"
-                    : songChords?.c
-                      ? "ready"
-                      : !hasChordModel
-                        ? "no-model"
-                        : songChords?.failed
-                          ? "failed"
-                          : "working",
-                  semitones: practice.semitones,
-                  capo: practice.capo,
-                  onCapo: (capo) => updatePractice({ capo }),
-                  onChange: (spans) => saveChords(loaded.trackId, spans),
-                  onRedo: () => workOutChords(loaded.trackId, () => live.current.loaded?.trackId !== loaded.trackId),
-                  onOpenModels: () => openSettings("models"),
-                }}
+                chords={chordsProp}
                 score={scoreUi}
-                notes={{
-                  byStem: Object.fromEntries(Object.entries(songNotes?.n?.stems ?? {}).map(([k, v]) => [k, v.notes])),
-                  status: notesStatus,
-                  shown: notesShown,
-                  tabShown,
-                  onToggle: toggleNotes,
-                  onOpenModels: () => openSettings("models"),
-                }}
+                notes={notesProp}
               />
             ) : (
               <LoadingLanes stems={track.stems.length ? track.stems : ["mix"]} />
@@ -1386,6 +1409,8 @@ export default function App() {
                 <Overview
                   loaded={loaded}
                   position={position}
+                  onPosition={onPosition}
+                  now={now}
                   view={view}
                   onSeek={seek}
                   onView={changeView}

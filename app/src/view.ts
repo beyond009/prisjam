@@ -23,7 +23,8 @@ export function zoomAt(v: View, factor: number, anchor: number, duration: number
 /** Bring `t` into view: page forward or back so it sits near the left edge. */
 export function reveal(v: View, t: number, duration: number): View {
   if (t >= v.start && t <= v.start + v.span * 0.96) return v;
-  return clampView({ start: t - v.span * 0.04, span: v.span }, duration);
+  const next = clampView({ start: t - v.span * 0.04, span: v.span }, duration);
+  return next.start === v.start && next.span === v.span ? v : next;
 }
 
 export const isZoomed = (v: View, duration: number) => v.span < duration - 0.01;

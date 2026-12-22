@@ -2,12 +2,15 @@ import { memo, useEffect, useRef } from "react";
 import type { Loaded } from "./api";
 import { useThemeVersion } from "./theme";
 import type { Loop, Section } from "./practice";
+import type { SubscribePosition } from "./useTransport";
 import { clampView, cssVar, isZoomed, type View } from "./view";
 import { t } from "./i18n";
 
 type Props = {
   loaded: Loaded;
   position: number;
+  onPosition: SubscribePosition;
+  now: () => number;
   view: View;
   onSeek: (seconds: number) => void;
   onView: (v: View, manual: boolean) => void;
@@ -19,10 +22,22 @@ type Props = {
  * The whole song at a glance, under the timeline: click or drag to move the playhead.
  * When zoomed in, the visible stretch is outlined and can be dragged.
  */
-export function Overview({ loaded, position, view, onSeek, onView, loop, sections }: Props) {
+export function Overview({ loaded, position, onPosition, now, view, onSeek, onView, loop, sections }: Props) {
   const dur = loaded.duration || 1;
   const zoomed = isZoomed(view, dur);
   const drag = useRef<{ mode: "seek" | "window"; offset: number } | null>(null);
+  const playedRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const sync = (pos: number) => {
+      const p = `${(pos / dur) * 100}%`;
+      if (playedRef.current) playedRef.current.style.width = p;
+      if (headRef.current) headRef.current.style.left = p;
+    };
+    sync(now());
+    return onPosition(sync);
+  }, [onPosition, now, dur]);
 
   const timeAt = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -66,7 +81,7 @@ export function Overview({ loaded, position, view, onSeek, onView, loop, section
       aria-valuenow={Math.round(position)}
     >
       <Summary peaks={loaded.peaks} />
-      <div className="overview-played" style={{ width: pct(position) }} />
+      <div className="overview-played" ref={playedRef} />
       {loop && (
         <div
           className={`overview-loop${loop.on ? " on" : ""}`}
@@ -77,7 +92,7 @@ export function Overview({ loaded, position, view, onSeek, onView, loop, section
         <div key={s.t} className="overview-section" style={{ left: pct(s.t) }} title={s.label} />
       ))}
       {zoomed && <div className="overview-window" style={{ left: pct(view.start), width: pct(view.span) }} />}
-      <div className="overview-head" style={{ left: pct(position) }} />
+      <div className="overview-head" ref={headRef} />
     </div>
   );
 }

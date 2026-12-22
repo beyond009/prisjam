@@ -173,7 +173,8 @@ fn release_idle_models(app: tauri::AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let state = app.state::<AppState>();
-        let idle = state.started.elapsed().as_millis() as u64 - state.model_last_use.load(Ordering::SeqCst);
+        let idle =
+            (state.started.elapsed().as_millis() as u64).saturating_sub(state.model_last_use.load(Ordering::SeqCst));
         if state.model_jobs.load(Ordering::SeqCst) > 0 || idle < IDLE_RELEASE.as_millis() as u64 {
             continue;
         }
@@ -970,16 +971,16 @@ fn model_cancel(state: State<'_, AppState>, id: String) {
 #[tauri::command]
 fn gpu_status(app: tauri::AppHandle) -> CmdResult<gpu_pack::GpuStatus> {
     let mut s = gpu_pack::status(&app.path().app_local_data_dir().map_err(|e| e.to_string())?);
-    s.downloading = app.state::<AppState>().cancels.lock().unwrap().contains_key(&format!("model:{}", gpu_pack::ID));
+    s.downloading = locked(&app.state::<AppState>().cancels).contains_key(&format!("model:{}", gpu_pack::ID));
     Ok(s)
 }
 
 /// Drops every loaded separation model, so the next job opens its model on the device `Auto`
 /// now picks. Waits for running jobs.
 fn reload_models(state: &AppState) {
-    *state.separator.lock().unwrap() = None;
-    state.specialists.lock().unwrap().clear();
-    *state.lead_splitter.lock().unwrap() = None;
+    *locked(&state.separator) = None;
+    locked(&state.specialists).clear();
+    *locked(&state.lead_splitter) = None;
 }
 
 /// Downloads and installs the CUDA pack, with "model-progress" events under gpu_pack::ID;
@@ -991,7 +992,7 @@ async fn gpu_pack_download(app: tauri::AppHandle, source: Option<models::Source>
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let state = app.state::<AppState>();
-        let mut cancels = state.cancels.lock().unwrap();
+        let mut cancels = locked(&state.cancels);
         if cancels.contains_key(&key) {
             return Err("the CUDA pack is already downloading".into());
         }
@@ -1019,7 +1020,7 @@ async fn gpu_pack_download(app: tauri::AppHandle, source: Option<models::Source>
     })
     .await
     .map_err(|e| e.to_string());
-    app.state::<AppState>().cancels.lock().unwrap().remove(&key);
+    locked(&app.state::<AppState>().cancels).remove(&key);
     res?.map_err(err)?;
     gpu_status(app)
 }

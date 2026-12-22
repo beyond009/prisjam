@@ -328,7 +328,7 @@ fn build<T: SizedSample + FromSample<f32>>(
 ) -> Result<cpal::Stream> {
     let out_ch = config.channels as usize;
     let mut engine = Engine::new(shared, config.sample_rate);
-    let mut buf: Vec<f32> = Vec::with_capacity(8192);
+    let mut buf: Vec<f32> = Vec::with_capacity(16384);
     let stream = device.build_output_stream(
         config,
         move |out: &mut [T], _: &cpal::OutputCallbackInfo| {

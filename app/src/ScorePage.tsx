@@ -10,6 +10,7 @@ import type { Sel } from "./Tab";
 import { partNames } from "./partNames";
 import { ChordStrip } from "./ChordStrip";
 import { guessKey, keyPlaces, stdTrack, type Clef, type StdNote, type StdTrack } from "./notation";
+import type { SubscribePosition } from "./useTransport";
 
 /** What a fretted part is shown as: standard notation over the tab, either alone. */
 export type Notation = "both" | "staff" | "tab";
@@ -408,6 +409,9 @@ type Props = {
   track: number;
   onTrack: (i: number) => void;
   position: number;
+  /** High-frequency playhead stream for smooth 60+ fps cursor motion without re-rendering the page. */
+  onPosition?: SubscribePosition;
+  now?: () => number;
   playing: boolean;
   sel: Sel | null;
   /** A place clicked; `extend` when Shift was held (to stretch a selection). */
@@ -431,7 +435,7 @@ type Props = {
   onShown?: (parts: number[]) => void;
 };
 
-export function ScorePage({ score, track, onTrack, position, playing, sel, onSelect, range, loopBars, onPrint, timeline, partControls, colorOf, partNote, shown, onShown }: Props) {
+export function ScorePage({ score, track, onTrack, position, onPosition, now, playing, sel, onSelect, range, loopBars, onPrint, timeline, partControls, colorOf, partNote, shown, onShown }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -505,18 +509,34 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
 
   // where the playhead is: bar, tick, and its system
   const anchored = score.bars.length > 0 && score.bars.every((b) => (b.times?.length ?? 0) === b.num + 1);
-  let m = -1;
-  let playBar: MasterBar | undefined;
-  if (timeline) {
-    const p = timeline.find((x) => x.times[0] <= position && position < x.times[x.times.length - 1]);
-    if (p && score.bars[p.bar]) {
-      m = p.bar;
-      playBar = { ...score.bars[p.bar], times: p.times };
+  const locate = (pos: number): [number, number] => {
+    if (timeline) {
+      const ti_ = timeline.findIndex((x) => x.times[0] <= pos && pos < x.times[x.times.length - 1]);
+      return ti_ >= 0 && score.bars[timeline[ti_].bar] ? [timeline[ti_].bar, ti_] : [-1, -1];
     }
-  } else if (anchored) {
-    m = barAt(score, position);
-    playBar = m >= 0 ? score.bars[m] : undefined;
-  }
+    return anchored ? [barAt(score, pos), -1] : [-1, -1];
+  };
+  const [liveBar, setLiveBar] = useState<[number, number] | null>(null);
+  useEffect(() => {
+    if (!onPosition) {
+      setLiveBar(null);
+      return;
+    }
+    const sync = (pos: number) => {
+      const next = locate(pos);
+      setLiveBar((prev) => (prev && prev[0] === next[0] && prev[1] === next[1] ? prev : next));
+    };
+    sync(now ? now() : position);
+    return onPosition(sync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onPosition, now, score, timeline, anchored]);
+  const [m, tlIdx] = liveBar ?? locate(position);
+  const playBar: MasterBar | undefined =
+    m < 0
+      ? undefined
+      : timeline && tlIdx >= 0 && timeline[tlIdx]
+        ? { ...score.bars[m], times: timeline[tlIdx].times }
+        : score.bars[m];
   const at = lay && m >= 0 ? lay.where.get(m) : undefined;
   const sys = at ? at[0] : -1;
 
@@ -755,7 +775,7 @@ export function ScorePage({ score, track, onTrack, position, playing, sel, onSel
                   </svg>
                 );
               })}
-              <Overlay lay={lay} playBar={playBar} position={position} m={m} sel={sel} range={range ?? null} loopBars={loopBars ?? null} width={width} zoom={zoom} />
+              <Overlay lay={lay} playBar={playBar} position={position} onPosition={onPosition} now={now} m={m} sel={sel} range={range ?? null} loopBars={loopBars ?? null} width={width} zoom={zoom} />
             </div>
           )}
           </div>
@@ -908,6 +928,8 @@ function Overlay({
   lay,
   playBar,
   position,
+  onPosition,
+  now,
   m,
   sel,
   range,
@@ -918,6 +940,8 @@ function Overlay({
   lay: Layout;
   playBar?: MasterBar;
   position: number;
+  onPosition?: SubscribePosition;
+  now?: () => number;
   m: number;
   sel: Sel | null;
   range: { from: Sel; to: Sel } | null;
@@ -925,12 +949,30 @@ function Overlay({
   width: number;
   zoom: number;
 }) {
+  const headRef = useRef<SVGLineElement>(null);
   const parts: React.ReactNode[] = [];
   /** A bar of a system: its staves and where it is. */
   const place = (mb: number) => {
     const at = lay.where.get(mb);
     return at ? { s: lay.systems[at[0]], bi: at[1] } : null;
   };
+  const playPlace = m >= 0 && playBar ? place(m) : null;
+  const playFirstBar = playPlace?.s.staves[0]?.bars[playPlace.bi];
+
+  useEffect(() => {
+    if (!onPosition || !playBar || !playFirstBar) return;
+    const sync = (pos: number) => {
+      const el = headRef.current;
+      if (!el) return;
+      const x = xAt(playFirstBar, tickAt(playBar, pos));
+      const sx = String(x);
+      el.setAttribute("x1", sx);
+      el.setAttribute("x2", sx);
+    };
+    sync(now ? now() : position);
+    return onPosition(sync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onPosition, now, playBar, playFirstBar]);
   if (loopBars) {
     for (let mb = loopBars[0]; mb <= loopBars[1]; mb++) {
       const p = place(mb);
@@ -953,16 +995,16 @@ function Overlay({
     }
   }
   if (m >= 0 && playBar) {
-    const p = place(m);
+    const p = playPlace;
     if (p) {
       const first = p.s.staves[0];
       const last = p.s.staves[p.s.staves.length - 1];
-      const x = xAt(first.bars[p.bi], tickAt(playBar, position));
+      const x = xAt(first.bars[p.bi], tickAt(playBar, now ? now() : position));
       for (const st of p.s.staves) {
         const bar = st.bars[p.bi];
         parts.push(<rect key={`bar${st.ti}`} className="sp-now-bar" x={bar.x} y={st.y + st.box[0] - 6} width={bar.w} height={st.box[1] - st.box[0] + 12} />);
       }
-      parts.push(<line key="head" className="sp-playhead" x1={x} x2={x} y1={first.y + first.box[0] - 10} y2={last.y + last.box[1] + Math.min(last.below, 24) - 4} />);
+      parts.push(<line key="head" ref={headRef} className="sp-playhead" x1={x} x2={x} y1={first.y + first.box[0] - 10} y2={last.y + last.box[1] + Math.min(last.below, 24) - 4} />);
     }
   }
   if (sel) {

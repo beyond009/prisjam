@@ -1,5 +1,5 @@
 // Settings, in five panes: colours and language, where splitting runs, foot pedal / MIDI bindings (learned by pressing the pedal), the models and the sounds tabs play with.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Device, MidiInput, ModelSource } from "./api";
 import { DEFAULT_BINDINGS, PEDAL_ACTIONS, bindingText, sameBinding, type Binding, type PedalAction } from "./practice";
 import { GpuRows } from "./Gpu";
@@ -66,15 +66,18 @@ export function SettingsSheet({ settings, onChange, midi, models, sounds, initia
   }, []);
   useLang();
 
-  const bind = (action: PedalAction, b: Binding | undefined) => {
-    const bindings = { ...settings.bindings };
-    // one input does one thing: take it away from any other action
-    if (b) for (const [k, v] of Object.entries(bindings)) if (v && sameBinding(v, b)) delete bindings[k as PedalAction];
-    if (b) bindings[action] = b;
-    else delete bindings[action];
-    onChange({ ...settings, bindings });
-    setLearning(null);
-  };
+  const bind = useCallback(
+    (action: PedalAction, b: Binding | undefined) => {
+      const bindings = { ...settings.bindings };
+      // one input does one thing: take it away from any other action
+      if (b) for (const [k, v] of Object.entries(bindings)) if (v && sameBinding(v, b)) delete bindings[k as PedalAction];
+      if (b) bindings[action] = b;
+      else delete bindings[action];
+      onChange({ ...settings, bindings });
+      setLearning(null);
+    },
+    [settings, onChange],
+  );
 
   useEffect(() => {
     if (!learning) return;
@@ -86,7 +89,7 @@ export function SettingsSheet({ settings, onChange, midi, models, sounds, initia
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  });
+  }, [learning, bind]);
 
   useEffect(() => {
     if (!midi || midi.n === midiSeen) return;
@@ -94,7 +97,7 @@ export function SettingsSheet({ settings, onChange, midi, models, sounds, initia
     if (learning && (midi.m.kind === "note" || midi.m.value >= 64)) {
       bind(learning, { type: "midi", kind: midi.m.kind, channel: midi.m.channel, number: midi.m.number });
     }
-  });
+  }, [midi, midiSeen, learning, bind]);
 
   const tabs = [
     ["appearance", "Appearance", <AppearanceIcon key="a" />],

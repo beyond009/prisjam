@@ -79,6 +79,20 @@ impl Shared {
     }
 }
 
+/// Transparent below `KNEE`, C1-smooth saturation inside [-1, 1] above it so boosted stems or
+/// time-stretching overshoots never hard-clip in the output device.
+#[inline]
+fn soft_clip(x: f32) -> f32 {
+    const KNEE: f32 = 0.95;
+    const HEAD: f32 = 1.0 - KNEE;
+    let a = x.abs();
+    if a <= KNEE {
+        x
+    } else {
+        x.signum() * (KNEE + HEAD * ((a - KNEE) / HEAD).tanh())
+    }
+}
+
 /// Room in the retired list: two copies of a song (the player's and the callback's) per change.
 const RETIRED: usize = 8;
 
@@ -128,13 +142,15 @@ impl Engine {
     pub fn new(shared: Arc<Shared>, rate: u32) -> Self {
         let stretch = Stretch::preset_default(2, rate);
         let (in_lat, out_lat) = (stretch.input_latency(), stretch.output_latency());
+        // Enough for prime() (0.2 s + latency at max speed 2x) even on 192 kHz devices.
+        let inbuf_frames = (rate as usize / 5) + in_lat + out_lat * 2 + 4096;
         Self {
             shared,
             rate,
             tracks: None,
-            gain_now: Vec::new(),
-            gain_to: Vec::new(),
-            gain_from: Vec::new(),
+            gain_now: Vec::with_capacity(16),
+            gain_to: Vec::with_capacity(16),
+            gain_from: Vec::with_capacity(16),
             stretch,
             in_lat,
             out_lat,
@@ -149,7 +165,7 @@ impl Engine {
             xfade: None,
             swap: None,
             count: None,
-            inbuf: Vec::with_capacity(16384),
+            inbuf: Vec::with_capacity(inbuf_frames * 2),
             force_stretch: false,
         }
     }
@@ -180,8 +196,8 @@ impl Engine {
                 self.audio(&tracks, out);
                 for (i, f) in out.chunks_mut(2).enumerate() {
                     let g = 1.0 - (i + 1) as f32 / n as f32;
-                    f[0] *= g;
-                    f[1] *= g;
+                    f[0] = soft_clip(f[0] * g);
+                    f[1] = soft_clip(f[1] * g);
                 }
                 (self.heard, self.read) = keep;
             } else {
@@ -213,6 +229,9 @@ impl Engine {
             }
             self.audio(&tracks, &mut out[done * 2..]);
             done = n;
+        }
+        for s in out.iter_mut() {
+            *s = soft_clip(*s);
         }
 
         // loop with a count-in before each pass: stop at the end, count, start again
@@ -682,5 +701,17 @@ mod tests {
         }
         assert!(counted_again);
         assert!(sh.passes.load(Relaxed) >= 1);
+    }
+
+    #[test]
+    fn soft_clip_is_transparent_below_knee_and_bounded_above() {
+        assert_eq!(soft_clip(0.0), 0.0);
+        assert_eq!(soft_clip(0.5), 0.5);
+        assert_eq!(soft_clip(-0.95), -0.95);
+        let mid = soft_clip(1.0);
+        assert!(mid > 0.95 && mid < 1.0, "mid {mid}");
+        let hi = soft_clip(3.0);
+        assert!(hi > mid && hi <= 1.0, "hi {hi}");
+        assert_eq!(soft_clip(-3.0), -hi);
     }
 }
